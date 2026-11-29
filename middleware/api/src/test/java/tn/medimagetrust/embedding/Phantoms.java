@@ -92,6 +92,19 @@ public final class Phantoms {
                 TEST_SEED_PHANTOM);
     }
 
+    /**
+     * Contraste faible sur toute la plage 12 bits : {@link #lowContrast()} avec un pixel à 0 dans un coin et un pixel à
+     * 4 095 au centre du corps, donc {@code B_eff = 12} (le fantôme {@link #lowContrast()} seul a {@code B_eff = 8}).
+     */
+    static Phantom lowContrastFullRange() {
+        Phantom base = lowContrast();
+        int[] px = new int[base.image().pixelCount()];
+        for (int i = 0; i < px.length; i++) px[i] = base.image().pixel(i);
+        px[0] = 0;
+        px[256 * 512 + 256] = 4095;
+        return new Phantom(PixelImage.fromInts(512, 512, 12, Photometric.MONOCHROME2, px, false, false), base.body());
+    }
+
     /** Corps minuscule : la ROI couvre moins de 5 % de l'image. */
     static Phantom tinyBody() {
         return build(new Spec(512, 512, 12, Photometric.MONOCHROME2, 200, 40, 2000, 200, 256, 256, 20, 20),

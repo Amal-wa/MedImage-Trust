@@ -57,6 +57,22 @@ public final class RoniDetector {
      *                            {@code TOO_FEW_RONI_BLOCKS}, {@code GUARD_VIOLATION} ou {@code ROI_TOO_SMALL}
      */
     public static RoniProfile detect(PixelImage image) {
+        checkFlags(image);
+        return detect(image, image.effectiveBits());
+    }
+
+    /**
+     * Détection avec la profondeur effective {@code B_eff} de l'original, déjà calculée par l'émetteur
+     * ({@link EmbeddingSession#open(PixelImage)}) : elle fixe la dérive {@code D_q} des pixels.
+     */
+    static RoniProfile detect(PixelImage image, int effectiveBits) {
+        checkFlags(image);
+        Blocks blocks = Blocks.of(image);
+        return detect(image, blocks, otsuThreshold(image, blocks), effectiveBits);
+    }
+
+    /** Refus préalables : image absente, annotation incrustée, overlay. */
+    static void checkFlags(PixelImage image) {
         if (image == null) {
             throw new EmbeddingException(INVALID_INPUT);
         }
@@ -66,25 +82,23 @@ public final class RoniDetector {
         if (image.overlayPresent()) {
             throw new EmbeddingException(OVERLAY_PRESENT);
         }
-        Blocks blocks = Blocks.of(image);
-        return detect(image, blocks, otsuThreshold(image, blocks));
     }
 
     /**
      * Détection à seuil imposé (tests des cas limites de marge, où l'Otsu bougerait avec l'image construite) ; mêmes
      * contrôles et mêmes refus que {@link #detect(PixelImage)}, hors annotation et overlay.
      */
-    static RoniProfile detect(PixelImage image, int threshold) {
-        return detect(image, Blocks.of(image), threshold);
+    static RoniProfile detectAtThreshold(PixelImage image, int threshold) {
+        return detect(image, Blocks.of(image), threshold, image.effectiveBits());
     }
 
-    private static RoniProfile detect(PixelImage image, Blocks blocks, int threshold) {
+    private static RoniProfile detect(PixelImage image, Blocks blocks, int threshold, int effectiveBits) {
         Base base = base(blocks, threshold);
-        int dq = EmbeddingProfile.pixelQDrift(image.bitsStored());
+        int dq = EmbeddingProfile.pixelQDrift(effectiveBits);
         long maxH = halfContrast(blocks, base, threshold);
         int bestCandidates = 0;
         for (int h = 0; h < EmbeddingProfile.FOREGROUND_CUT_COUNT; h++) {
-            int cutH = EmbeddingProfile.foregroundCut(h, image.bitsStored());
+            int cutH = EmbeddingProfile.foregroundCut(h, effectiveBits);
             if (h > 0 && cutH > maxH) {
                 break; // politique de l'émetteur : la coupe de premier plan reste dans la moitié basse du contraste
             }
@@ -124,13 +138,17 @@ public final class RoniDetector {
      * {@code INVALID_INPUT}.
      *
      * <p>Coût mémoire : un bit par bloc et les indices de blocs par masque distinct (au plus 9 × 8 × 4).</p>
+     *
+     * @param effectiveBits profondeur effective {@code B_eff} de l'émission, lue dans le registre (jamais calculée sur la
+     *                      copie) : elle fixe les coupes de premier plan
      */
-    public static List<RoniProfile> candidates(PixelImage marked) {
+    public static List<RoniProfile> candidates(PixelImage marked, int effectiveBits) {
         if (marked == null) {
             throw new EmbeddingException(INVALID_INPUT);
         }
+        EmbeddingProfile.depthScale(effectiveBits);
         List<RoniProfile> out = new ArrayList<>();
-        forEachCandidate(marked, p -> {
+        forEachCandidate(marked, effectiveBits, p -> {
             for (RoniProfile c : out) {
                 if (c.sameMask(p)) {
                     return false;
@@ -146,12 +164,13 @@ public final class RoniDetector {
      * {@code true} si l'un des masques de {@link #candidates(PixelImage)} est celui de {@code original}. Même parcours,
      * un seul masque en mémoire à la fois (contrôle final de la session).
      */
-    static boolean candidatesContain(PixelImage marked, RoniProfile original) {
-        return forEachCandidate(marked, p -> p.sameMask(original));
+    static boolean candidatesContain(PixelImage marked, RoniProfile original, int effectiveBits) {
+        return forEachCandidate(marked, effectiveBits, p -> p.sameMask(original));
     }
 
     /** Parcours des candidats ; s'arrête et renvoie {@code true} dès que {@code visitor} renvoie {@code true}. */
-    private static boolean forEachCandidate(PixelImage marked, java.util.function.Predicate<RoniProfile> visitor) {
+    private static boolean forEachCandidate(PixelImage marked, int effectiveBits,
+                                            java.util.function.Predicate<RoniProfile> visitor) {
         Blocks blocks = Blocks.of(marked);
         int t0 = otsuThreshold(marked, blocks);
         int qMin = qOf(marked.storableMin());
@@ -163,7 +182,7 @@ public final class RoniDetector {
             }
             Base base = base(blocks, t);
             for (int h = 0; h < EmbeddingProfile.FOREGROUND_CUT_COUNT; h++) {
-                Analysis a = analyse(blocks, base, t, EmbeddingProfile.foregroundCut(h, marked.bitsStored()));
+                Analysis a = analyse(blocks, base, t, EmbeddingProfile.foregroundCut(h, effectiveBits));
                 for (int j = 0; j < EmbeddingProfile.BLOCK_CUT_COUNT; j++) {
                     RoniProfile p = new RoniProfile(marked.rows(), marked.cols(), t, base.polarity,
                             h * EmbeddingProfile.BLOCK_CUT_COUNT + j, a.roni(EmbeddingProfile.blockCut(j)));
@@ -459,9 +478,9 @@ public final class RoniDetector {
     static RoniProfile compute(PixelImage image, int threshold) {
         Blocks blocks = Blocks.of(image);
         Base base = base(blocks, threshold);
-        int dq = EmbeddingProfile.pixelQDrift(image.bitsStored());
+        int dq = EmbeddingProfile.pixelQDrift(image.effectiveBits());
         for (int h = 0; h < EmbeddingProfile.FOREGROUND_CUT_COUNT; h++) {
-            int cutH = EmbeddingProfile.foregroundCut(h, image.bitsStored());
+            int cutH = EmbeddingProfile.foregroundCut(h, image.effectiveBits());
             Analysis a = analyse(blocks, base, threshold, cutH);
             for (int j = 0; j < EmbeddingProfile.BLOCK_CUT_COUNT; j++) {
                 int[] roni = a.roni(EmbeddingProfile.blockCut(j));
@@ -481,12 +500,12 @@ public final class RoniDetector {
      * Masque pour un seuil et une coupe {@code h × BLOCK_CUT_COUNT + j} donnés, sans aucun refus ni contrôle de bande :
      * recalcul exact sur une copie avec les paramètres de l'original (tests de stabilité).
      */
-    static RoniProfile profileAt(PixelImage image, int threshold, int cutIndex) {
+    static RoniProfile profileAt(PixelImage image, int threshold, int cutIndex, int effectiveBits) {
         int h = cutIndex / EmbeddingProfile.BLOCK_CUT_COUNT;
         int j = cutIndex % EmbeddingProfile.BLOCK_CUT_COUNT;
         Blocks blocks = Blocks.of(image);
         Base base = base(blocks, threshold);
-        Analysis a = analyse(blocks, base, threshold, EmbeddingProfile.foregroundCut(h, image.bitsStored()));
+        Analysis a = analyse(blocks, base, threshold, EmbeddingProfile.foregroundCut(h, effectiveBits));
         return new RoniProfile(image.rows(), image.cols(), threshold, base.polarity, cutIndex,
                 a.roni(EmbeddingProfile.blockCut(j)));
     }
@@ -503,10 +522,10 @@ public final class RoniDetector {
         Blocks blocks = Blocks.of(image);
         int threshold = otsuThreshold(image, blocks);
         Base base = base(blocks, threshold);
-        int dq = EmbeddingProfile.pixelQDrift(image.bitsStored());
+        int dq = EmbeddingProfile.pixelQDrift(image.effectiveBits());
         List<CutDiagnostic> cuts = new ArrayList<>();
         for (int h = 0; h < EmbeddingProfile.FOREGROUND_CUT_COUNT; h++) {
-            int cutH = EmbeddingProfile.foregroundCut(h, image.bitsStored());
+            int cutH = EmbeddingProfile.foregroundCut(h, image.effectiveBits());
             Analysis a = analyse(blocks, base, threshold, cutH);
             for (int j = 0; j < EmbeddingProfile.BLOCK_CUT_COUNT; j++) {
                 int[] roni = a.roni(EmbeddingProfile.blockCut(j));

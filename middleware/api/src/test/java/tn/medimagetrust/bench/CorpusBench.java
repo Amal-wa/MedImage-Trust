@@ -27,17 +27,19 @@ import tn.medimagetrust.fingerprint.TardosCodeGenerator;
 /**
  * Section « Corpus réel » du banc : fichiers de docs/CORPUS.md lus dans {@code $MEDIMAGE_CORPUS_DIR} par
  * {@link DicomReader}, N copies par fichier marquable (N = 5 par défaut, {@code -Dbench.corpus.copies=N}), mêmes
- * scénarios que les fantômes (sans attaque, JPEG Q75, redimensionnement à 75 %), extraction avec le B du registre.
+ * scénarios que les fantômes (sans attaque, JPEG Q75, redimensionnement à 75 %, et le JPEG à fenêtre fixe, informatif),
+ * extraction avec le B_eff du registre.
  *
- * <p>Critères bloquants (prompt 10b), appliqués par {@link #exitCode} :</p>
+ * <p>Critères bloquants (prompts 10b et 12), appliqués par {@link #exitCode} :</p>
  * <ol>
  *   <li>{@value #C1}</li>
  *   <li>{@value #C2}</li>
  *   <li>{@value #C3}</li>
  *   <li>{@value #C4}</li>
  *   <li>{@value #C5}</li>
+ *   <li>{@value #C6}</li>
  * </ol>
- * <p>Critère 6, rapporté sans bloquer : {@value #C6}</p>
+ * <p>Rapporté sans bloquer : {@value #MG_LIMIT}</p>
  */
 final class CorpusBench {
     static final String C1 = "chaque fichier du manifeste est lu sans rejet et porte le statut attendu figé dans "
@@ -48,13 +50,14 @@ final class CorpusBench {
     static final String C3 = "faux positifs ≤ 1 % par scénario, et aucune accusation sur l'image non marquée";
     static final String C4 = "PSNR minimal ≥ 40 dB";
     static final String C5 = "zéro refus MASK_UNSTABLE";
-    static final String C6 = "au moins une série marquable par modalité du corpus (CT, MR, MG) ; non bloquant, traité "
-            + "au prompt 10c";
+    static final String C6 = "au moins une série marquable en CT et en MR";
+    /** Limite documentée de la mammographie, rapportée sans bloquer. */
+    static final String MG_LIMIT = "MG : limite documentée, 16 bits réellement utilisés, pas de mode signé possible";
 
     /** Statut d'un fichier marquable dont toutes les copies ont été marquées. */
     static final String MARKABLE = "marquable";
     private static final Pattern FILE = Pattern.compile("[a-z0-9-]+\\.dcm");
-    private static final Pattern STATUS = Pattern.compile("marquable|[A-Z_]{3,40}");
+    private static final Pattern STATUS = Pattern.compile("marquable|[A-Z_]{3,40}(:[A-Z_]{3,40})?");
     private static final long TEST_SEED_CORPUS = 0x434F5250L;
 
     private CorpusBench() {}
@@ -66,8 +69,8 @@ final class CorpusBench {
      * Ligne d'un fichier : résultats du banc (absents si le fichier n'a pas été marqué), statut constaté et statut
      * attendu.
      */
-    record FileResult(String file, String modality, int bitsStored, AttackBench.PhantomResult result, String status,
-                      String expectedStatus) {
+    record FileResult(String file, String modality, int bitsStored, int effectiveBits, AttackBench.PhantomResult result,
+                      String status, String expectedStatus) {
         boolean markable() { return MARKABLE.equals(status); }
     }
 
@@ -115,7 +118,7 @@ final class CorpusBench {
             String file = entry.file();
             Path path = dir.resolve(file);
             if (!Files.isRegularFile(path)) {
-                files.add(new FileResult(file, "—", 0, null, "absent du corpus", entry.expectedStatus()));
+                files.add(new FileResult(file, "—", 0, 0, null, "absent du corpus", entry.expectedStatus()));
                 continue;
             }
             byte[] bytes = Files.readAllBytes(path);
@@ -123,12 +126,13 @@ final class CorpusBench {
             try {
                 d = new DicomReader(DicomAuditSink.NONE).read(new ByteArrayInputStream(bytes), bytes.length);
             } catch (DicomRejectedException e) {
-                files.add(new FileResult(file, "—", 0, null, "rejeté à la lecture : " + e.reason(),
+                files.add(new FileResult(file, "—", 0, 0, null, "rejeté à la lecture : " + e.reason(),
                         entry.expectedStatus()));
                 continue;
             }
             if (!d.markability().markable()) {
-                files.add(new FileResult(file, d.modality(), d.bitsStored(), null, d.markability().name(),
+                files.add(new FileResult(file, d.modality(), d.bitsStored(), d.image().effectiveBits(), null,
+                        d.markability().name(),
                         entry.expectedStatus()));
                 continue;
             }
@@ -138,7 +142,8 @@ final class CorpusBench {
             for (String code : r.refusals) {
                 if (code.contains("MASK_UNSTABLE")) maskUnstable++;
             }
-            files.add(new FileResult(file, d.modality(), d.bitsStored(), r, status(r), entry.expectedStatus()));
+            files.add(new FileResult(file, d.modality(), d.bitsStored(), d.image().effectiveBits(), r, status(r),
+                    entry.expectedStatus()));
         }
         return new Section(copies, files, attempts, maskUnstable);
     }
@@ -155,8 +160,8 @@ final class CorpusBench {
     }
 
     /**
-     * Applique les critères 1 à 5 (bloquants) et rapporte le critère 6 : une ligne {@code ::error::} par critère violé,
-     * qui le nomme, et une ligne {@code ::warning::} pour le critère 6. Renvoie 1 si un critère bloquant échoue.
+     * Applique les critères 1 à 6 (bloquants) : une ligne {@code ::error::} par critère violé, qui le nomme ; la limite
+     * de la MG est rapportée par un {@code ::warning::}. Renvoie 1 si un critère bloquant échoue.
      */
     static int exitCode(Section s, PrintStream log) {
         boolean failed = false;
@@ -177,6 +182,9 @@ final class CorpusBench {
                 }
             }
             for (AttackBench.Scenario sc : r.scenarios.values()) {
+                if (!AttackBench.blocking(sc.name)) {
+                    continue; // JPEG à fenêtre fixe : informatif
+                }
                 if (sc.falsePositiveRate() > AttackBench.MAX_FALSE_POSITIVE_RATE) {
                     log.printf(Locale.ROOT, "::error::Corpus réel, critère 3 (faux positifs) : %s, %s : %.2f %% > 1 %%%n",
                             f.file(), sc.name, 100 * sc.falsePositiveRate());
@@ -199,15 +207,28 @@ final class CorpusBench {
                     s.maskUnstable(), s.markingAttempts());
             failed = true;
         }
-        Set<String> missing = modalitiesWithoutMarkableFile(s);
+        Set<String> missing = missingRequiredModalities(s);
         if (!missing.isEmpty()) {
-            log.println("::warning::Corpus réel, critère 6 (non bloquant, traité au prompt 10c) : aucune série "
-                    + "marquable pour " + String.join(", ", missing));
+            log.println("::error::Corpus réel, critère 6 (CT et MR) : aucune série marquable en "
+                    + String.join(", ", missing));
+            failed = true;
+        }
+        if (modalitiesWithoutMarkableFile(s).contains("MG")) {
+            log.println("::warning::Corpus réel, " + MG_LIMIT + " (non bloquant)");
         }
         return failed ? 1 : 0;
     }
 
-    /** Modalités du corpus sans aucun fichier marquable (critère 6). */
+    /** Modalités exigées par le critère 6 (CT, MR) sans aucun fichier marquable, présentes au corpus ou non. */
+    static Set<String> missingRequiredModalities(Section s) {
+        Set<String> missing = new TreeSet<>(List.of("CT", "MR"));
+        for (FileResult f : s.files()) {
+            if (f.markable()) missing.remove(f.modality());
+        }
+        return missing;
+    }
+
+    /** Modalités du corpus sans aucun fichier marquable. */
     static Set<String> modalitiesWithoutMarkableFile(Section s) {
         Set<String> all = new TreeSet<>();
         Set<String> markable = new TreeSet<>();
@@ -227,29 +248,33 @@ final class CorpusBench {
         }
         Section s = section.get();
         sb.append(String.format(Locale.ROOT, "Fichiers de docs/CORPUS.md ; %d copies par fichier marquable, chacune pour "
-                + "un destinataire parmi %d ; extraction avec le B du registre (Δ(B) = 12 × 2^(B − 8)). Critères 1 à 5 "
-                + "bloquants, critère 6 rapporté.%n%n", s.copies(), AttackBench.RECIPIENTS));
-        sb.append("| Fichier | Modalité | B | Copies marquées (signées) | Scénario | Bits F relus | ")
-                .append("Vrai destinataire accusé | Faux positifs | Image non marquée accusée | PSNR minimal |\n")
-                .append("|---|---|---|---|---|---|---|---|---|---|\n");
+                + "un destinataire parmi %d ; extraction avec le B_eff du registre (Δ(B_eff) = 12 × 2^(B_eff − 8)) ; JPEG "
+                + "dans la fenêtre de la dynamique réelle. Critères 1 à 6 bloquants, limite de la MG rapportée. Le "
+                + "scénario « %s » (fenêtre fixe sur toute la plage stockée) est rapporté avec les mêmes colonnes, sans "
+                + "entrer dans les critères : voir « Fenêtres du JPEG ».%n%n",
+                s.copies(), AttackBench.RECIPIENTS, AttackBench.JPEG_FIXED));
+        sb.append("| Fichier | Modalité | B | B_eff | Copies marquées (signées) | Scénario | Bits F relus | ")
+                .append("Vrai destinataire accusé | Faux positifs | Image non marquée accusée | PSNR minimal (pic 2^B_eff − 1) |\n")
+                .append("|---|---|---|---|---|---|---|---|---|---|---|\n");
         for (FileResult f : s.files()) {
             AttackBench.PhantomResult r = f.result();
             if (r == null || r.marked == 0) continue;
             for (AttackBench.Scenario sc : r.scenarios.values()) {
                 if (sc.name.equals("sans attaque")) continue;
                 sb.append(String.format(Locale.ROOT,
-                        "| %s | %s | %d | %d (%d) | %s | %s | %d / %d | %s | %d / %d | %.2f dB |%n",
-                        f.file(), f.modality(), f.bitsStored(), r.marked, r.signedCopies, sc.name,
+                        "| %s | %s | %d | %d | %d (%d) | %s | %s | %d / %d | %s | %d / %d | %.2f dB |%n",
+                        f.file(), f.modality(), f.bitsStored(), f.effectiveBits(), r.marked, r.signedCopies, sc.name,
                         AttackBench.pct(sc.recovery()), sc.trueAccused, sc.analyses,
                         AttackBench.pct(sc.falsePositiveRate()), r.unmarkedAccusations, r.unmarkedAnalyses,
                         r.psnrMin));
             }
         }
-        sb.append("\n### Statuts (critère 1)\n\n| Fichier | Modalité | B | Statut constaté | Statut attendu | |\n")
-                .append("|---|---|---|---|---|---|\n");
+        sb.append("\n### Statuts (critère 1)\n\n| Fichier | Modalité | B | B_eff | Statut constaté | Statut attendu | |\n")
+                .append("|---|---|---|---|---|---|---|\n");
         for (FileResult f : s.files()) {
-            sb.append(String.format(Locale.ROOT, "| %s | %s | %s | %s | %s | %s |%n", f.file(), f.modality(),
-                    f.bitsStored() == 0 ? "—" : String.valueOf(f.bitsStored()), f.status(), f.expectedStatus(),
+            sb.append(String.format(Locale.ROOT, "| %s | %s | %s | %s | %s | %s | %s |%n", f.file(), f.modality(),
+                    f.bitsStored() == 0 ? "—" : String.valueOf(f.bitsStored()),
+                    f.effectiveBits() == 0 ? "—" : String.valueOf(f.effectiveBits()), f.status(), f.expectedStatus(),
                     f.status().equals(f.expectedStatus()) ? "OK" : "ÉCHEC (critère 1)"));
         }
 
@@ -266,14 +291,14 @@ final class CorpusBench {
         log.append(bytes.toString(StandardCharsets.UTF_8));
         sb.append("\n### Critères\n\n")
                 .append("| # | Critère | Bloquant | Résultat |\n|---|---|---|---|\n");
-        String[] texts = {C1, C2, C3, C4, C5};
+        String[] texts = {C1, C2, C3, C4, C5, C6};
         for (int i = 0; i < texts.length; i++) {
             boolean ko = log.indexOf("critère " + (i + 1) + " ") >= 0;
             sb.append(String.format(Locale.ROOT, "| %d | %s | oui | %s |%n", i + 1, texts[i], ko ? "ÉCHEC" : "OK"));
         }
-        Set<String> missing = modalitiesWithoutMarkableFile(s);
-        sb.append(String.format(Locale.ROOT, "| 6 | %s | non | %s |%n", C6,
-                missing.isEmpty() ? "OK" : "non tenu : aucune série marquable pour " + String.join(", ", missing)));
+        boolean mgBlocked = modalitiesWithoutMarkableFile(s).contains("MG");
+        sb.append(String.format(Locale.ROOT, "| — | %s | non | %s |%n", MG_LIMIT,
+                mgBlocked ? "non marquable (limite)" : "marquable"));
         sb.append(code == 0 ? "\nCritères bloquants tenus.\n" : "\nAu moins un critère bloquant n'est pas tenu.\n");
         return sb.toString();
     }

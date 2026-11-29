@@ -21,9 +21,10 @@
     <api.version>1.0</api.version>
     <!--
       Exclus de mvn -B test par défaut : le budget mémoire (36 Mpx, tag « memory ») et les tests sur le corpus réel
-      (tag « corpus », fichiers hors du dépôt, dossier MEDIMAGE_CORPUS_DIR).
+      (tag « corpus », fichiers hors du dépôt, dossier MEDIMAGE_CORPUS_DIR), et la mesure du coût du vérificateur
+      (tag « perf », fantôme de 36 Mpx ; -Dgroups=perf).
     -->
-    <api.excludedGroups>memory,corpus</api.excludedGroups>
+    <api.excludedGroups>memory,corpus,perf</api.excludedGroups>
   </properties>
 
   <!--

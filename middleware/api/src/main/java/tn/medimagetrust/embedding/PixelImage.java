@@ -368,7 +368,33 @@ public final class PixelImage {
         return pixels.clone();
     }
 
-    /** {@code 2^bitsStored - 1} : maximum de la plage stockable de l'original (référence du PSNR). */
+    /**
+     * Profondeur effective {@code B_eff = max(8, ceil(log2(vmax − vmin + 1)))}, plafonnée à {@code bitsStored}, avec
+     * {@code vmin} et {@code vmax} pris sur les pixels hors remplissage ({@code PixelPaddingValue} et sa plage).
+     * Calculée sur l'original, une seule fois, à l'émission ({@link EmbeddingSession#open(PixelImage)}) ; le
+     * vérificateur ne la recalcule jamais sur une copie : il la lit dans le registre ({@link EmbeddingResult}).
+     * Image entièrement de remplissage : 8.
+     */
+    public int effectiveBits() {
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        for (int i = 0; i < pixels.length; i++) {
+            int v = valueAt(i);
+            if (padding != null && padding.contains(v)) {
+                continue;
+            }
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+        if (min > max) {
+            return EmbeddingProfile.MIN_BITS_STORED;
+        }
+        int range = max - min;
+        int bits = range == 0 ? 0 : 32 - Integer.numberOfLeadingZeros(range); // ceil(log2(range + 1))
+        return Math.min(bitsStored, Math.max(EmbeddingProfile.MIN_BITS_STORED, bits));
+    }
+
+    /** {@code 2^bitsStored - 1} : maximum de la plage stockable de l'original. */
     public int maxValue() {
         return (1 << bitsStored) - 1;
     }

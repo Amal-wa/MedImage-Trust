@@ -62,10 +62,11 @@ class InvariantPropertyTest {
             assertEquals(kind[i] != 0, m.profile().inRoni(i));
         }
         assertTrue(EmbeddingSession.psnr(o, k, m.original().maxValue()) >= EmbeddingProfile.MIN_PSNR_DB);
-        assertTrue(RoniDetector.candidates(m.marked()).stream().anyMatch(c -> c.sameMask(m.profile())));
+        assertTrue(RoniDetector.candidates(m.marked(), m.result().effectiveBits()).stream()
+                .anyMatch(c -> c.sameMask(m.profile())));
         LsbChannel lsb = LsbChannel.reader(m.marked(), p);
         assertTrue(Arrays.equals(m.s(), lsb.readS()) && Arrays.equals(m.w(), lsb.readW()));
-        assertEquals(0, Markings.fBitErrors(FBlockReader.of(m.marked(), p, m.original().bitsStored()), m.f()));
+        assertEquals(0, Markings.fBitErrors(FBlockReader.of(m.marked(), p, m.result().effectiveBits()), m.f()));
     }
 
     private static void fill(byte[] kind, Partitions p, int block, int cols, byte v) {

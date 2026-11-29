@@ -76,7 +76,7 @@ class RoniDetectorTest {
         RoniProfile b = RoniDetector.detect(img);
         assertTrue(a.sameMask(b));
         assertEquals(a.threshold(), b.threshold());
-        assertTrue(RoniDetector.candidates(img).get(0).sameMask(a));
+        assertTrue(RoniDetector.candidates(img, img.effectiveBits()).get(0).sameMask(a));
     }
 
     @Test
@@ -105,9 +105,21 @@ class RoniDetectorTest {
     }
 
     @Test
-    @DisplayName("Contraste faible (fond à moins de 4 niveaux de q du seuil) : refus GUARD_VIOLATION")
+    @DisplayName("Contraste faible sur toute la plage 12 bits (B_eff = 12) : refus GUARD_VIOLATION")
     void guardViolationRefused() {
-        assertEquals(GUARD_VIOLATION, refusal(Phantoms.lowContrast().image()));
+        assertEquals(12, Phantoms.lowContrastFullRange().image().effectiveBits());
+        assertEquals(GUARD_VIOLATION, refusal(Phantoms.lowContrastFullRange().image()));
+    }
+
+    @Test
+    @DisplayName("Contraste faible, dynamique réelle de 8 bits (B_eff = 8) : marquable, RONI à 8 px du corps (prompt 12)")
+    void lowContrastWithSmallDynamicIsMarkable() {
+        Phantoms.Phantom ph = Phantoms.lowContrast();
+        assertEquals(8, ph.image().effectiveBits());
+        RoniProfile p = RoniDetector.detect(ph.image());
+        assertTrue(p.roniBlockCount() >= EmbeddingProfile.MIN_RONI_BLOCKS);
+        ProfileFourTest.assertRoniAvoidsBody(ph, p);
+        ProfileFourTest.assertStable(ph.image(), "contraste faible");
     }
 
     @Test
@@ -121,7 +133,7 @@ class RoniDetectorTest {
     void nullRefused() {
         assertEquals(INVALID_INPUT, refusal(null));
         assertEquals(INVALID_INPUT,
-                assertThrows(EmbeddingException.class, () -> RoniDetector.candidates(null)).reason());
+                assertThrows(EmbeddingException.class, () -> RoniDetector.candidates(null, 12)).reason());
     }
 
     @Test
@@ -169,7 +181,7 @@ class RoniDetectorTest {
     void candidatesAreDistinctAndBounded() {
         PixelImage img = Phantoms.normal().image();
         int t = RoniDetector.otsuThreshold(img);
-        List<RoniProfile> cands = RoniDetector.candidates(img);
+        List<RoniProfile> cands = RoniDetector.candidates(img, img.effectiveBits());
         assertFalse(cands.isEmpty());
         assertEquals(t, cands.get(0).threshold());
         for (int i = 0; i < cands.size(); i++) {
@@ -183,9 +195,9 @@ class RoniDetectorTest {
     @Test
     @DisplayName("candidates() n'applique pas les refus : image 64 × 64 et contraste faible acceptés")
     void candidatesWithoutRefusals() {
-        assertFalse(RoniDetector.candidates(Phantoms.small64().image()).isEmpty());
-        assertFalse(RoniDetector.candidates(Phantoms.lowContrast().image()).isEmpty());
-        assertFalse(RoniDetector.candidates(Phantoms.withFlags(Phantoms.normal().image(), true, true)).isEmpty());
+        assertFalse(RoniDetector.candidates(Phantoms.small64().image(), 12).isEmpty());
+        assertFalse(RoniDetector.candidates(Phantoms.lowContrast().image(), 12).isEmpty());
+        assertFalse(RoniDetector.candidates(Phantoms.withFlags(Phantoms.normal().image(), true, true), 12).isEmpty());
     }
 
     @Test
@@ -209,9 +221,9 @@ class RoniDetectorTest {
     void candidatesContainMatchesCandidates() {
         PixelImage img = Phantoms.normal().image();
         RoniProfile p = RoniDetector.detect(img);
-        assertTrue(RoniDetector.candidatesContain(img, p));
+        assertTrue(RoniDetector.candidatesContain(img, p, img.effectiveBits()));
         RoniProfile other = new RoniProfile(img.rows(), img.cols(), p.threshold(), p.polarity(), new int[] {0});
-        assertFalse(RoniDetector.candidatesContain(img, other));
-        assertFalse(RoniDetector.candidates(img).stream().anyMatch(c -> c.sameMask(other)));
+        assertFalse(RoniDetector.candidatesContain(img, other, img.effectiveBits()));
+        assertFalse(RoniDetector.candidates(img, img.effectiveBits()).stream().anyMatch(c -> c.sameMask(other)));
     }
 }

@@ -50,7 +50,7 @@ class ErrorLeakTest {
         ops.add(() -> PixelImage.fromInts(2, 2, 12, Photometric.MONOCHROME2, new int[] {1, 2, 3, 4097}, false, false));
         ops.add(() -> new PixelImage(2, 2, 12, Photometric.MONOCHROME2, new char[] {1, 2, 3, 4097}, false, false));
         ops.add(() -> RoniDetector.detect(Phantoms.small64().image()));
-        ops.add(() -> RoniDetector.detect(Phantoms.lowContrast().image()));
+        ops.add(() -> RoniDetector.detect(Phantoms.lowContrastFullRange().image()));
         ops.add(() -> RoniDetector.detect(Phantoms.tinyBody().image()));
         ops.add(() -> RoniDetector.detect(Phantoms.withFlags(Phantoms.small64().image(), true, false)));
         ops.add(() -> RoniDetector.detect(Phantoms.withFlags(Phantoms.small64().image(), false, true)));

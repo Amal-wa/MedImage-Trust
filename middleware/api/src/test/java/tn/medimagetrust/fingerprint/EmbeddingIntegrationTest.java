@@ -96,7 +96,7 @@ class EmbeddingIntegrationTest {
 
         EmbeddingSession reference = EmbeddingSession.open(original); // partitions et masque de l'émission
         Partitions partitions = Partitions.of(RoniDetector.detect(original));
-        var report = svc.analyze(imageId, FBlockReader.of(copy, partitions, original.bitsStored()),
+        var report = svc.analyze(imageId, FBlockReader.of(copy, partitions, original.effectiveBits()),
                 reference.maskDigest(), recipients, Optional.empty());
         assertEquals(AttributionReport.Verdict.ACCUSED, report.verdict());
         assertEquals(1, report.accused().size());
@@ -124,7 +124,7 @@ class EmbeddingIntegrationTest {
             }
         }
         PixelImage forged = image(512, 512, pirate, a.signed() || b.signed());
-        var report = svc.analyze(imageId, FBlockReader.of(forged, partitions, original.bitsStored()),
+        var report = svc.analyze(imageId, FBlockReader.of(forged, partitions, original.effectiveBits()),
                 EmbeddingSession.open(original).maskDigest(), recipients, Optional.empty());
         assertFalse(report.accused().isEmpty(), "aucun complice détecté");
         assertTrue(report.accused().stream().allMatch(
@@ -144,7 +144,7 @@ class EmbeddingIntegrationTest {
         for (int i = 0; i < px.length; i++) px[i] = copy.pixel(i);
         PixelImage cropped = image(keptRows, 512, px, copy.signed());
         var report = svc.analyze(imageId, FBlockReader.of(cropped, Partitions.of(RoniDetector.detect(original)),
-                        original.bitsStored()),
+                        original.effectiveBits()),
                 EmbeddingSession.open(original).maskDigest(), recipients, Optional.empty());
         assertEquals(AttributionReport.Verdict.TOO_MANY_ERASURES, report.verdict());
         assertTrue(report.accused().isEmpty());

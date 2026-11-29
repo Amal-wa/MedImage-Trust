@@ -182,7 +182,7 @@ class DctQimTest {
         int total = 0;
         for (int trial = 0; trial < 4; trial++) {
             Markings.Marking m = Markings.markRandom(Phantoms.normal().image(), rnd);
-            int b = m.original().bitsStored();
+            int b = m.result().effectiveBits();
             double sigma = sigma8 * EmbeddingProfile.qimDelta(b) / EmbeddingProfile.qimDelta(8);
             PixelImage noisy = addGaussianNoise(m.marked(), sigma, rnd);
             FBlockReader reader = FBlockReader.of(noisy, m.partitions(), b);
@@ -200,7 +200,7 @@ class DctQimTest {
         Markings.Marking m = Markings.markRandom(Phantoms.normal().image(), new Random(TEST_SEED_QIM));
         int newRows = 256;
         PixelImage cropped = cropRows(m.marked(), newRows);
-        FBlockReader reader = FBlockReader.of(cropped, m.partitions(), m.original().bitsStored());
+        FBlockReader reader = FBlockReader.of(cropped, m.partitions(), m.result().effectiveBits());
         int unreadable = 0;
         for (int k = 0; k < m.f().indices().length; k++) {
             int fIndex = m.f().indices()[k];
@@ -237,7 +237,7 @@ class DctQimTest {
         assertInvalid(img, s -> s.fChannel().write(0, bits, new double[] {0, 0, 0, 0, 0, 0, 0, Double.NaN}));
         assertInvalid(img, s -> s.fChannel().read(size, d));
         assertInvalid(img, s -> s.fChannel().read(0, new double[9]));
-        FBlockReader reader = FBlockReader.of(img, Partitions.of(RoniDetector.detect(img)), img.bitsStored());
+        FBlockReader reader = FBlockReader.of(img, Partitions.of(RoniDetector.detect(img)), img.effectiveBits());
         assertEquals(EmbeddingException.Reason.INVALID_INPUT,
                 assertThrows(EmbeddingException.class, () -> reader.read(-1, d)).reason());
         assertEquals(EmbeddingException.Reason.INVALID_INPUT, assertThrows(EmbeddingException.class,

@@ -39,7 +39,8 @@ public final class FBlockReader implements FBlockChannel {
     /**
      * @param copy               copie suspecte (éventuellement recadrée, éventuellement signée)
      * @param partitions         partitions de l'émission d'origine
-     * @param emissionBitsStored profondeur effective B de l'émission, lue dans le registre (jamais dans la copie)
+     * @param emissionBitsStored profondeur effective {@code B_eff} de l'émission, lue dans le registre (jamais calculée
+     *                           sur la copie)
      * @throws EmbeddingException {@code INVALID_INPUT} si un argument est nul ou si B est hors de {@code [8, 16]}
      */
     public static FBlockReader of(PixelImage copy, Partitions partitions, int emissionBitsStored) {

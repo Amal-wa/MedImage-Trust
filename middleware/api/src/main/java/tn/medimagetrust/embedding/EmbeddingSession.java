@@ -53,7 +53,12 @@ public final class EmbeddingSession {
     private final RoniProfile profile;
     private final Partitions partitions;
     private final LsbChannel lsb;
-    /** Pas Δ(B) et écart F maximal, calculés une fois depuis la profondeur effective de l'original. */
+    /**
+     * Profondeur effective {@code B_eff} de l'original ({@link PixelImage#effectiveBits()}), calculée une fois à
+     * l'ouverture : elle fixe Δ, l'écart F, la dérive {@code D_q} et le pic du PSNR, et va au registre.
+     */
+    private final int effectiveBits;
+    /** Pas Δ(B_eff) et écart F maximal, calculés une fois depuis la profondeur effective de l'original. */
     private final double delta;
     private final int maxFDeviation;
     /** Le mode signé est-il permis ? Toujours en production ; un test peut forcer le mode non signé. */
@@ -72,15 +77,16 @@ public final class EmbeddingSession {
     private byte[] wPayload;
     private State state = State.F_PHASE;
 
-    private EmbeddingSession(PixelImage original, RoniProfile profile, Partitions partitions,
+    private EmbeddingSession(PixelImage original, int effectiveBits, RoniProfile profile, Partitions partitions,
                              boolean signedOutputAllowed) {
         this.original = original;
         this.working = original.pixels();
         this.profile = profile;
         this.partitions = partitions;
         this.lsb = new LsbChannel(working, partitions, true);
-        this.delta = EmbeddingProfile.qimDelta(original.bitsStored());
-        this.maxFDeviation = EmbeddingProfile.maxFDeviation(original.bitsStored());
+        this.effectiveBits = effectiveBits;
+        this.delta = EmbeddingProfile.qimDelta(effectiveBits);
+        this.maxFDeviation = EmbeddingProfile.maxFDeviation(effectiveBits);
         this.signedOutputAllowed = signedOutputAllowed;
     }
 
@@ -112,12 +118,17 @@ public final class EmbeddingSession {
         if (original != null && original.signed()) {
             throw new EmbeddingException(INVALID_INPUT); // on ne remarque pas une copie déjà marquée en mode signé
         }
-        RoniProfile profile = RoniDetector.detect(original);
-        return new EmbeddingSession(original, profile, Partitions.of(profile), signedOutputAllowed);
+        RoniDetector.checkFlags(original);
+        int effectiveBits = original.effectiveBits();
+        RoniProfile profile = RoniDetector.detect(original, effectiveBits);
+        return new EmbeddingSession(original, effectiveBits, profile, Partitions.of(profile), signedOutputAllowed);
     }
 
     /** Profil RONI de l'original (immuable). */
     public RoniProfile profile() { return profile; }
+
+    /** Profondeur effective {@code B_eff} de l'original, à enregistrer au registre. */
+    public int effectiveBits() { return effectiveBits; }
 
     /** Partitions W, S et F (immuables). */
     public Partitions partitions() { return partitions; }
@@ -215,7 +226,7 @@ public final class EmbeddingSession {
                     : PixelImage.adopt(original, working);
             finalCheck(marked);
             state = State.FINISHED;
-            return new EmbeddingResult(marked, original.bitsStored(), signedOutput);
+            return new EmbeddingResult(marked, effectiveBits, signedOutput);
         });
     }
 
@@ -277,8 +288,9 @@ public final class EmbeddingSession {
         for (int k = 0; k < profile.roniBlockCount(); k++) {
             checkBlockSumAndPadding(profile.roniBlock(k), orig);
         }
-        // (c) PSNR de l'image entière, avec MAX = 2^B − 1 (plage de l'original).
-        if (psnr(orig, working, signedOutput, max) < EmbeddingProfile.MIN_PSNR_DB) {
+        // (c) PSNR de l'image entière.
+        // Pic du PSNR : 2^B_eff − 1, la dynamique réellement visible (plus strict que 2^BitsStored − 1).
+        if (psnr(orig, working, signedOutput, (1 << effectiveBits) - 1) < EmbeddingProfile.MIN_PSNR_DB) {
             throw new EmbeddingException(PSNR_TOO_LOW);
         }
         // (d) Marques relues.
@@ -297,7 +309,7 @@ public final class EmbeddingSession {
             }
         }
         // (e) Masque recalculé sur la copie : l'un des candidats est le masque d'origine (un candidat à la fois).
-        if (!RoniDetector.candidatesContain(marked, profile)) {
+        if (!RoniDetector.candidatesContain(marked, profile, effectiveBits)) {
             throw new EmbeddingException(MASK_UNSTABLE);
         }
     }

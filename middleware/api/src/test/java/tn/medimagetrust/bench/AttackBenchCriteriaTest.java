@@ -91,4 +91,33 @@ class AttackBenchCriteriaTest {
         assertFalse(log.contains("::error::"), log);
         assertFalse(AttackBench.markdown(results, COPIES).contains("ÉCHEC"));
     }
+
+    @Test
+    @DisplayName("JPEG à fenêtre fixe : rapporté (« informatif »), jamais dans le code de sortie ni en avertissement")
+    void fixedWindowJpegIsReportedButNotBlocking() {
+        AttackBench.PhantomResult r = new AttackBench.PhantomResult("synthétique");
+        r.marked = 2;
+        r.psnrMin = 60.0;
+        r.unmarkedAnalyses = 2;
+        for (AttackBench.Scenario sc : r.scenarios.values()) {
+            sc.analyses = 2;
+            sc.trueAccused = 2;
+            sc.bitsOk = 100;
+            sc.bitsTotal = 100;
+        }
+        // Échec complet du seul scénario informatif : ni attribution, ni bits, et un innocent accusé.
+        AttackBench.Scenario fixed = r.scenarios.get(AttackBench.JPEG_FIXED);
+        fixed.trueAccused = 0;
+        fixed.bitsOk = 50;
+        fixed.innocentAccusedCopies = 2;
+        int[] code = new int[1];
+        String log = log(List.of(r), code);
+        assertEquals(0, code[0], log);
+        assertFalse(log.contains(AttackBench.JPEG_FIXED), log);
+        String report = AttackBench.markdown(List.of(r), COPIES);
+        assertTrue(report.contains("| synthétique | " + AttackBench.JPEG_FIXED + " | 50.00 % | 0 / 2"), report);
+        assertTrue(report.contains("informatif (non bloquant)"));
+        assertTrue(report.contains("## Fenêtres du JPEG"));
+        assertFalse(report.contains("ÉCHEC"));
+    }
 }

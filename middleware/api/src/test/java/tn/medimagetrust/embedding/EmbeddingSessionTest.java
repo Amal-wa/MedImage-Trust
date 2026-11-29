@@ -30,17 +30,18 @@ class EmbeddingSessionTest {
         for (int i = 0; i < original.pixelCount(); i++) {
             if (!m.profile().inRoni(i)) assertEquals(original.pixel(i), marked.pixel(i));
         }
-        double psnr = EmbeddingSession.psnr(original.pixels(), marked.pixels(), original.maxValue());
+        // Pic de la dynamique réellement visible, 2^B_eff − 1 (plus strict que 2^BitsStored − 1).
+        double psnr = EmbeddingSession.psnr(original.pixels(), marked.pixels(), (1 << m.result().effectiveBits()) - 1);
         assertTrue(psnr >= EmbeddingProfile.MIN_PSNR_DB, "PSNR : " + psnr);
         LsbChannel lsb = LsbChannel.reader(marked, m.partitions());
         assertArrayEquals(m.s(), lsb.readS());
         assertArrayEquals(m.w(), lsb.readW());
-        assertEquals(0, Markings.fBitErrors(FBlockReader.of(marked, m.partitions(), m.original().bitsStored()), m.f()));
+        assertEquals(0, Markings.fBitErrors(FBlockReader.of(marked, m.partitions(), m.result().effectiveBits()), m.f()));
         // Les condensats recalculés sur la copie sont ceux que W signe.
         assertArrayEquals(m.roiDigest(), Digests.roiDigest(marked, m.profile()));
         assertArrayEquals(m.sDigest(), Digests.sDigest(LsbChannel.reader(marked, m.partitions()).readS()));
         boolean found = false;
-        for (RoniProfile c : RoniDetector.candidates(marked)) {
+        for (RoniProfile c : RoniDetector.candidates(marked, m.result().effectiveBits())) {
             if (c.sameMask(m.profile())) {
                 assertArrayEquals(m.maskDigest(), Digests.maskDigest(c));
                 found = true;
