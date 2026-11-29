@@ -1,18 +1,5 @@
 # Prompt Claude Code 05 — `medimage-fingerprint` sur la couche DCT/QIM (v2.4)
 
-## Avant (PowerShell, dans `C:\Users\amelb\Documents\MedImage-Trust`)
-
-```powershell
-git fetch --all --prune
-git status                                       # arbre propre ; fix/crypto-v2.4 déjà poussée
-git switch -c fix/fingerprint-v2.4 origin/fix/crypto-v2.4
-Test-Path .\docs\MedImage-Trust_v2.4_complet.pdf  # True
-```
-
-Lance `claude` et colle le bloc ci-dessous.
-
----
-
 ## PROMPT À COLLER
 
 Tu travailles sur le dépôt **MedImage-Trust** (Java 25), branche `fix/fingerprint-v2.4`. Le module `backend/medimage-fingerprint` (code de Tardos, ≤ 64 destinataires, 2 complices) est solide, mais il écrit encore F selon l'**ancienne spécification v2.3** :
@@ -20,7 +7,7 @@ Tu travailles sur le dépôt **MedImage-Trust** (Java 25), branche `fix/fingerpr
 - 1 024 symboles × **3 répétitions** = 3 072 bits ;
 - classe F ≥ 6 144 pixels.
 
-Le dossier **v2.4** (`docs/MedImage-Trust_v2.4_complet.pdf`, §4.1 et §8.2) et la consigne du professeur imposent une couche **robuste en DCT 8×8 / QIM** :
+Le dossier **v2.4** (`docs/MedImage-Trust_v2.4_complet.pdf`, §4.1 et §8.2) et les exigences de la revue imposent une couche **robuste en DCT 8×8 / QIM** :
 - 1 024 symboles, **1 bit par coefficient** ;
 - 8 coefficients par bloc, donc **128 blocs** ;
 - blocs tirés secrètement dans une classe F d'**au moins 256 blocs** (marge ×2).
@@ -98,16 +85,3 @@ Cette couche est déjà implémentée par le module **`medimage-embedding`** (in
   - les chiffres de la simulation (fausses accusations, taux de détection, par stratégie) ;
   - les décisions à valider.
 - **Aucun commit, aucun push.**
-
----
-
-## Après (PowerShell)
-
-```powershell
-git status
-cd backend; mvn -B clean test; cd ..
-gitleaks detect --source . --no-banner -v
-git add -A backend
-git commit -m "fix(fingerprint): couche DCT/QIM v2.4 via FBlockChannel (128 blocs, dither K_F), simulation SEC-D04"
-git push -u origin fix/fingerprint-v2.4
-```

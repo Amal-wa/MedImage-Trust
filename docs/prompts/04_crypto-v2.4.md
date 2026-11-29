@@ -1,21 +1,8 @@
 # Prompt Claude Code 04 — `medimage-crypto` conforme au dossier v2.4
 
-## Avant (PowerShell, dans `C:\Users\amelb\Documents\MedImage-Trust`)
-
-```powershell
-git fetch --all --prune
-git status                                       # arbre propre ; chore/harmonisation déjà poussée
-git switch -c fix/crypto-v2.4 origin/chore/harmonisation
-Test-Path .\docs\MedImage-Trust_v2.4_complet.pdf  # True (copie locale, non suivie)
-```
-
-Lance `claude` et colle le bloc ci-dessous.
-
----
-
 ## PROMPT À COLLER
 
-Tu travailles sur le dépôt **MedImage-Trust** (Jakarta EE 11 / WildFly / Java 25), branche `fix/crypto-v2.4`. Le module `backend/medimage-crypto` (SHA-256, HMAC, HKDF, AES-256-GCM, Ed25519, JCS) fonctionne, mais trois points ne suivent pas le dossier de référence v2.4 (`docs/MedImage-Trust_v2.4_complet.pdf`, §8.2 et §8.3) ni les consignes du professeur. L'équipe m'a autorisée à les corriger. Tu les corriges, et tu adaptes **au minimum** les modules qui appellent crypto (fingerprint, audit) pour que tout compile.
+Tu travailles sur le dépôt **MedImage-Trust** (Jakarta EE 11 / WildFly / Java 25), branche `fix/crypto-v2.4`. Le module `backend/medimage-crypto` (SHA-256, HMAC, HKDF, AES-256-GCM, Ed25519, JCS) fonctionne, mais trois points ne suivent pas le dossier de référence v2.4 (`docs/MedImage-Trust_v2.4_complet.pdf`, §8.2 et §8.3) ni les exigences de la revue. L'équipe m'a autorisée à les corriger. Tu les corriges, et tu adaptes **au minimum** les modules qui appellent crypto (fingerprint, audit) pour que tout compile.
 
 ### Règles impératives
 1. **Ni `git commit` ni `git push`.**
@@ -64,9 +51,9 @@ La mise en forme des 64 octets de la partition S (version, kid, bourrage, ou 64 
 - aller-retour ;
 - refus si l'on change **un** des éléments suivants : kid, emissionId, issuerId, un octet du chiffré, un octet de l'étiquette ;
 - tailles invalides → refus ;
-- **test du professeur : 100 000 chiffrements, 0 nonce en double**.
+- **test exigé : 100 000 chiffrements, 0 nonce en double**.
 
-### Correction 4 — Fichiers au repos (v2.4 §8.2, consigne du professeur « AES-256-GCM + AAD liée à l'objet »)
+### Correction 4 — Fichiers au repos (v2.4 §8.2, exigence « AES-256-GCM + AAD liée à l'objet »)
 ```java
 public byte[] encryptFile(int kid, byte[] fileId16, byte[] data)   // nonce ‖ chiffré ‖ étiquette
 public byte[] decryptFile(int kid, byte[] fileId16, byte[] sealed)
@@ -77,7 +64,7 @@ public byte[] decryptFile(int kid, byte[] fileId16, byte[] sealed)
 **Tests** : aller-retour ; un fichier chiffré **déplacé** sous un autre fileId est refusé ; un octet modifié est refusé.
 
 ### Correction 5 — Signature et fingerprint, sur le nouveau modèle de clés
-- `CryptoService` signe avec la clé dérivée de la graine `MIT-SIG-v1` du kid actif et vérifie avec la clé publique dérivée du kid donné. Garde `signCanonicalJson` / `verifyCanonicalJson` (JCS + Ed25519, consigne du professeur). Ajoute `signBytes(int kid, byte[])` / `verifyBytes(int kid, byte[], byte[] sig)` pour la charge binaire fixe `MIT-W-v1` du module watermark (v2.4 §8.3), et `publicKey(int kid)` pour le registre.
+- `CryptoService` signe avec la clé dérivée de la graine `MIT-SIG-v1` du kid actif et vérifie avec la clé publique dérivée du kid donné. Garde `signCanonicalJson` / `verifyCanonicalJson` (JCS + Ed25519, exigence de la revue). Ajoute `signBytes(int kid, byte[])` / `verifyBytes(int kid, byte[], byte[] sig)` pour la charge binaire fixe `MIT-W-v1` du module watermark (v2.4 §8.3), et `publicKey(int kid)` pour le registre.
 - `computeFCommit(int kid, byte[])` et `kfHmac(int kid)` : même comportement, avec K_F dérivée comme au tableau ci-dessus.
 - `logKeyPair(int kid)` : paire Ed25519 dérivée de la graine `MIT-LOG-v1`.
 
@@ -98,16 +85,3 @@ public byte[] decryptFile(int kid, byte[] fileId16, byte[] sealed)
   - le résultat du vecteur RFC 8032 et du test des 100 000 nonces ;
   - les décisions à valider.
 - **Aucun commit, aucun push.**
-
----
-
-## Après (PowerShell)
-
-```powershell
-git status
-cd backend; mvn -B clean test; cd ..
-gitleaks detect --source . --no-banner -v
-git add -A backend
-git commit -m "fix(crypto): KEK seule + derivation HKDF, kid 16 bits, jeton S et fichiers conformes v2.4, RFC 8032"
-git push -u origin fix/crypto-v2.4
-```

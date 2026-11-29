@@ -5,20 +5,6 @@ Pendant qu'on corrigeait la chaîne (01 à 05 et 02), Nour a fusionné le module
 
 **Solution :** fusionner d'abord `develop` **dans** notre branche, en local, et adapter watermark. Ensuite, la pull request vers `develop` passe sans conflit.
 
-## Avant (PowerShell, dans `C:\Users\amelb\Documents\MedImage-Trust`)
-
-```powershell
-git fetch --all --prune
-git switch perf/embedding-memoire
-git status                                         # arbre propre (doc v2.4 et prompts déjà poussés)
-git merge --no-ff --no-commit origin/develop       # conflits attendus : backend/pom.xml, CryptoService.java
-git status
-```
-
-Lance `claude` et colle le bloc ci-dessous.
-
----
-
 ## PROMPT À COLLER
 
 Tu travailles sur le dépôt **MedImage-Trust** (Java 25), branche `perf/embedding-memoire`, qui contient toute la chaîne v2.4 : embedding, harmonisation, crypto v2.4, fingerprint v2.4 et mémoire. Une fusion de `origin/develop` est **en cours** (`--no-commit`). `develop` apporte le module **`backend/medimage-watermark`** de Nour (charge W binaire de 208 octets, `MIT-W-v1`, vérification en échec fermé), écrit pour l'**ancienne** API crypto.
@@ -56,18 +42,3 @@ Tu travailles sur le dépôt **MedImage-Trust** (Java 25), branche `perf/embeddi
   - le nombre de tests par module ;
   - les écarts avec la v2.4 que tu as relevés dans watermark, sans les corriger.
 - **Aucun commit, aucun push.**
-
----
-
-## Après (PowerShell)
-
-```powershell
-git status
-cd backend; mvn -B clean test; cd ..
-git add backend
-gitleaks git --pre-commit --staged -v
-git commit -m "merge: integre develop (watermark) dans la chaine v2.4 ; watermark adapte a l'API crypto v2.4"
-git push
-```
-
-Ensuite, sur GitHub : **pull request `perf/embedding-memoire` → `develop`**. Elle ne doit plus avoir de conflit.
