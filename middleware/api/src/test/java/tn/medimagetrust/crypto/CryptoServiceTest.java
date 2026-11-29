@@ -35,15 +35,17 @@ class CryptoServiceTest {
 
     @Test
     void parcoursAmalChiffrementEtDechiffrementJetonS() {
-        byte[] jetonS = Arrays.copyOf("PATIENT-PSEUDO-8841|EXAM-IRM".getBytes(StandardCharsets.UTF_8), 32);
+        // Référence de dossier opaque de 16 octets (format 2 du jeton S).
+        byte[] jetonS = Arrays.copyOf("PATIENT-PSEUDO-8841|EXAM-IRM".getBytes(StandardCharsets.UTF_8), 16);
+        int version = CryptoService.TOKEN_FORMAT_VERSION;
         byte[] emission = id16(7);
 
-        byte[] chiffre = crypto.sealTokenS(KID_V1, emission, 1001, jetonS);
-        byte[] dechiffre = crypto.openTokenS(KID_V1, emission, 1001, chiffre);
+        byte[] chiffre = crypto.sealTokenS(KID_V1, version, emission, 1001, jetonS);
+        byte[] dechiffre = crypto.openTokenS(KID_V1, version, emission, 1001, chiffre);
 
         assertArrayEquals(jetonS, dechiffre);
 
-        assertThrows(Exception.class, () -> crypto.openTokenS(KID_V1, id16(8), 1001, chiffre));
+        assertThrows(Exception.class, () -> crypto.openTokenS(KID_V1, version, id16(8), 1001, chiffre));
     }
 
     @Test

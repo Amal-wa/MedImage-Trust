@@ -237,8 +237,9 @@ jobs:
         run: bash scripts/corpus/fetch-corpus.sh
       - name: Tests du corpus (tag corpus)
         run: mvn -B -f middleware/pom.xml -pl api -am verify -Dgroups=corpus
-      - name: Banc, section « Corpus réel » (non bloquant)
-        continue-on-error: true
+      - name: Banc, section « Corpus réel » (critères 1 à 5 bloquants)
+        # Échec si un critère bloquant n'est pas tenu : une ligne ::error:: nomme le critère (« Corpus réel, critère N
+        # (…) »). Le critère 6 (une série marquable par modalité) n'est qu'un ::warning:: : traité au prompt 10c.
         run: mvn -B -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
       - name: Rapports dans le résumé
         if: always()

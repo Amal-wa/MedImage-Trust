@@ -44,7 +44,7 @@ vecteur officiel RFC 8032 §7.1, TEST 1 (`Ed25519SeedTest`).
 
 | Usage | AAD |
 |---|---|
-| Jeton S | `"MIT-S-v1"` ‖ emissionId(16) ‖ issuerId(4, gros-boutiste) ‖ kid(2, gros-boutiste) — 30 octets |
+| Jeton S (format 2) | `"MIT-S-v1"` ‖ version(1) ‖ emissionId(16) ‖ issuerId(4, gros-boutiste) ‖ kid(2, gros-boutiste) — 31 octets |
 | Fichier au repos | `"MIT-FILE-v1"` ‖ fileId(16) ‖ kid(2, gros-boutiste) — 29 octets |
 
 Étiquettes en ASCII, sans terminateur, sans séparateur dans l'AAD. Nonce : 96 bits aléatoires (`SecureRandom`) à
@@ -68,8 +68,8 @@ message ne contient pas la valeur.
 | | `signCanonicalJson(String)` → `SignedPayload(int kid, …)` ; `verifyCanonicalJson(int kid, String, byte[])` | JSON canonique (JCS) + Ed25519 sous SK |
 | | `signBytes(int kid, byte[])` ; `verifyBytes(int kid, byte[], byte[])` | charge binaire fixe `MIT-W-v1` du module watermark (§8.3) ; seul le kid actif signe |
 | | `publicKey(int kid)` | clé publique SK, pour le registre |
-| | `sealTokenS(int kid, byte[16] emissionId, int issuerId, byte[32])` → 60 octets | jeton S : nonce(12) ‖ chiffré(32) ‖ étiquette(16) |
-| | `openTokenS(int kid, byte[16] emissionId, int issuerId, byte[60])` → 32 octets | toute anomalie → même `IllegalArgumentException("Déchiffrement refusé")`, sans cause |
+| | `sealTokenS(int kid, int version, byte[16] emissionId, int issuerId, byte[16] référence)` → 64 octets | jeton S (format 2) : nonce(12) ‖ chiffré(36) ‖ étiquette(16), clair = référence(16) ‖ version(1) ‖ zéros(19) ; aucun octet en clair |
+| | `openTokenS(int kid, int version, byte[16] emissionId, int issuerId, byte[64])` → référence de 16 octets | version et zéros du clair vérifiés en temps constant ; toute anomalie → même `IllegalArgumentException("Déchiffrement refusé")`, sans cause |
 | | `encryptFile(int kid, byte[16] fileId, byte[])` ; `decryptFile(…)` | fichiers au repos ; même politique de refus |
 | | `computeFCommit(int kid, byte[])` ; `kfHmac(int kid)` | K_F : engagement sur 128 bits et PRF encapsulée |
 | | `logKeyPair(int kid)` | paire K_log, réservée à `CryptoLogKeyProvider` (module audit) |
@@ -79,8 +79,9 @@ message ne contient pas la valeur.
 `getMasterSecretKey(String)` ; `InMemoryKeyProvider.registerNewKeyVersion(String)` ;
 `CryptoService.encryptTokenS(String, String, byte[])` et `decryptTokenS(…)` ; toutes les variantes à kid `String`.
 
-La mise en forme des 64 octets de la partition S (version, kid, bourrage, ou 64 octets aléatoires sans jeton,
-§8.3) appartient au futur module `medimage-stego`, pas à crypto. `AesGcm.aadForObject(String)` est conservée
+Depuis le format 2 (prompt 10b), le jeton scellé occupe exactement les 64 octets de la partition S ; le package
+`stego` l'écrit tel quel, ou 64 octets aléatoires sans jeton. Le kid et la version ne sont plus dans S : l'appelant
+les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.aadForObject(String)` est conservée
 (primitive inchangée, couverte par ses tests) mais ne sert plus au jeton S.
 
 ## Tests
@@ -89,8 +90,10 @@ La mise en forme des 64 octets de la partition S (version, kid, bourrage, ou 64 
 
 - les vecteurs officiels déjà présents (RFC 4231 pour HMAC, RFC 5869 pour HKDF) ;
 - RFC 8032 §7.1 TEST 1 : clé publique et signature du message vide identiques au vecteur (`Ed25519SeedTest`) ;
-- jeton S : aller-retour, refus si kid, émission, émetteur, nonce, chiffré ou étiquette changent, tailles invalides,
-  reconstruction indépendante de K_S et de l'AAD, et **100 000 chiffrements sans nonce en double** (`TokenSTest`) ;
+- jeton S : aller-retour sur 64 octets, refus si kid, version, émission, émetteur, nonce, chiffré ou étiquette changent,
+  bourrage non nul ou autre version dans le clair, tailles invalides, reconstruction indépendante de K_S et de l'AAD,
+  et **100 000 chiffrements sans nonce en double** (`TokenSTest`) ; indistinguabilité de 10 000 jetons face à des
+  octets aléatoires, χ² par position (`TokenSIndistinguishabilityTest`) ;
 - fichiers : aller-retour, fichier déplacé sous un autre `fileId` ou relu avec un autre kid refusé, octet modifié
   refusé (`FileEncryptionTest`) ;
 - encodage exact des `info` HKDF, absence de sel, cinq clés distinctes, kid sur 16 bits, messages sans détail

@@ -13,7 +13,8 @@ SEC-M04 (dossier v2.6, §6.1, §6.2 et tableau des décisions DICOM).
 | `DicomImage` | attributs utiles (syntaxe, modalité, profondeurs, représentation, photométrie, `RescaleIntercept`, `PixelPaddingValue`, `PixelPaddingRangeLimit`, `SOPInstanceUID`), statut `Markability`, image `PixelImage` pour l'embedding |
 | `Markability` | `MARKABLE`, ou lisible mais non marquable : `BURNED_IN_ANNOTATION`, `OVERLAY_PRESENT`, `CURVE_PRESENT`, `PADDING_RANGE_UNSUPPORTED` |
 | `DicomRejectedException` | motif fermé (`reason()`), message fixe sans chiffre ni valeur du fichier, aucune cause, code d'audit `DICOM_REJECTED:<MOTIF>` |
-| `DicomAuditSink` | événement `DICOM_SUSPICIOUS_PREAMBLE` ; la couche REST le relie au journal d'audit (dicom ne dépend pas d'audit) |
+| `DicomAuditSink` | événements `DICOM_SUSPICIOUS_PREAMBLE` (fichier rejeté) et `DICOM_SUSPICIOUS_TEXT` (fichier suspect accepté) ; la couche REST les relie au journal d'audit (dicom ne dépend pas d'audit) ; un événement ne porte jamais de valeur du fichier |
+| `DicomImage.suspiciousText()` | `true` si un attribut texte contient `<` ou `>` : fichier accepté, valeur non fiable |
 | `DicomWriter.writeCopy(DicomImage, EmbeddingResult, OutputStream)` | écrit la copie reconstruite ; renvoie le nouveau `SOPInstanceUID` |
 | `DicomImage.signedCopyImage(B, PixelRepresentation)` | relecture d'une copie signée dans le domaine de l'émission, pour la vérification |
 
@@ -26,7 +27,7 @@ Tout est contrôlé avant l'allocation des pixels, dans cet ordre ; le premier �
 | 1 | taille annoncée ≤ 80 Mio ; jamais plus d'octets lus que la taille annoncée | `FILE_TOO_LARGE`, `SIZE_MISMATCH` |
 | 2 | préambule : `MZ` (PE), `7F 45 4C 46` (ELF), `FE ED FA CE`, `FE ED FA CF`, `CE FA ED FE`, `CF FA ED FE` (Mach-O) ; événement d'audit | `SUSPICIOUS_PREAMBLE` |
 | 3 | `DICM` à l'offset 128 | `NOT_DICOM` |
-| 4 | en-tête lu en flux par dcm4che, arrêté avant PixelData, sous un garde qui voit chaque élément **avant** la lecture de sa valeur : en-tête ≤ 1 Mio (méta-informations comprises), ≤ 5 000 éléments (items compris), profondeur de séquence ≤ 8, longueur paire et multiple de la taille de la représentation (2 pour US, SS, OW ; 4 pour UL, SL, FL, AT, OL, OF ; 8 pour FD, SV, UV, OD, OV), longueur indéfinie réservée à SQ, UN et aux items, fragments refusés ; textes sans `<`, `>` ni caractère de contrôle | `HEADER_TOO_LARGE`, `TOO_MANY_ELEMENTS`, `SEQUENCE_TOO_DEEP`, `MALFORMED`, `SUSPICIOUS_TEXT` |
+| 4 | en-tête lu en flux par dcm4che, arrêté avant PixelData, sous un garde qui voit chaque élément **avant** la lecture de sa valeur : en-tête ≤ 1 Mio (méta-informations comprises), ≤ 5 000 éléments (items compris), profondeur de séquence ≤ 8, longueur paire et multiple de la taille de la représentation (2 pour US, SS, OW ; 4 pour UL, SL, FL, AT, OL, OF ; 8 pour FD, SV, UV, OD, OV), longueur indéfinie réservée à SQ, UN et aux items, fragments refusés ; textes sans caractère de contrôle interdit par le VR ; un `<` ou un `>` ne rejette pas : fichier accepté et signalé (`DICOM_SUSPICIOUS_TEXT`) | `HEADER_TOO_LARGE`, `TOO_MANY_ELEMENTS`, `SEQUENCE_TOO_DEEP`, `MALFORMED`, `SUSPICIOUS_TEXT` |
 | 4 bis | syntaxe de transfert : Explicit VR LE ou Implicit VR LE, identique dans les méta-informations et le flux | `UNSUPPORTED_TRANSFER_SYNTAX` |
 | 5 | profil : `NumberOfFrames` absent ou 1, `SamplesPerPixel` 1, MONOCHROME1 ou MONOCHROME2, `BitsAllocated` 8 ou 16, 8 ≤ `BitsStored` ≤ `BitsAllocated`, `HighBit = BitsStored − 1`, `PixelRepresentation` 0 ou 1 ; `Rows`, `Columns` ≥ 1 et ≤ 8 192, produit ≤ 36 000 000 ; modalité CR, DX, CT, MR ou MG ; `SOPClassUID`, `SOPInstanceUID` présents | `UNSUPPORTED_PROFILE`, `IMAGE_TOO_LARGE`, `MALFORMED`, `UNSUPPORTED_MODALITY` |
 | 6 | PixelData présent au niveau 0, longueur définie = `Rows × Columns × octets` (plus 1 octet de bourrage si ce nombre est impair), VR OW (ou OB en 8 bits) ; lecture par blocs de 64 Kio directement dans le tableau `char[]` de `PixelImage` (`PixelImage.filled`), sans copie intermédiaire de la taille de l'image ; chaque valeur dans la profondeur déclarée | `PIXEL_DATA_MISSING`, `PIXEL_DATA_LENGTH_MISMATCH`, `PIXEL_DATA_TRUNCATED`, `PIXEL_VALUE_OUT_OF_RANGE` |
@@ -79,8 +80,20 @@ la même valeur.
 5. **Plage de remplissage.** `PixelPaddingRangeLimit` rend l'image non marquable (`PADDING_RANGE_UNSUPPORTED`) :
    l'embedding n'exclut qu'une valeur, pas une plage, et les pixels de la plage pourraient être modifiés.
 6. **Annotation, overlay, courbe** : statuts distincts d'un rejet (image valide, aucune copie marquée), SEC-M04.
-7. **Textes.** Un `<`, un `>` ou un caractère de contrôle (sauf tabulation et sauts de ligne en LT, ST, UT, et le NUL
-   final d'un UI) rejette le fichier (`SUSPICIOUS_TEXT`) : pas de neutralisation, qui serait une lecture « au mieux ».
+7. **Textes : neutralisation des balises, rejet des caractères de contrôle (prompt 10b, SEC-D02).**
+   - Un caractère de contrôle interdit par le VR (tout caractère sous 0x20 sauf tabulation et sauts de ligne en LT,
+     ST, UT, et le NUL final d'un UI ; DEL 0x7F) rejette le fichier (`SUSPICIOUS_TEXT`), comme les longueurs
+     incohérentes et tous les autres pièges.
+   - Un `<` ou un `>` (balise, `<script>`…) ne rejette plus le fichier : il est accepté, `DicomImage.suspiciousText()`
+     vaut `true` et l'événement `DICOM_SUSPICIOUS_TEXT` (« fichier suspect ») est émis une fois, sans la valeur. Si le
+     même fichier contient aussi un caractère de contrôle interdit, le rejet l'emporte, sans signalement.
+   - La valeur reste une donnée non fiable : jamais interprétée, jamais concaténée dans une requête, un chemin ou un
+     message ; la copie écrite la conserve telle quelle (elle appartient à l'en-tête d'origine).
+   - **L'échappement à l'affichage est à la charge de la PWA (prompt 15)**, avec une CSP stricte (SEC-W01) : toute
+     valeur d'en-tête DICOM est insérée comme texte (`textContent`), jamais comme HTML.
+   - Raison : `<` et `>` sont des caractères légitimes des répertoires de caractères DICOM (par exemple « SEUIL > 40
+     HU » dans une description) ; les rejeter refusait des fichiers valides sans protéger l'affichage, qui doit de
+     toute façon échapper toute donnée non fiable.
    Les représentations `UN` ne sont pas contrôlées à la lecture et sont retirées de la copie.
 8. **Comptage.** Les bornes d'en-tête portent sur méta-informations, jeu de données et séquences ; un item de
    séquence compte pour un élément.
@@ -105,7 +118,7 @@ la même valeur.
 
 | Test | Contenu |
 |---|---|
-| `DicomTrapTest` | 47 fichiers piégés générés octet par octet (PE, ELF, 4 Mach-O, DICM absent, tailles, longueurs impaires ou aberrantes, longueur indéfinie hors séquence, profondeur 9, plus de 5 000 éléments dans le jeu de données et dans les méta-informations, en-tête et méta-informations au-delà de 1 Mio, JPEG, Big Endian, Deflate, Rows × Columns, multi-image, RGB, PALETTE COLOR, 32 bits, `<script>`, caractère de contrôle, PixelData absent, tronqué, trop long, trop court, encapsulé, valeurs hors profondeur…) : motif attendu, message fixe sans valeur du fichier, événement d'audit pour les préambules |
+| `DicomTrapTest` | 47 fichiers piégés rejetés, générés octet par octet (PE, ELF, 4 Mach-O, DICM absent, tailles, longueurs impaires ou aberrantes, longueur indéfinie hors séquence, profondeur 9, plus de 5 000 éléments dans le jeu de données et dans les méta-informations, en-tête et méta-informations au-delà de 1 Mio, JPEG, Big Endian, Deflate, Rows × Columns, multi-image, RGB, PALETTE COLOR, 32 bits, caractères de contrôle (BEL, DEL, ESC en LT, NUL dans un LO, balise mêlée à un caractère de contrôle), PixelData absent, tronqué, trop long, trop court, encapsulé, valeurs hors profondeur…) : motif attendu, message fixe sans valeur du fichier, événement d'audit pour les préambules seulement. 5 textes à balise neutralisés (`<script>` en LO et en UT, `<img onerror>` en PN, `>` seul, `<script>` dans un item de séquence) : acceptés, `DICOM_SUSPICIOUS_TEXT` émis une fois, valeur absente des événements, sorties, journaux et `toString`. Le prompt 10 comptait 44 fichiers piégés (47 tests avec 3 acceptations) |
 | `DicomFuzzTest` | 200 mutations à graine fixe : 0 plantage non maîtrisé, 0 dépassement du délai |
 | `DicomReaderTest` | Explicit et Implicit VR LE, 8 bits à nombre de pixels impair, représentation signée, `PixelPaddingValue`, MG, statuts non marquables, délai (flux bloqué, flux lent) |
 | `DicomWriterTest` | SEC-D07 (élément privé, séquence privée, octets de fin, valeurs extrêmes : absents de la copie ; copie identique hors RONI, `SOPInstanceUID` et attributs signés) ; mode signé 12 bits et 8 bits à fond nul, original signé : attributs 1 / 16 / 16 / 15, valeurs négatives relues, mêmes blocs W, S, F |
@@ -130,5 +143,5 @@ la même valeur.
 - 16 fichiers du corpus sur 26 ne sont pas marquables avec le profil RONI 3 (garde du seuil de fond sur le bruit
   d'IRM et de la mammographie simulée ; remplissage GE hors du champ). Ce sont des refus de l'embedding, en échec fermé,
   pas des rejets de lecture.
-- Le contrôle des textes rejette un fichier légitime dont une description contiendrait `<` ou `>` (aucun cas dans le
-  corpus).
+- Les balises sont acceptées et signalées : la sûreté de l'affichage repose sur l'échappement de la PWA et sa CSP
+  (prompt 15), à tester de bout en bout quand la PWA existera.

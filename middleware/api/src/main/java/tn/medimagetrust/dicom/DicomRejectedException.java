@@ -47,7 +47,7 @@ public final class DicomRejectedException extends Exception {
         PIXEL_DATA_TRUNCATED("fichier refusé : données de pixels tronquées"),
         /** Valeur de pixel (ou de remplissage) hors de la profondeur déclarée. */
         PIXEL_VALUE_OUT_OF_RANGE("fichier refusé : valeur hors de la profondeur déclarée"),
-        /** Texte d'attribut avec un caractère non autorisé (balise, caractère de contrôle). */
+        /** Texte d'attribut avec un caractère de contrôle interdit par sa représentation (VR). */
         SUSPICIOUS_TEXT("fichier refusé : texte d'attribut non autorisé"),
         /** Lecture plus longue que le délai de traitement. */
         TIMEOUT("fichier refusé : délai de lecture dépassé");

@@ -72,7 +72,7 @@ class StegoServiceTest {
         if (sOverride != null) {
             session.writeS(sOverride);
         } else {
-            service.embed(session, reference, emissionId, ISSUER, KID, StegoService.Protocol.CLINICAL);
+            service.embed(session, reference, emissionId, ISSUER, KID);
         }
         session.writeW(bytes(rnd, EmbeddingProfile.W_BYTES));
         PixelImage copy = session.finish().image();
@@ -85,7 +85,7 @@ class StegoServiceTest {
             throws StegoException {
         for (RoniProfile candidate : RoniDetector.candidates(copy)) {
             try {
-                return service.extract(copy, Partitions.of(candidate), emissionId, ISSUER);
+                return service.extract(copy, Partitions.of(candidate), emissionId, ISSUER, KID, StegoService.VERSION);
             } catch (StegoException e) {
                 // candidat suivant
             }
@@ -99,7 +99,6 @@ class StegoServiceTest {
             Emission e = emit(TEST_SEED_STEGO + i, stego, null);
             StegoService.Token token = extractFromCopy(stego, e.copy(), e.emissionId());
             assertArrayEquals(e.reference(), token.folderReference(), "copie " + i);
-            assertEquals(StegoService.Protocol.CLINICAL, token.protocol());
             assertEquals(KID, token.kid());
         }
     }
@@ -110,12 +109,12 @@ class StegoServiceTest {
         InMemoryKeyProvider none = new InMemoryKeyProvider();
         none.registerNewKek(KID + 1); // le kid du jeton est inconnu
         StegoService noKey = new StegoService(new CryptoService(none));
-        assertGenericFailure(() -> noKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER));
+        assertGenericFailure(() -> noKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION));
 
         InMemoryKeyProvider other = new InMemoryKeyProvider();
         other.registerNewKek(KID); // même kid, autre clé
         StegoService wrongKey = new StegoService(new CryptoService(other));
-        assertGenericFailure(() -> wrongKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER));
+        assertGenericFailure(() -> wrongKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION));
     }
 
     @Test
@@ -123,9 +122,21 @@ class StegoServiceTest {
         Emission e = emit(TEST_SEED_STEGO + 101, stego, null);
         byte[] otherId = e.emissionId().clone();
         otherId[0] ^= 1;
-        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), otherId, ISSUER));
-        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER + 1));
-        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), null, ISSUER));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), otherId, ISSUER, KID, StegoService.VERSION));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER + 1, KID, StegoService.VERSION));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), null, ISSUER, KID, StegoService.VERSION));
+    }
+
+    @Test
+    void wrongKidOrVersionFromCallerFails() {
+        keys.registerNewKek(KID + 1); // kid connu, mais pas celui du jeton
+        Emission e = emit(TEST_SEED_STEGO + 102, stego, null);
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID + 1,
+                StegoService.VERSION));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, 0x01));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, 0x03));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, -1,
+                StegoService.VERSION));
     }
 
     @Test
@@ -134,7 +145,7 @@ class StegoServiceTest {
         // Le jeton de A, recopié tel quel dans la partition S d'une autre image (émission B).
         Emission b = emit(TEST_SEED_STEGO + 201, stego, a.s());
         assertArrayEquals(a.s(), b.s());
-        assertGenericFailure(() -> stego.extract(b.copy(), b.partitions(), b.emissionId(), ISSUER));
+        assertGenericFailure(() -> stego.extract(b.copy(), b.partitions(), b.emissionId(), ISSUER, KID, StegoService.VERSION));
     }
 
     @Test
@@ -146,13 +157,13 @@ class StegoServiceTest {
         research.embedWithoutToken(session);
         session.writeW(bytes(rnd, EmbeddingProfile.W_BYTES));
         PixelImage copy = session.finish().image();
-        assertGenericFailure(() -> stego.extract(copy, session.partitions(), bytes(rnd, 16), ISSUER));
+        assertGenericFailure(() -> stego.extract(copy, session.partitions(), bytes(rnd, 16), ISSUER, KID, StegoService.VERSION));
         // Autres S aléatoires, dont un premier octet égal à la version.
         for (int i = 0; i < 20; i++) {
             byte[] s = bytes(rnd, 64);
-            if (i % 2 == 0) s[0] = StegoService.VERSION;
+            if (i % 2 == 0) s[0] = 0x01; // premier octet de l'ancien format : sans effet, rien n'est en clair
             Emission e = emit(TEST_SEED_STEGO + 310 + i, stego, s);
-            assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER));
+            assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION));
         }
     }
 
@@ -181,8 +192,8 @@ class StegoServiceTest {
             System.setOut(capture);
             System.setErr(capture);
             e = emit(TEST_SEED_STEGO + 400, stego, null);
-            token = stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER);
-            assertThrows(StegoException.class, () -> stego.extract(e.copy(), e.partitions(), new byte[16], ISSUER));
+            token = stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION);
+            assertThrows(StegoException.class, () -> stego.extract(e.copy(), e.partitions(), new byte[16], ISSUER, KID, StegoService.VERSION));
         } finally {
             System.setOut(out);
             System.setErr(err);
@@ -208,11 +219,11 @@ class StegoServiceTest {
         PixelImage original = Phantoms.build(Phantoms.normalSpec(), TEST_SEED_STEGO + 500).image();
         EmbeddingSession session = EmbeddingSession.open(original);
         assertThrows(IllegalArgumentException.class,
-                () -> stego.embed(session, new byte[15], new byte[16], ISSUER, KID, StegoService.Protocol.CLINICAL));
+                () -> stego.embed(session, new byte[15], new byte[16], ISSUER, KID));
         assertThrows(IllegalArgumentException.class,
-                () -> stego.embed(session, new byte[16], new byte[15], ISSUER, KID, StegoService.Protocol.CLINICAL));
+                () -> stego.embed(session, new byte[16], new byte[15], ISSUER, KID));
         assertThrows(IllegalArgumentException.class,
-                () -> stego.embed(session, new byte[16], new byte[16], ISSUER, KID + 9, StegoService.Protocol.RESEARCH));
+                () -> stego.embed(session, new byte[16], new byte[16], ISSUER, KID + 9));
     }
 
     private static void assertGenericFailure(org.junit.jupiter.api.function.Executable call) {

@@ -12,7 +12,12 @@ public interface DicomAuditSink {
     /** Événements émis par la lecture. */
     enum Event {
         /** Préambule d'exécutable détecté (fichier polyglotte) : tentative probable de dépôt de programme. */
-        DICOM_SUSPICIOUS_PREAMBLE
+        DICOM_SUSPICIOUS_PREAMBLE,
+        /**
+         * Fichier suspect accepté : un attribut texte contient {@code <} ou {@code >} (balise, {@code <script>}…).
+         * La valeur n'est jamais transmise avec l'événement.
+         */
+        DICOM_SUSPICIOUS_TEXT
     }
 
     /** Enregistre un événement ; ne doit pas lever d'exception. */
