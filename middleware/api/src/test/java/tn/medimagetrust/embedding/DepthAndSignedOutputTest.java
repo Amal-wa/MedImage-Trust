@@ -56,15 +56,16 @@ class DepthAndSignedOutputTest {
     }
 
     @Test
-    @DisplayName("EmbeddingResult : B de l'original, Δ(B), sortie non signée sans attribut à appliquer (8 bits)")
+    @DisplayName("EmbeddingResult : B_eff et BitsStored de l'original, Δ(B_eff), sortie non signée sans attribut à appliquer (8 bits)")
     void resultCarriesDepthForTheRegistry() {
         Markings.Marking m = Markings.markRandom(Phantoms.normal8().image(), new Random(TEST_SEED_DEPTH));
         EmbeddingResult r = m.result();
         assertEquals(8, r.bitsStored());
+        assertEquals(8, r.effectiveBits());
         assertEquals(12, r.qimDelta());
         assertFalse(r.signedOutput());
         assertTrue(r.pixelAttributes().isEmpty());
-        assertEquals(12.0, FBlockReader.of(m.marked(), m.partitions(), r.bitsStored()).qimDelta());
+        assertEquals(12.0, FBlockReader.of(m.marked(), m.partitions(), r.effectiveBits()).qimDelta());
     }
 
     // ------------------------------------------------------------------------------------------ mode signé
@@ -104,8 +105,8 @@ class DepthAndSignedOutputTest {
         }
         double psnr = EmbeddingSession.psnr(orig.pixels(), marked.pixels(), true, max);
         assertTrue(psnr >= EmbeddingProfile.MIN_PSNR_DB, "PSNR : " + psnr);
-        // 100 % des bits F relus sans attaque, avec la profondeur B du registre.
-        assertEquals(0, Markings.fBitErrors(FBlockReader.of(marked, m.partitions(), r.bitsStored()), m.f()));
+        // 100 % des bits F relus sans attaque, avec la profondeur B_eff du registre.
+        assertEquals(0, Markings.fBitErrors(FBlockReader.of(marked, m.partitions(), r.effectiveBits()), m.f()));
         // S et W relus, condensat de la ROI inchangé.
         LsbChannel lsb = LsbChannel.reader(marked, m.partitions());
         assertArrayEquals(m.s(), lsb.readS());
@@ -131,7 +132,8 @@ class DepthAndSignedOutputTest {
         assertEquals(16, a.bitsAllocated());
         assertEquals(16, a.bitsStored());
         assertEquals(15, a.highBit());
-        assertEquals(8, m.result().bitsStored(), "B de l'original, à enregistrer dans le registre");
+        assertEquals(8, m.result().bitsStored(), "BitsStored de l'original, à enregistrer dans le registre");
+        assertEquals(8, m.result().effectiveBits(), "B_eff de l'original, à enregistrer dans le registre");
         assertEquals(12, m.result().qimDelta());
     }
 
@@ -170,9 +172,11 @@ class DepthAndSignedOutputTest {
     @DisplayName("Extraction avec Δ(8) sur une copie 12 bits : les bits F sont perdus (Δ doit venir du registre)")
     void wrongDeltaLosesTheBits() {
         Markings.Marking m = Markings.markRandom(Phantoms.normal().image(), new Random(TEST_SEED_DEPTH));
-        assertEquals(0, Markings.fBitErrors(FBlockReader.of(m.marked(), m.partitions(), 12), m.f()));
+        int registry = m.result().effectiveBits();
+        assertEquals(0, Markings.fBitErrors(FBlockReader.of(m.marked(), m.partitions(), registry), m.f()));
         // Dithers dans [0, Δ(8)) pour le lecteur à Δ(8) : on relit les mêmes tirages, à la mauvaise échelle.
-        Markings.FWrites scaled = rescaledDither(m.f(), 1.0 / 16);
+        Markings.FWrites scaled = rescaledDither(m.f(),
+                (double) EmbeddingProfile.qimDelta(8) / EmbeddingProfile.qimDelta(registry));
         int errors = Markings.fBitErrors(FBlockReader.of(m.marked(), m.partitions(), 8), scaled);
         int total = m.f().indices().length * EmbeddingProfile.F_BITS_PER_BLOCK;
         double rate = 1.0 - (double) errors / total;
@@ -202,7 +206,7 @@ class DepthAndSignedOutputTest {
             // Le module dicom relit la copie avec PixelRepresentation = 1 (BitsStored = 16, ou B depuis le registre).
             PixelImage readBack = PixelImage.signedFromShorts(marked.rows(), marked.cols(), readBackBits,
                     marked.photometric(), values, false, false);
-            List<RoniProfile> cands = RoniDetector.candidates(readBack);
+            List<RoniProfile> cands = RoniDetector.candidates(readBack, m.result().effectiveBits());
             RoniProfile same = cands.stream().filter(c -> c.sameMask(m.profile())).findFirst().orElseThrow();
             Partitions p = Partitions.of(same);
             assertArrayEquals(m.partitions().fBlocks(), p.fBlocks());

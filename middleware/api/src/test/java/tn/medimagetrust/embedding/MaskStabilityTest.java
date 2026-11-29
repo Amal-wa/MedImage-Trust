@@ -25,7 +25,7 @@ class MaskStabilityTest {
         for (int i = 0; i < MARKINGS; i++) {
             PixelImage original = Phantoms.normal(rnd.nextLong()).image();
             Markings.Marking m = Markings.markRandom(original, rnd);
-            List<RoniProfile> cands = RoniDetector.candidates(m.marked());
+            List<RoniProfile> cands = RoniDetector.candidates(m.marked(), m.result().effectiveBits());
             if (cands.stream().anyMatch(c -> c.sameMask(m.profile()))) stable++;
             if (cands.get(0).sameMask(m.profile())) sameThreshold++;
         }
@@ -42,8 +42,8 @@ class MaskStabilityTest {
             RoniProfile profile = RoniDetector.detect(img);
             Partitions parts = Partitions.of(profile);
             char[] work = img.pixels();
-            double delta = EmbeddingProfile.qimDelta(img.bitsStored());
-            int bound = EmbeddingProfile.maxFDeviation(img.bitsStored());
+            double delta = EmbeddingProfile.qimDelta(img.effectiveBits());
+            int bound = EmbeddingProfile.maxFDeviation(img.effectiveBits());
             // Même règle que la session : aucun bornage ; représentation signée dès qu'une valeur sort de la plage.
             boolean signed = false;
             for (int k : Markings.pickFIndices(parts.fClassSize(), EmbeddingProfile.F_USED_BLOCKS, rnd)) {
@@ -61,7 +61,7 @@ class MaskStabilityTest {
             lsb.writeS(Markings.randomBytes(64, rnd));
             lsb.writeW(Markings.randomBytes(208, rnd));
             PixelImage marked = img.withPixels(work, signed);
-            assertTrue(RoniDetector.candidates(marked).stream().anyMatch(c -> c.sameMask(profile)));
+            assertTrue(RoniDetector.candidates(marked, img.effectiveBits()).stream().anyMatch(c -> c.sameMask(profile)));
         }
     }
 }

@@ -53,10 +53,12 @@ class RegistryDepthTest {
         session.writeW(w);
         EmbeddingResult emission = session.finish();
         assertEquals(12, emission.bitsStored());
+        int registry = emission.effectiveBits(); // B_eff, la valeur du registre (11 sur ce fantôme : 160 à 2 200)
+        assertEquals(11, registry);
 
         // B lue dans le registre d'émission : attribution correcte.
         AttributionReport right = service.analyze(imageId,
-                FBlockReader.of(emission.image(), session.partitions(), emission.bitsStored()), maskDigest,
+                FBlockReader.of(emission.image(), session.partitions(), registry), maskDigest,
                 recipients, Optional.empty());
         assertEquals(AttributionReport.Verdict.ACCUSED, right.verdict());
         assertEquals(1, right.accused().size());

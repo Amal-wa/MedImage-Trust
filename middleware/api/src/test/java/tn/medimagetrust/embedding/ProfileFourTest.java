@@ -41,9 +41,10 @@ class ProfileFourTest {
         for (int i = 0; i < MARKINGS; i++) {
             Markings.Marking m = Markings.markRandom(original, rnd);
             RoniProfile p = m.profile();
-            RoniProfile again = RoniDetector.profileAt(m.marked(), p.threshold(), p.cutIndex());
+            int registry = m.result().effectiveBits();
+            RoniProfile again = RoniDetector.profileAt(m.marked(), p.threshold(), p.cutIndex(), registry);
             assertTrue(again.sameMask(p), name + " : masque recalculé différent, marquage " + i);
-            assertTrue(RoniDetector.candidates(m.marked()).stream().anyMatch(c -> c.sameMask(p)),
+            assertTrue(RoniDetector.candidates(m.marked(), registry).stream().anyMatch(c -> c.sameMask(p)),
                     name + " : masque absent des candidats, marquage " + i);
         }
     }
@@ -145,8 +146,8 @@ class ProfileFourTest {
     static PixelImage markOn(PixelImage img, RoniProfile profile, Random rnd) {
         Partitions parts = Partitions.of(profile);
         char[] work = img.pixels();
-        double delta = EmbeddingProfile.qimDelta(img.bitsStored());
-        int bound = EmbeddingProfile.maxFDeviation(img.bitsStored());
+        double delta = EmbeddingProfile.qimDelta(img.effectiveBits());
+        int bound = EmbeddingProfile.maxFDeviation(img.effectiveBits());
         boolean signed = false;
         for (int k : Markings.pickFIndices(parts.fClassSize(), EmbeddingProfile.F_USED_BLOCKS, rnd)) {
             int b = parts.fBlock(k);
@@ -169,7 +170,7 @@ class ProfileFourTest {
     @DisplayName("Blocs juste à la marge : bande de la coupe 0 occupée → coupe 1 ; mêmes blocs inclus et exclus sur la copie")
     void blocksAtTheMarginAreDecidedIdentically() {
         Margin m = marginPhantom();
-        RoniProfile p = RoniDetector.detect(m.image(), m.threshold());
+        RoniProfile p = RoniDetector.detectAtThreshold(m.image(), m.threshold());
         assertEquals(1 * EmbeddingProfile.BLOCK_CUT_COUNT + 1, p.cutIndex(),
                 "coupe de premier plan h = 1 ; bande de la coupe de marge 0 occupée → j = 1");
         for (int b : m.inBand()) assertFalse(p.blockInRoni(b), "bloc de la bande inclus");
@@ -177,7 +178,7 @@ class ProfileFourTest {
         Random rnd = new Random(TEST_SEED_P4);
         for (int i = 0; i < MARKINGS; i++) {
             PixelImage marked = markOn(m.image(), p, rnd);
-            RoniProfile again = RoniDetector.profileAt(marked, p.threshold(), p.cutIndex());
+            RoniProfile again = RoniDetector.profileAt(marked, p.threshold(), p.cutIndex(), m.image().effectiveBits());
             assertTrue(again.sameMask(p), "masque recalculé différent, marquage " + i);
             for (int b : m.inBand()) assertFalse(again.blockInRoni(b));
             for (int b : m.aboveCut()) assertTrue(again.blockInRoni(b));
@@ -294,10 +295,12 @@ class ProfileFourTest {
         int block = s.partitions().fBlock(f.indices()[0]);
         int top = s.partitions().blockTop(block);
         int left = s.partitions().blockLeft(block);
-        // Deux pixels déplacés de 100 (écart ≤ Δ(12) = 192) : somme déplacée d'environ 200 > ε = 96.
+        // Deux pixels déplacés presque de l'écart F autorisé (Δ(B_eff) − 2, 94 en B_eff = 11) : somme déplacée de près de
+        // 190 > ε = 96, sans dépasser l'écart par pixel.
+        int amount = EmbeddingProfile.maxFDeviation(s.effectiveBits()) - 2;
         for (int k = 0; k < 2; k++) {
             int idx = (top + k) * img.cols() + left;
-            s.injectFault(idx, img.pixel(idx) + 100);
+            s.injectFault(idx, img.pixel(idx) + amount);
         }
         EmbeddingException e = assertThrows(EmbeddingException.class, s::finish);
         assertEquals(EmbeddingException.FinalCheck.BLOCK_SUM_DRIFT, e.finalCheck().orElseThrow());

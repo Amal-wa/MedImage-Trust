@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.crypto.InMemoryKeyProvider;
 import tn.medimagetrust.embedding.EmbeddingProfile;
+import tn.medimagetrust.embedding.EmbeddingResult;
 import tn.medimagetrust.embedding.EmbeddingSession;
 import tn.medimagetrust.embedding.LsbChannel;
 import tn.medimagetrust.embedding.Partitions;
@@ -44,7 +45,8 @@ class StegoServiceTest {
         stego = new StegoService(new CryptoService(keys));
     }
 
-    record Emission(PixelImage copy, Partitions partitions, byte[] emissionId, byte[] reference, byte[] s) {}
+    record Emission(PixelImage copy, Partitions partitions, byte[] emissionId, byte[] reference, byte[] s,
+                    int effectiveBits) {}
 
     private static byte[] bytes(Random rnd, int n) {
         byte[] b = new byte[n];
@@ -75,15 +77,17 @@ class StegoServiceTest {
             service.embed(session, reference, emissionId, ISSUER, KID);
         }
         session.writeW(bytes(rnd, EmbeddingProfile.W_BYTES));
-        PixelImage copy = session.finish().image();
+        EmbeddingResult result = session.finish();
+        PixelImage copy = result.image();
         byte[] s = LsbChannel.reader(copy, session.partitions()).readS();
-        return new Emission(copy, session.partitions(), emissionId, reference, s);
+        return new Emission(copy, session.partitions(), emissionId, reference, s, result.effectiveBits());
     }
 
     /** Chemin de vérification : partitions recalculées sur la copie (candidats de seuil), sans la session. */
-    private static StegoService.Token extractFromCopy(StegoService service, PixelImage copy, byte[] emissionId)
+    private static StegoService.Token extractFromCopy(StegoService service, PixelImage copy, byte[] emissionId,
+                                                      int effectiveBits)
             throws StegoException {
-        for (RoniProfile candidate : RoniDetector.candidates(copy)) {
+        for (RoniProfile candidate : RoniDetector.candidates(copy, effectiveBits)) {
             try {
                 return service.extract(copy, Partitions.of(candidate), emissionId, ISSUER, KID, StegoService.VERSION);
             } catch (StegoException e) {
@@ -97,7 +101,7 @@ class StegoServiceTest {
     void twentyCopiesRightKeyGiveTheExpectedReference() throws StegoException {
         for (int i = 0; i < 20; i++) {
             Emission e = emit(TEST_SEED_STEGO + i, stego, null);
-            StegoService.Token token = extractFromCopy(stego, e.copy(), e.emissionId());
+            StegoService.Token token = extractFromCopy(stego, e.copy(), e.emissionId(), e.effectiveBits());
             assertArrayEquals(e.reference(), token.folderReference(), "copie " + i);
             assertEquals(KID, token.kid());
         }

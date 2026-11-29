@@ -55,8 +55,9 @@ class MaskStabilityCorpusTest {
             for (int i = 0; i < MARKINGS; i++) {
                 Markings.Marking m = Markings.markRandom(d.image(), rnd);
                 RoniProfile p = m.profile();
-                if (RoniDetector.profileAt(m.marked(), p.threshold(), p.cutIndex()).sameMask(p)
-                        && RoniDetector.candidatesContain(m.marked(), p)) {
+                int registry = m.result().effectiveBits(); // B_eff du registre, jamais recalculée sur la copie
+                if (RoniDetector.profileAt(m.marked(), p.threshold(), p.cutIndex(), registry).sameMask(p)
+                        && RoniDetector.candidatesContain(m.marked(), p, registry)) {
                     identical++;
                 }
             }

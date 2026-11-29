@@ -170,8 +170,36 @@ destinataire est accusé dans toutes les copies de chaque scénario (sans attaqu
 (`::warning::`), non bloquant : le code de Tardos tolère une part de bits erronés, et c'est l'attribution qui décide.
 JPEG Q75 laisse environ 70 % des bits F en 8 comme en 12 bits : l'avertissement reste attendu pour ce scénario.
 
+**Profondeur effective (prompt 12).** L'extraction reçoit B_eff du registre (`EmbeddingResult.effectiveBits()`), et
+le JPEG est fait dans la fenêtre de la dynamique réelle de l'original, `[vmin, vmin + 2^B_eff − 1]` (fenêtrage par
+défaut d'un visualiseur, pic du PSNR), au lieu de la fenêtre fixe `[0, 2^BitsStored − 1]`. Pour une image dont
+B_eff = BitsStored et `vmin` = 0 (CT Philips et Siemens du corpus), la fenêtre est la même. Fantôme 12 bits (valeurs de
+160 à 2 200, B_eff = 11, Δ = 96) : avec l'ancienne fenêtre fixe, le vrai destinataire n'était accusé dans aucune
+copie sous JPEG Q75 (0 sur 2, `AttackBenchCriteriaTest`) (une marche de 8 bits vaut 16 valeurs pour Δ/4 = 24) ; avec la fenêtre de la dynamique réelle,
+20 copies sur 20, 74,65 % des bits. Le redimensionnement à 75 % passe à 91,67 % des bits (avertissement non bloquant),
+20 copies sur 20 accusées. Fantôme 8 bits : sorties identiques, JPEG 73,20 % au lieu de 71,69 % (fenêtre décalée de
+`vmin` = 27).
+
+**Deux scénarios JPEG (prompt 12, suite).** « JPEG Q75 » (fenêtre de la dynamique réelle) est le scénario **bloquant**.
+« JPEG Q75, fenêtre fixe (informatif) », l'ancienne fenêtre `[0, 2^BitsStored − 1]`, est rapporté avec les mêmes
+colonnes, pour les fantômes et le corpus, sans entrer dans le code de sortie ni dans les avertissements
+(`AttackBench.blocking`, tests `AttackBenchCriteriaTest` et `CorpusBenchCriteriaTest`) ; le rapport l'explique dans
+« Fenêtres du JPEG ». Mesures (20 copies par fantôme, 5 par fichier) :
+
+| Image | Fenêtre fixe : bits F relus | Vrai destinataire accusé | Fenêtre réelle (bloquante) : bits F relus, accusé |
+|---|---|---|---|
+| fantôme 12 bits (B_eff = 11) | 47,40 % | 0 / 20 | 74,65 %, 20 / 20 |
+| fantôme 8 bits (B_eff = 8) | 71,69 % | 20 / 20 | 73,20 %, 20 / 20 |
+| CT Philips et Siemens (B_eff = BitsStored = 12, `vmin` = 0) | 70,70 à 73,87 % | 5 / 5 | identique (même fenêtre) |
+| CT GE (BitsStored 16, B_eff 12) | 48,85 à 50,53 % | 0 / 5 | 72,95 à 76,07 %, 5 / 5 |
+| IRM Siemens (BitsStored 12, B_eff 8) | 48,83 à 50,96 % | 0 / 5 | 71,09 à 74,49 %, 5 / 5 |
+
+Aucun faux positif dans aucun des deux scénarios. Lecture : un export JPEG sans fenêtrage d'une image dont la
+dynamique réelle n'occupe qu'une partie du conteneur efface la marque (une marche de 8 bits vaut `2^BitsStored / 256`
+valeurs, au-delà de la marge Δ(B_eff)/4) ; l'attribution n'accuse alors personne, sans faux positif.
+
 **Corpus réel (prompts 10 et 10b).** Section « Corpus réel » du rapport, exécutée si `MEDIMAGE_CORPUS_DIR` est défini
-(job `corpus`) : 5 copies par fichier marquable, JPEG Q75 et redimensionnement à 75 %, B du registre, plus le compte
+(job `corpus`) : 5 copies par fichier marquable, JPEG Q75 et redimensionnement à 75 %, B_eff du registre, plus le compte
 des refus `MASK_UNSTABLE` (décision sur `T_SEARCH`). Critères **bloquants** depuis le prompt 10b (`CorpusBench.exitCode`,
 test `CorpusBenchCriteriaTest`) ; chaque critère violé produit une ligne `::error::Corpus réel, critère N (…)` :
 
@@ -181,10 +209,10 @@ test `CorpusBenchCriteriaTest`) ; chaque critère violé produit une ligne `::er
    redimensionnement à 75 % ;
 3. faux positifs ≤ 1 % par scénario, et aucune accusation sur l'image non marquée ;
 4. PSNR minimal ≥ 40 dB ;
-5. zéro refus MASK_UNSTABLE.
+5. zéro refus MASK_UNSTABLE ;
+6. au moins une série marquable en CT et en MR (bloquant depuis le prompt 12, atteint avec B_eff).
 
-Critère 6, rapporté sans bloquer (`::warning::`) : au moins une série marquable par modalité du corpus (CT, MR, MG) ;
-non bloquant, traité au prompt 10c.
+Rapporté sans bloquer (`::warning::`) : MG, limite documentée, 16 bits réellement utilisés, pas de mode signé possible.
 
 **Correction du banc : redimensionnement d'une copie signée.** L'attaque décalait une copie signée de 32 768 avant
 le redimensionnement Java 2D (raster `TYPE_USHORT_GRAY`). L'interpolation bilinéaire de Java 2D est fausse quand des

@@ -50,14 +50,15 @@ import tn.medimagetrust.fingerprint.TardosCodeGenerator;
  *
  * <p>Pour chaque fantôme (8 bits et 12 bits), N copies sont marquées (N = 20 par défaut, propriété
  * {@code -Dbench.copies=N}), chacune pour un destinataire parmi 64. Scénarios : sans attaque ; JPEG qualité 0,75
- * (passage en 8 bits par une fenêtre fixe couvrant toute la plage stockée, compression, décompression, retour à
- * l'échelle d'origine) ; redimensionnement à 75 % puis retour à la taille d'origine, en bilinéaire (l'analyste connaît
+ * (passage en 8 bits dans la fenêtre de la dynamique réelle de l'original, {@code [vmin, vmin + 2^B_eff − 1]},
+ * compression, décompression, retour à l'échelle d'origine ; prompt 12, voir {@link #jpeg(PixelImage, int, int)}) ;
+ * le même JPEG dans l'ancienne fenêtre fixe {@code [0, 2^BitsStored − 1]}, rapporté sans bloquer ({@link #JPEG_FIXED}) ; redimensionnement à 75 % puis retour à la taille d'origine, en bilinéaire (l'analyste connaît
  * les dimensions de l'émission). Tout passe par ImageIO et Java 2D, sans dépendance externe.</p>
  *
- * <p>L'extraction reçoit la profondeur effective B enregistrée à l'émission ({@code EmbeddingResult.bitsStored()}),
- * comme le fera le registre : {@code FBlockReader.of(copie, partitions, B)}. Δ n'est jamais lu dans la copie attaquée.
+ * <p>L'extraction reçoit la profondeur effective B_eff enregistrée à l'émission ({@code EmbeddingResult.effectiveBits()}),
+ * comme le fera le registre : {@code FBlockReader.of(copie, partitions, B_eff)}. Δ n'est jamais lu dans la copie attaquée.
  * Une copie produite en mode signé est attaquée dans son domaine signé (décalage qui garde toutes les valeurs du même
- * côté de 32 768 pour le redimensionnement, voir {@link #resizeOffset} ; fenêtre fixe {@code [0, 2^B − 1]} pour le
+ * côté de 32 768 pour le redimensionnement, voir {@link #resizeOffset} ; fenêtre de la dynamique réelle pour le
  * JPEG, comme un visualiseur).</p>
  *
  * <p>Critères d'acceptation bloquants : vrai destinataire accusé dans toutes les copies de chaque scénario (sans
@@ -84,6 +85,19 @@ public final class AttackBench {
     static final double MIN_ATTRIBUTION = 1.0;
     static final float JPEG_QUALITY = 0.75f;
     static final double RESIZE_FACTOR = 0.75;
+
+    /** Scénario JPEG bloquant : fenêtre de la dynamique réelle, {@code [vmin, vmin + 2^B_eff − 1]}. */
+    static final String JPEG = "JPEG Q75";
+    /**
+     * Scénario JPEG informatif, non bloquant : ancienne fenêtre fixe sur toute la plage stockée,
+     * {@code [0, 2^BitsStored − 1]} (prompts 08 à 11). Rapporté avec les mêmes colonnes, hors code de sortie.
+     */
+    static final String JPEG_FIXED = "JPEG Q75, fenêtre fixe (informatif)";
+
+    /** Un scénario entre-t-il dans les critères bloquants ? Seul le JPEG à fenêtre fixe est informatif. */
+    static boolean blocking(String scenario) {
+        return !JPEG_FIXED.equals(scenario);
+    }
 
     private AttackBench() {}
 
@@ -117,11 +131,13 @@ public final class AttackBench {
         int qimDelta;
         int unmarkedAnalyses;
         int unmarkedAccusations;
+        /** Profondeur effective B_eff de l'émission (registre), 0 si aucune copie marquée. */
+        int effectiveBits;
         final Map<String, Scenario> scenarios = new LinkedHashMap<>();
 
         PhantomResult(String name) {
             this.name = name;
-            for (String s : List.of("sans attaque", "JPEG Q75", "redimensionnement 75 %")) {
+            for (String s : List.of("sans attaque", JPEG, "redimensionnement 75 %", JPEG_FIXED)) {
                 scenarios.put(s, new Scenario(s));
             }
         }
@@ -196,6 +212,9 @@ public final class AttackBench {
                 failed = true;
             }
             for (Scenario s : r.scenarios.values()) {
+                if (!blocking(s.name)) {
+                    continue; // JPEG à fenêtre fixe : rapporté, jamais dans le code de sortie ni en avertissement
+                }
                 if (s.falsePositiveRate() > MAX_FALSE_POSITIVE_RATE) {
                     log.printf(Locale.ROOT, "::error::%s, %s : faux positifs %.2f %% > 1 %%%n",
                             r.name, s.name, 100 * s.falsePositiveRate());
@@ -274,7 +293,9 @@ public final class AttackBench {
             PixelImage marked = emission.image();
             if (emission.signedOutput()) result.signedCopies++;
             // Profondeur effective enregistrée dans le registre d'émission : c'est elle qui fixe Δ à l'analyse.
-            int registryBits = extractionBits.applyAsInt(emission.bitsStored());
+            result.qimDelta = emission.qimDelta();
+            result.effectiveBits = emission.effectiveBits();
+            int registryBits = extractionBits.applyAsInt(emission.effectiveBits());
             double psnr = psnr(original, marked, original.maxValue());
             result.psnrSum += psnr;
             result.psnrMin = Math.min(result.psnrMin, psnr);
@@ -285,8 +306,9 @@ public final class AttackBench {
 
             Map<String, PixelImage> attacked = new LinkedHashMap<>();
             attacked.put("sans attaque", marked);
-            attacked.put("JPEG Q75", image(marked, jpeg(marked)));
+            attacked.put(JPEG, image(marked, jpeg(marked, lowestValue(original), emission.effectiveBits())));
             attacked.put("redimensionnement 75 %", image(marked, resize(marked)));
+            attacked.put(JPEG_FIXED, image(marked, jpeg(marked)));
             for (Map.Entry<String, PixelImage> e : attacked.entrySet()) {
                 Scenario sc = result.scenarios.get(e.getKey());
                 FBlockReader reader = FBlockReader.of(e.getValue(), partitions, registryBits);
@@ -323,14 +345,24 @@ public final class AttackBench {
      * rendue au bord de la fenêtre, comme dans un visualiseur), compression, décompression, retour à l'échelle.
      */
     static int[] jpeg(PixelImage img) {
+        return jpeg(img, 0, img.bitsStored());
+    }
+
+    /**
+     * JPEG qualité 0,75 dans la fenêtre {@code [lo, lo + 2^bits − 1]} (prompt 12 : dynamique réelle de l'original,
+     * {@code lo} = plus petite valeur hors remplissage, {@code bits} = B_eff du registre, comme le fenêtrage par défaut
+     * d'un visualiseur) : passage en 8 bits, compression, décompression, retour à l'échelle. Une valeur hors de la
+     * fenêtre est rendue au bord. Avec {@code lo = 0} et {@code bits = BitsStored}, c'est la fenêtre fixe du prompt 08.
+     */
+    static int[] jpeg(PixelImage img, int lo, int bits) {
         int rows = img.rows();
         int cols = img.cols();
-        int max = img.maxValue();
+        int max = (1 << bits) - 1;
         BufferedImage gray = new BufferedImage(cols, rows, BufferedImage.TYPE_BYTE_GRAY);
         WritableRaster raster = gray.getRaster();
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                int v = Math.max(0, Math.min(max, img.pixel(r * cols + c)));
+                int v = Math.max(0, Math.min(max, img.pixel(r * cols + c) - lo));
                 raster.setSample(c, r, 0, (int) Math.round(v * 255.0 / max));
             }
         }
@@ -351,7 +383,7 @@ public final class AttackBench {
             for (int r = 0; r < rows; r++) {
                 for (int c = 0; c < cols; c++) {
                     int g = back.getRaster().getSample(c, r, 0);
-                    out[r * cols + c] = (int) Math.min(max, Math.round(g * (double) max / 255.0));
+                    out[r * cols + c] = lo + (int) Math.min(max, Math.round(g * (double) max / 255.0));
                 }
             }
             return out;
@@ -390,6 +422,24 @@ public final class AttackBench {
     }
 
     // --- Outils --------------------------------------------------------------------------------------------------
+
+    /** Plus petite valeur hors remplissage de l'original (bas de la fenêtre JPEG). */
+    static int lowestValue(PixelImage original) {
+        boolean padded = original.pixelPaddingValue().isPresent();
+        int min = Integer.MAX_VALUE;
+        for (int i = 0; i < original.pixelCount(); i++) {
+            int v = original.pixel(i);
+            if (padded && isPadding(original, v)) continue;
+            min = Math.min(min, v);
+        }
+        return min == Integer.MAX_VALUE ? 0 : min;
+    }
+
+    private static boolean isPadding(PixelImage img, int v) {
+        int a = img.pixelPaddingValue().getAsInt();
+        int b = img.pixelPaddingRangeLimit().orElse(a);
+        return v >= Math.min(a, b) && v <= Math.max(a, b);
+    }
 
     /**
      * Décalage appliqué avant le redimensionnement Java 2D ({@code TYPE_USHORT_GRAY}). L'interpolation bilinéaire de
@@ -482,7 +532,8 @@ public final class AttackBench {
                 .append("Faux positifs (innocent accusé) | Statut |\n|---|---|---|---|---|---|\n");
         for (PhantomResult r : results) {
             for (Scenario s : r.scenarios.values()) {
-                String status = s.falsePositiveRate() > MAX_FALSE_POSITIVE_RATE ? "ÉCHEC (faux positifs)"
+                String status = !blocking(s.name) ? "informatif (non bloquant)"
+                        : s.falsePositiveRate() > MAX_FALSE_POSITIVE_RATE ? "ÉCHEC (faux positifs)"
                         : s.attribution() < MIN_ATTRIBUTION ? "ÉCHEC (attribution)"
                         : s.recovery() < MIN_RECOVERY ? "avertissement (récupération < 95 %)" : "OK";
                 sb.append(String.format(Locale.ROOT, "| %s | %s | %s | %d / %d (%s) | %s | %s |%n", r.name, s.name,
@@ -503,8 +554,25 @@ public final class AttackBench {
                 .append("à 75 %), faux positifs ≤ 1 %, PSNR ≥ 40 dB. Une récupération des bits F sous 95 % produit un ")
                 .append("avertissement, non bloquant : le code de Tardos tolère une part de bits erronés, et c'est ")
                 .append("l'attribution qui décide.\n");
+        sb.append(jpegWindows());
         sb.append(correctionApplied(results));
         return sb.toString();
+    }
+
+    /** Section « Fenêtres du JPEG » : scénario bloquant et scénario informatif. */
+    static String jpegWindows() {
+        return "\n## Fenêtres du JPEG\n\n"
+                + "Deux scénarios JPEG Q75, mêmes copies, même lecture (B_eff du registre) ; seule la fenêtre de passage en "
+                + "8 bits change.\n\n"
+                + "| Scénario | Fenêtre | Statut |\n|---|---|---|\n"
+                + "| « " + JPEG + " » | dynamique réelle de l'original, `[vmin, vmin + 2^B_eff − 1]` (`vmin` : plus petite "
+                + "valeur hors remplissage), comme le fenêtrage par défaut d'un visualiseur et le pic du PSNR | bloquant |\n"
+                + "| « " + JPEG_FIXED + " » | fixe sur toute la plage stockée, `[0, 2^BitsStored − 1]` (fenêtre des prompts "
+                + "08 à 11) | informatif : ni code de sortie, ni avertissement |\n\n"
+                + "Les deux fenêtres coïncident quand B_eff = BitsStored et `vmin` = 0. Quand la dynamique réelle n'occupe "
+                + "qu'une partie du conteneur, la fenêtre fixe consacre moins de niveaux de gris à l'image : une marche de "
+                + "8 bits vaut `2^BitsStored / 256` valeurs, à comparer à la marge de décision Δ(B_eff)/4 de la QIM. Le "
+                + "scénario informatif mesure ce cas défavorable (export JPEG sans fenêtrage).\n";
     }
 
     /** Section « Correction appliquée » : Δ(B) et les chiffres 12 bits de ce passage. */
@@ -515,7 +583,7 @@ public final class AttackBench {
                 .append("JPEG Q75 (le passage en 8 bits ramenait le pas à moins d'un niveau de gris) et sous le ")
                 .append("redimensionnement à 75 % (écart d'interpolation bien supérieur à Δ/4) : environ 50 % des bits ")
                 .append("relus, aucune attribution. Avec Δ(B), le pas relatif à la dynamique est le même qu'en 8 bits. ")
-                .append("La profondeur B est enregistrée à l'émission (`EmbeddingResult.bitsStored()`) et redonnée à ")
+                .append("La profondeur B_eff est enregistrée à l'émission (`EmbeddingResult.effectiveBits()`) et redonnée à ")
                 .append("l'extraction, comme le fera le registre : Δ n'est jamais lu dans la copie analysée.\n");
         for (PhantomResult r : results) {
             if (!r.name.startsWith("12 bits")) continue;

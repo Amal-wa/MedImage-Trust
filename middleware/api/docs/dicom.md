@@ -132,21 +132,20 @@ la même valeur.
 
 | Fichiers | Syntaxe | Modalité | BitsAllocated / B | PixelRepresentation | PixelPaddingValue | Statut |
 |---|---|---|---|---|---|---|
-| ct-01-ge (5) | Explicit VR LE | CT | 16 / 16 | 1 | −2000 | non marquable : `GUARD_VIOLATION` (profil 4 ; prompt 10 : `PIXEL_PADDING_IN_RONI`) |
+| ct-01-ge (5) | Explicit VR LE | CT | 16 / 16 (B_eff 12) | 1 | −2000 | marquable, copie non signée (prompt 12 ; prompt 11 : `GUARD_VIOLATION` ; prompt 10 : `PIXEL_PADDING_IN_RONI`) |
 | ct-02-philips (5) | Explicit VR LE | CT | 16 / 12 | 0 | — | marquable, copie signée, PSNR ≥ 61,3 dB |
 | ct-03-siemens (5) | Explicit VR LE | CT | 16 / 12 | 0 | — | marquable, copie signée, PSNR ≥ 61,2 dB |
-| mr-01-ge (5) | Explicit VR LE | MR | 16 / 16 | 1 | 0 | non marquable : `GUARD_VIOLATION` |
-| mr-02-siemens (5) | Explicit VR LE | MR | 16 / 12 | 0 | — | non marquable : `GUARD_VIOLATION` |
-| mg-01-victre (1) | Implicit VR LE | MG | 16 / 16 | 0 | — | non marquable : `EMBEDDING_RANGE_UNSUPPORTED` (profil 4 ; prompt 10 : `GUARD_VIOLATION`) |
+| mr-01-ge (5) | Explicit VR LE | MR | 16 / 16 (B_eff 10) | 1 | 0 | non marquable : `GUARD_VIOLATION` (3 coupes) ou `FINAL_CHECK_FAILED:PADDING_PRODUCED` (p20, p35) |
+| mr-02-siemens (5) | Explicit VR LE | MR | 16 / 12 (B_eff 8) | 0 | — | marquable, copie signée (prompt 12 ; prompt 11 : `GUARD_VIOLATION`) |
+| mg-01-victre (1) | Implicit VR LE | MG | 16 / 16 (B_eff 16) | 0 | — | non marquable : `EMBEDDING_RANGE_UNSUPPORTED` (16 bits réellement utilisés, pas de mode signé ; prompt 10 : `GUARD_VIOLATION`) |
 
 Causes détaillées (profil 4) : [`embedding.md`](embedding.md), « Profil 4 : corpus ».
 
 ## Limites connues
 
 - Corpus sans radiographie (CR, DX) ; une seule mammographie.
-- 16 fichiers du corpus sur 26 ne sont pas marquables, au profil 4 comme au profil 3, mais pour d'autres causes : le
-  remplissage n'est plus en cause ; Δ(B) et la dérive d'un pixel suivent `BitsStored`, sans rapport avec la dynamique
-  réelle des IRM et du CT GE, et la MG sortirait de la plage 16 bits. Ce sont des refus de l'embedding, en échec fermé,
-  pas des rejets de lecture.
+- 6 fichiers du corpus sur 26 ne sont pas marquables (prompt 12, profondeur effective) : 5 IRM GE (bandes de stabilité
+  occupées, ou valeur de remplissage 0 produite par le marquage d'un fond voisin de 0) et la MG (16 bits réellement
+  utilisés, pas de mode signé). Ce sont des refus de l'embedding, en échec fermé, pas des rejets de lecture.
 - Les balises sont acceptées et signalées : la sûreté de l'affichage repose sur l'échappement de la PWA et sa CSP
   (prompt 15), à tester de bout en bout quand la PWA existera.
