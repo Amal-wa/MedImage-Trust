@@ -15,9 +15,15 @@ public final class EmbeddingException extends RuntimeException {
 
     /** Motifs de refus ou d'échec : liste fermée. */
     public enum Reason {
-        /** La RONI compte moins de {@link EmbeddingProfile#MIN_RONI_BLOCKS} blocs. */
+        /**
+         * Moins de {@link EmbeddingProfile#MIN_RONI_BLOCKS} blocs candidats (fond connexe au bord, érodé, sans
+         * remplissage) : capacité insuffisante, y compris quand le remplissage occupe le fond.
+         */
         TOO_FEW_RONI_BLOCKS("image non marquable : RONI trop petite"),
-        /** Un pixel de la RONI est trop proche du seuil de fond. */
+        /**
+         * Marge des blocs : aucune coupe de marge n'a une bande d'incertitude vide, ou la coupe retenue laisse moins de
+         * {@link EmbeddingProfile#MIN_RONI_BLOCKS} blocs (profil 4).
+         */
         GUARD_VIOLATION("image non marquable : garde du seuil de fond non respectée"),
         /** La ROI couvre moins de {@link EmbeddingProfile#MIN_ROI_RATIO} de l'image. */
         ROI_TOO_SMALL("image non marquable : ROI trop petite"),
@@ -37,11 +43,6 @@ public final class EmbeddingException extends RuntimeException {
          * d'un entier signé de seize bits. Jamais d'écrêtage silencieux.
          */
         EMBEDDING_RANGE_UNSUPPORTED("image non marquable : la couche F sortirait de la plage stockable"),
-        /**
-         * L'original déclare une valeur de remplissage ({@code PixelPaddingValue}) présente dans le fond : les blocs
-         * qui en contiennent sont exclus de la RONI, et le reste ne suffit pas à la capacité.
-         */
-        PIXEL_PADDING_IN_RONI("image non marquable : pixels de remplissage nécessaires à la capacité"),
         /** Le contrôle final de la copie marquée a échoué ; voir {@link #finalCheck()}. */
         FINAL_CHECK_FAILED("copie annulée : contrôle final en échec"),
         /** Opération interdite dans l'état courant de la session. */
@@ -77,7 +78,14 @@ public final class EmbeddingException extends RuntimeException {
         /** Au moins un bit F écrit est relu différent. */
         F_READBACK_MISMATCH("relecture de F différente"),
         /** Le masque recalculé sur la copie ne contient pas le masque d'origine. */
-        MASK_UNSTABLE("masque instable après marquage");
+        MASK_UNSTABLE("masque instable après marquage"),
+        /**
+         * La somme d'un bloc de la RONI a bougé de plus de {@link EmbeddingProfile#BLOCK_SUM_DRIFT} : hypothèse de
+         * l'argument de stabilité du masque (profil 4) non tenue.
+         */
+        BLOCK_SUM_DRIFT("dérive de la somme d'un bloc dépassée"),
+        /** Un pixel modifié de la RONI a pris une valeur de remplissage : le bloc deviendrait un bloc de remplissage. */
+        PADDING_PRODUCED("valeur de remplissage produite par le marquage");
 
         private final String message;
 

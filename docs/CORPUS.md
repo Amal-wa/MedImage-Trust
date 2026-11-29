@@ -24,16 +24,19 @@ ont été choisis au milieu de la liste renvoyée par l'API, non triée.
 
 La colonne « Statut attendu » fige le statut de chaque fichier dans le banc « Corpus réel » (critère 1,
 bloquant) : `marquable` si toutes les copies sont marquées, sinon le code de non-marquabilité (statut de lecture
-`Markability`, ou code de refus de l'embedding). Statuts mesurés au prompt 10 ; un changement de statut, dans un sens
-ou dans l'autre, fait échouer le job `corpus` et doit être reporté ici, justifié.
+`Markability`, ou code de refus de l'embedding). Statuts mesurés au prompt 11 (profil 4) ; un changement de statut, dans un
+sens ou dans l'autre, fait échouer le job `corpus` et doit être reporté ici, justifié. Changements du prompt 11 : CT GE
+`PIXEL_PADDING_IN_RONI` → `GUARD_VIOLATION` (le remplissage n'est plus un motif de refus ; l'écart Δ(16) dépasse le
+contraste air-tissu), MG `GUARD_VIOLATION` → `EMBEDDING_RANGE_UNSUPPORTED` (RONI trouvée, mais la couche F sortirait de
+la plage 16 bits, où le mode signé est impossible). Détail : `middleware/api/docs/embedding.md`, « Profil 4 : corpus ».
 
 | Fichier | Collection | Fabricant | SeriesInstanceUID | SOPInstanceUID | Licence | SHA-256 | Rang | Statut attendu |
 |---|---|---|---|---|---|---|---|---|
-| ct-01-ge.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.113 | CC BY 4.0 | 38347094b1996b89a80c0e718f1ac43c93906b2da0d07ddc593500cca9d56b6b | origine | PIXEL_PADDING_IN_RONI |
-| ct-01-ge-p20.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.55 | CC BY 4.0 | e2606b371cc45ac2ac679356c79ae72c67e469912caf6415a3c5955c1baceb43 | 55/275 (20 %) | PIXEL_PADDING_IN_RONI |
-| ct-01-ge-p35.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.96 | CC BY 4.0 | 84dfaca14ef55b7ed5205607eab26310693c42fe637918730eacdaeef7334ee2 | 96/275 (35 %) | PIXEL_PADDING_IN_RONI |
-| ct-01-ge-p65.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.179 | CC BY 4.0 | 53f3e13fce6403af5faeab60c858ebb40f612178bd35a714450ae5c6f131dd12 | 179/275 (65 %) | PIXEL_PADDING_IN_RONI |
-| ct-01-ge-p80.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.220 | CC BY 4.0 | 45cc520470dc646aff2d5f6ad0833e885bfab042d5d129f450f9b9f5cc509b79 | 220/275 (80 %) | PIXEL_PADDING_IN_RONI |
+| ct-01-ge.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.113 | CC BY 4.0 | 38347094b1996b89a80c0e718f1ac43c93906b2da0d07ddc593500cca9d56b6b | origine | GUARD_VIOLATION |
+| ct-01-ge-p20.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.55 | CC BY 4.0 | e2606b371cc45ac2ac679356c79ae72c67e469912caf6415a3c5955c1baceb43 | 55/275 (20 %) | GUARD_VIOLATION |
+| ct-01-ge-p35.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.96 | CC BY 4.0 | 84dfaca14ef55b7ed5205607eab26310693c42fe637918730eacdaeef7334ee2 | 96/275 (35 %) | GUARD_VIOLATION |
+| ct-01-ge-p65.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.179 | CC BY 4.0 | 53f3e13fce6403af5faeab60c858ebb40f612178bd35a714450ae5c6f131dd12 | 179/275 (65 %) | GUARD_VIOLATION |
+| ct-01-ge-p80.dcm | CT4Harmonization-Multicentric | GE MEDICAL SYSTEMS | 1.2.840.113619.2.55.3.313318667.350.1615792090.123 | 1.2.840.113619.2.55.3.313318667.350.1615792090.124.220 | CC BY 4.0 | 45cc520470dc646aff2d5f6ad0833e885bfab042d5d129f450f9b9f5cc509b79 | 220/275 (80 %) | GUARD_VIOLATION |
 | ct-02-philips.dcm | CT4Harmonization-Multicentric | Philips | 1.2.840.113704.1.111.10184.1615482333.109 | 1.2.840.113704.1.111.4216.1615482685.46487 | CC BY 4.0 | b7a27a876e5a162125ceeb658f73a09bbc1b72491f1c18112eb68bbe78ab9372 | origine | marquable |
 | ct-02-philips-p20.dcm | CT4Harmonization-Multicentric | Philips | 1.2.840.113704.1.111.10184.1615482333.109 | 1.2.840.113704.1.111.4216.1615482672.46346 | CC BY 4.0 | 065f4db99a7d777202e981c1cb3d95227ddc8dc6a5fc806b90f71779cdf4f6ae | 69/343 (20 %) | marquable |
 | ct-02-philips-p35.dcm | CT4Harmonization-Multicentric | Philips | 1.2.840.113704.1.111.10184.1615482333.109 | 1.2.840.113704.1.111.4216.1615482676.46397 | CC BY 4.0 | 9c93689f76cd06c2f7c22365461734de2689cdb5105127cd6c3db3daf5f61936 | 120/343 (35 %) | marquable |
@@ -54,7 +57,7 @@ ou dans l'autre, fait échouer le job `corpus` et doit être reporté ici, justi
 | mr-02-siemens-p35.dcm | RIDER PHANTOM MRI | SIEMENS | 1.3.12.2.1107.5.2.31.30165.2008083111550627984708535.0.0.0 | 1.3.12.2.1107.5.2.31.30165.2008083111550666683408540 | CC BY 3.0 | bffa3e30be599e468f8757fcc19ce3e5661a0ea7aa645aa1ca0e3cdaa358cd2c | 4/12 (35 %) | GUARD_VIOLATION |
 | mr-02-siemens-p65.dcm | RIDER PHANTOM MRI | SIEMENS | 1.3.12.2.1107.5.2.31.30165.2008083111550627984708535.0.0.0 | 1.3.12.2.1107.5.2.31.30165.2008083111550777549808553 | CC BY 3.0 | 429c56b295824dbd3c7814070f879c824fea9511c16cfcd52649000aaf4b484d | 8/12 (65 %) | GUARD_VIOLATION |
 | mr-02-siemens-p80.dcm | RIDER PHANTOM MRI | SIEMENS | 1.3.12.2.1107.5.2.31.30165.2008083111550627984708535.0.0.0 | 1.3.12.2.1107.5.2.31.30165.2008083111550810071508556 | CC BY 3.0 | 74596ba7e093857701b7c24ba6bd01dc6b5a5a97a558c8e57d50f100747c4f94 | 9/12 (80 %) | GUARD_VIOLATION |
-| mg-01-victre.dcm | VICTRE | VICTRE | 1.3.6.1.4.1.14519.5.2.1.2135.6389.493833262754258181014605596053 | 1.3.6.1.4.1.14519.5.2.1.2135.6389.182727984284711478592722556001 | CC BY 3.0 | 1f654139c66453f85629f7fff0161ff50355ab2c9699edfcf7f5daf244c069a1 | série à 1 image | GUARD_VIOLATION |
+| mg-01-victre.dcm | VICTRE | VICTRE | 1.3.6.1.4.1.14519.5.2.1.2135.6389.493833262754258181014605596053 | 1.3.6.1.4.1.14519.5.2.1.2135.6389.182727984284711478592722556001 | CC BY 3.0 | 1f654139c66453f85629f7fff0161ff50355ab2c9699edfcf7f5daf244c069a1 | série à 1 image | EMBEDDING_RANGE_UNSUPPORTED |
 
 ## Sources
 

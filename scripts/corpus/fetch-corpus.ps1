@@ -51,17 +51,19 @@ function Test-FileName([string] $s) { return $s -cmatch '^[a-z0-9-]+\.dcm$' }
 function Test-Sha([string] $s) { return $s -cmatch '^[0-9a-f]{64}$' }
 function Test-Collection([string] $s) { return ($s -cmatch '^[A-Za-z0-9][A-Za-z0-9 _-]*$') -and $s.Length -le 64 }
 
-# Requête GET en HTTPS, réponse écrite dans un fichier, taille bornée.
+# Requête GET en HTTPS, réponse écrite dans un fichier, taille bornée. Même politique que fetch-corpus.sh : un essai
+# puis 5 réessais espacés de 10 s sur toute erreur, 300 s au plus par essai (Windows PowerShell 5.1 n'a pas de délai
+# de connexion séparé : le délai global le couvre).
 function Invoke-Fetch([string] $Url, [string] $OutFile) {
     $attempt = 0
     while ($true) {
         try {
-            Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 600 -MaximumRedirection 0
+            Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 300 -MaximumRedirection 0
             break
         } catch {
             $attempt++
-            if ($attempt -ge 5) { Stop-Corpus 'requête vers l''API TCIA en échec' }
-            Start-Sleep -Seconds 5
+            if ($attempt -gt 5) { Stop-Corpus 'requête vers l''API TCIA en échec' }
+            Start-Sleep -Seconds 10
         }
     }
     if ((Get-Item $OutFile).Length -gt $MaxBytes) {

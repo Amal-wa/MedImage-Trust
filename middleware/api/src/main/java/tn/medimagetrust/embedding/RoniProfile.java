@@ -17,31 +17,46 @@ public final class RoniProfile {
     private final int cols;
     private final int threshold;
     private final BackgroundPolarity polarity;
+    private final int cutIndex;
     private final int[] roniBlocks;
-    private final long[] maskBits;
+    /**
+     * Masque d'un bit par bloc complet (profil 4) : la RONI est une union de blocs 8 × 8 alignés, le masque par pixel
+     * s'en déduit. Mémoire : 1/64 de l'ancien masque par pixel (70 Kio à 36 Mpx au lieu de 4,3 Mio).
+     */
+    private final long[] blockBits;
+    private final int blockCols;
+    private final int blockRows;
     private final int roniPixelCount;
 
     RoniProfile(int rows, int cols, int threshold, BackgroundPolarity polarity, int[] roniBlocks) {
+        this(rows, cols, threshold, polarity, -1, roniBlocks);
+    }
+
+    /**
+     * @param cutIndex indice de la coupe de marge retenue ({@link EmbeddingProfile#blockCut(int)}), −1 si sans objet
+     */
+    RoniProfile(int rows, int cols, int threshold, BackgroundPolarity polarity, int cutIndex, int[] roniBlocks) {
         this.rows = rows;
         this.cols = cols;
         this.threshold = threshold;
         this.polarity = polarity;
+        this.cutIndex = cutIndex;
         this.roniBlocks = roniBlocks.clone();
-        int blockCols = cols / EmbeddingProfile.BLOCK;
-        long[] bits = new long[(int) (((long) rows * cols + 63) / 64)];
+        this.blockCols = cols / EmbeddingProfile.BLOCK;
+        this.blockRows = rows / EmbeddingProfile.BLOCK;
+        this.blockBits = Bits.alloc(blockRows * blockCols);
         for (int b : this.roniBlocks) {
-            int r0 = (b / blockCols) * EmbeddingProfile.BLOCK;
-            int c0 = (b % blockCols) * EmbeddingProfile.BLOCK;
-            for (int dr = 0; dr < EmbeddingProfile.BLOCK; dr++) {
-                int base = (r0 + dr) * cols + c0;
-                for (int dc = 0; dc < EmbeddingProfile.BLOCK; dc++) {
-                    int i = base + dc;
-                    bits[i >>> 6] |= 1L << (i & 63);
-                }
-            }
+            Bits.set(blockBits, b);
         }
-        this.maskBits = bits;
         this.roniPixelCount = this.roniBlocks.length * EmbeddingProfile.BLOCK_PIXELS;
+    }
+
+    /** Indice de la coupe de marge retenue à la détection, −1 pour un masque candidat ou construit à la main. */
+    public int cutIndex() { return cutIndex; }
+
+    /** Le bloc d'indice raster {@code block} est-il dans la RONI ? */
+    boolean blockInRoni(int block) {
+        return Bits.get(blockBits, block);
     }
 
     /** Version du profil qui a produit ce masque. */
@@ -96,7 +111,11 @@ public final class RoniProfile {
     }
 
     boolean inRoniUnchecked(int index) {
-        return (maskBits[index >>> 6] & (1L << (index & 63))) != 0;
+        int r = index / cols;
+        int c = index - r * cols;
+        int br = r >> 3;
+        int bc = c >> 3;
+        return br < blockRows && bc < blockCols && Bits.get(blockBits, br * blockCols + bc);
     }
 
     /**
@@ -116,7 +135,7 @@ public final class RoniProfile {
 
     /** Même géométrie et même masque par pixel (le seuil et la polarité peuvent différer). */
     public boolean sameMask(RoniProfile other) {
-        return other != null && rows == other.rows && cols == other.cols && Arrays.equals(maskBits, other.maskBits);
+        return other != null && rows == other.rows && cols == other.cols && Arrays.equals(blockBits, other.blockBits);
     }
 
     /** Aucune valeur de l'image n'est imprimée. */

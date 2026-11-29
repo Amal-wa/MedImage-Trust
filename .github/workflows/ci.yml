@@ -1,11 +1,13 @@
 # Intégration continue SecDevOps (prompt 08). Correspondance exigence → job : docs/ci-cd.md.
 name: CI
 
+# Un seul run par commit : push sur main seulement (après fusion), pull_request vers toute branche (le run de la PR
+# remplace celui du push de la branche), lancement manuel. Les noms de jobs (checks requis du ruleset protection-main)
+# ne changent pas.
 on:
   push:
-    branches: ['**']
-  pull_request:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 # Un seul calcul par branche : un nouveau push annule le précédent, sauf sur main (chaque commit y est vérifié).
@@ -232,6 +234,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/medimage-corpus
           key: corpus-${{ hashFiles('docs/CORPUS.md') }}
+          # Un ancien cache est réutilisé : le script ne télécharge que les fichiers absents ou de SHA-256 différente.
+          restore-keys: |
+            corpus-
       - name: Téléchargement si nécessaire et vérification des SHA-256
         # Fichier présent et somme conforme : rien n'est téléchargé. Somme différente : fichier supprimé, échec.
         run: bash scripts/corpus/fetch-corpus.sh

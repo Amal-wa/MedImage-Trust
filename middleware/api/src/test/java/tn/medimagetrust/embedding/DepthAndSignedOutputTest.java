@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.EMBEDDING_RANGE_UNSUPPORTED;
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.ILLEGAL_STATE;
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.INVALID_INPUT;
-import static tn.medimagetrust.embedding.EmbeddingException.Reason.PIXEL_PADDING_IN_RONI;
+import static tn.medimagetrust.embedding.EmbeddingException.Reason.TOO_FEW_RONI_BLOCKS;
 
 import java.util.List;
 import java.util.Random;
@@ -29,7 +29,7 @@ class DepthAndSignedOutputTest {
     // ------------------------------------------------------------------------------------------ Δ(B)
 
     @Test
-    @DisplayName("Δ(B) = 12 × 2^(B − 8) : B = 8 → 12, 10 → 48, 12 → 192, 16 → 3 072 ; écart F et garde suivent Δ")
+    @DisplayName("Δ(B) = 12 × 2^(B − 8) : B = 8 → 12, 10 → 48, 12 → 192, 16 → 3 072 ; écart F suit Δ ; bornes du profil 4")
     void qimDeltaScalesWithDepth() {
         assertEquals(12, EmbeddingProfile.qimDelta(8));
         assertEquals(48, EmbeddingProfile.qimDelta(10));
@@ -38,9 +38,16 @@ class DepthAndSignedOutputTest {
         for (int b = 8; b <= 16; b++) {
             int scale = 1 << (b - 8);
             assertEquals(12 * scale, EmbeddingProfile.maxFDeviation(b));
-            assertEquals(4 * scale, EmbeddingProfile.guardQ(b));
-            // La garde (en q) reste plus large que l'écart F maximal exprimé en q : le masque ne bouge pas.
-            assertTrue(EmbeddingProfile.guardQ(b) > EmbeddingProfile.maxFDeviation(b) >> EmbeddingProfile.Q_SHIFT);
+        }
+        // Profil 4 : la dérive ε de la somme d'un bloc couvre le pire cas S ou W (64 × 1) et F (arrondi 32, plus 64
+        // écartements de remplissage d'au plus 1) ; les bandes [C_j − ε, C_j + ε) sont contiguës, disjointes, et ne
+        // touchent pas le seuil (C_0 − ε ≥ ε > 0) : un bloc de la RONI reste du côté du fond après marquage.
+        long eps = EmbeddingProfile.BLOCK_SUM_DRIFT;
+        assertTrue(eps >= (long) EmbeddingProfile.BLOCK_PIXELS * EmbeddingProfile.MAX_LSB_DEVIATION);
+        assertTrue(eps >= EmbeddingProfile.BLOCK_PIXELS / 2 + EmbeddingProfile.BLOCK_PIXELS);
+        assertTrue(EmbeddingProfile.blockCut(0) - eps >= eps);
+        for (int j = 0; j + 1 < EmbeddingProfile.BLOCK_CUT_COUNT; j++) {
+            assertEquals(2 * eps, EmbeddingProfile.blockCut(j + 1) - EmbeddingProfile.blockCut(j));
         }
         for (int bad : new int[] {7, 17}) {
             assertEquals(INVALID_INPUT,
@@ -237,10 +244,10 @@ class DepthAndSignedOutputTest {
     // ------------------------------------------------------------------------------------------ PixelPaddingValue
 
     @Test
-    @DisplayName("PixelPaddingValue égal au fond nul : blocs de remplissage nécessaires à la capacité → PIXEL_PADDING_IN_RONI")
+    @DisplayName("PixelPaddingValue égal au fond nul : tout le fond est du remplissage, capacité insuffisante → TOO_FEW_RONI_BLOCKS")
     void paddingEqualToBackgroundIsRefused() {
         PixelImage img = Phantoms.zeroBackground().image().withPixelPaddingValue(0);
-        assertEquals(PIXEL_PADDING_IN_RONI,
+        assertEquals(TOO_FEW_RONI_BLOCKS,
                 assertThrows(EmbeddingException.class, () -> EmbeddingSession.open(img)).reason());
     }
 

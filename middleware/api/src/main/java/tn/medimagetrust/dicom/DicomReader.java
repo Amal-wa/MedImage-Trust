@@ -65,7 +65,7 @@ import tn.medimagetrust.embedding.PixelImage;
  *   <li>longueur de PixelData égale à {@code Rows × Columns × octets par pixel} (plus un octet de bourrage si ce
  *       nombre est impair), puis lecture des pixels directement dans le tableau de {@link PixelImage}, chaque valeur
  *       dans la profondeur déclarée ;</li>
- *   <li>annotation incrustée, overlay, courbe ou plage de remplissage : image lisible mais non marquable
+ *   <li>annotation incrustée, overlay ou courbe : image lisible mais non marquable
  *       ({@link Markability}) ;</li>
  *   <li>{@code PixelPaddingValue} transmis à l'embedding, qui exclut ces pixels de la RONI.</li>
  * </ol>
@@ -268,11 +268,16 @@ public final class DicomReader {
         int offset = p.pixelRepresentation == 1 ? 1 << (p.bitsStored - 1) : 0;
         PixelImage image = readPixels(dis, p, offset, markability, deadline);
 
-        // 8. Valeur de remplissage : même décalage que les pixels, dans la profondeur déclarée.
+        // 8. Remplissage : valeur, et plage jusqu'à PixelPaddingRangeLimit (profil 4), même décalage que les pixels,
+        // dans la profondeur déclarée. Une limite sans valeur est incohérente (PS3.3 C.7.5.1.1.2) : rejet.
         Integer padding = storedPadding(ds, Tag.PixelPaddingValue, p);
         Integer paddingLimit = storedPadding(ds, Tag.PixelPaddingRangeLimit, p);
+        if (paddingLimit != null && padding == null) {
+            throw new DicomRejectedException(MALFORMED);
+        }
         if (padding != null) {
-            image = image.withPixelPaddingValue(padding + offset);
+            image = paddingLimit == null ? image.withPixelPaddingValue(padding + offset)
+                    : image.withPixelPaddingRange(padding + offset, paddingLimit + offset);
         }
         return new DicomImage(fmi, ds, ts, p.modality, p.bitsAllocated, p.highBit, p.pixelRepresentation, padding,
                 paddingLimit, markability, suspiciousText, image);
@@ -338,7 +343,7 @@ public final class DicomReader {
         return new Profile(modality, rows, cols, allocated, stored, high, representation, photometric);
     }
 
-    /** Annotation incrustée, overlay (60xx), courbe (50xx), plage de remplissage : lisible mais non marquable. */
+    /** Annotation incrustée, overlay (60xx), courbe (50xx) : lisible mais non marquable. */
     private static Markability markability(Attributes ds) {
         if ("YES".equals(ds.getString(Tag.BurnedInAnnotation))) {
             return Markability.BURNED_IN_ANNOTATION;
@@ -355,9 +360,6 @@ public final class DicomReader {
         }
         if (curve) {
             return Markability.CURVE_PRESENT;
-        }
-        if (ds.contains(Tag.PixelPaddingRangeLimit)) {
-            return Markability.PADDING_RANGE_UNSUPPORTED;
         }
         return Markability.MARKABLE;
     }

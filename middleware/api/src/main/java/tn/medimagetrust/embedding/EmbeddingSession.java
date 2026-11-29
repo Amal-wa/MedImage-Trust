@@ -3,9 +3,11 @@ package tn.medimagetrust.embedding;
 import java.util.Arrays;
 import java.util.function.Supplier;
 
+import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.BLOCK_SUM_DRIFT;
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.DEVIATION_EXCEEDED;
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.F_READBACK_MISMATCH;
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.MASK_UNSTABLE;
+import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.PADDING_PRODUCED;
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.PSNR_TOO_LOW;
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.RANGE_OUTSIDE_RONI;
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.ROI_MODIFIED;
@@ -13,6 +15,7 @@ import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.S_READBAC
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.UNUSED_BLOCK_MODIFIED;
 import static tn.medimagetrust.embedding.EmbeddingException.FinalCheck.W_READBACK_MISMATCH;
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.EMBEDDING_RANGE_UNSUPPORTED;
+import static tn.medimagetrust.embedding.EmbeddingException.Reason.F_DEVIATION_EXCEEDED;
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.ILLEGAL_STATE;
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.INVALID_INPUT;
 
@@ -269,6 +272,11 @@ public final class EmbeddingSession {
             }
         }
         used = null;
+        // (b bis) Hypothèses de l'argument de stabilité du masque (profil 4) : la somme de chaque bloc de la RONI bouge
+        // d'au plus ε, et aucun pixel modifié ne prend une valeur de remplissage.
+        for (int k = 0; k < profile.roniBlockCount(); k++) {
+            checkBlockSumAndPadding(profile.roniBlock(k), orig);
+        }
         // (c) PSNR de l'image entière, avec MAX = 2^B − 1 (plage de l'original).
         if (psnr(orig, working, signedOutput, max) < EmbeddingProfile.MIN_PSNR_DB) {
             throw new EmbeddingException(PSNR_TOO_LOW);
@@ -297,6 +305,49 @@ public final class EmbeddingSession {
     private void checkBlockDeviation(int block, int bound, char[] orig) {
         if (maxBlockDeviation(block, orig) > bound) {
             throw new EmbeddingException(DEVIATION_EXCEEDED);
+        }
+    }
+
+    private void checkBlockSumAndPadding(int block, char[] orig) {
+        int cols = partitions.cols();
+        int top = partitions.blockTop(block);
+        int left = partitions.blockLeft(block);
+        long drift = 0;
+        boolean padding = original.hasPadding();
+        for (int r = 0; r < EmbeddingProfile.BLOCK; r++) {
+            int base = (top + r) * cols + left;
+            for (int c = 0; c < EmbeddingProfile.BLOCK; c++) {
+                int v = PixelImage.decode(working[base + c], signedOutput);
+                drift += v - orig[base + c];
+                if (padding && original.isPadding(v)) {
+                    throw new EmbeddingException(PADDING_PRODUCED);
+                }
+            }
+        }
+        if (Math.abs(drift) > EmbeddingProfile.BLOCK_SUM_DRIFT) {
+            throw new EmbeddingException(BLOCK_SUM_DRIFT);
+        }
+    }
+
+    /**
+     * Écarte d'au plus 1 toute valeur F qui tomberait dans la plage de remplissage : vers la borne la plus proche
+     * ({@code low − 1} ou {@code high + 1}, égalité : {@code low − 1}). La QIM tolère cet écart (bien inférieur à Δ/4 sur
+     * le coefficient) ; si la valeur écartée dépasse l'écart F autorisé ou si l'écart nécessaire dépasse 1 (plage de
+     * remplissage), l'insertion est refusée.
+     */
+    private void avoidPadding(int[] marked, int[] before) {
+        int low = original.paddingLow();
+        int high = original.paddingHigh();
+        for (int i = 0; i < marked.length; i++) {
+            int v = marked[i];
+            if (v < low || v > high) {
+                continue;
+            }
+            int target = (v - (low - 1) <= (high + 1) - v) ? low - 1 : high + 1;
+            if (Math.abs(target - v) > 1 || Math.abs(target - before[i]) > maxFDeviation) {
+                throw new EmbeddingException(F_DEVIATION_EXCEEDED);
+            }
+            marked[i] = target;
         }
     }
 
@@ -422,9 +473,11 @@ public final class EmbeddingSession {
                     int top = partitions.blockTop(block);
                     int left = partitions.blockLeft(block);
                     int cols = partitions.cols();
-                    int[] marked = QimBlockCodec.writeBlock(
-                            QimBlockCodec.getBlock(working, signedOutput, cols, top, left), bits, dither, delta,
-                            maxFDeviation);
+                    int[] before = QimBlockCodec.getBlock(working, signedOutput, cols, top, left);
+                    int[] marked = QimBlockCodec.writeBlock(before, bits, dither, delta, maxFDeviation);
+                    if (original.hasPadding()) {
+                        avoidPadding(marked, before);
+                    }
                     admitRange(marked);
                     QimBlockCodec.putBlock(working, signedOutput, cols, top, left, marked);
                     fIndices[fBlocksWritten] = fIndex;

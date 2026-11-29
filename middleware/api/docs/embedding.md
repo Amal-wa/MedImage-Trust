@@ -1,4 +1,4 @@
-# medimage-embedding — brique commune d'incorporation (profil 3)
+# medimage-embedding — brique commune d'incorporation (profil 4)
 
 > Ancien `README.md` du module Maven `medimage-embedding`, devenu le package `tn.medimagetrust.embedding` du module `api` (voir [`../../README.md`](../../README.md)). Les commandes se lancent depuis la racine du dépôt.
 
@@ -24,7 +24,7 @@ JDK (JUnit en test). Package : `tn.medimagetrust.embedding`.
 
 | Classe | Visibilité | Rôle |
 |---|---|---|
-| `EmbeddingProfile` | publique | Toutes les constantes du profil 3 (une seule classe) ; seul point de calcul de Δ(B), de l'écart F maximal et de la garde. |
+| `EmbeddingProfile` | publique | Toutes les constantes du profil 4 (une seule classe) ; seul point de calcul de Δ(B), de l'écart F maximal, de la dérive ε d'une somme de bloc, de la dérive `D_q` d'un pixel et des coupes de stabilité. |
 | `EmbeddingLimits` | publique | `checkDimensions(rows, cols, bitsStored)` : contrôle O(1), **avant toute allocation**. |
 | `PixelImage` | publique (classe finale) | Image immuable en `char[]` : non signée, ou copie signée en complément à deux (`signed()`, `signedFromShorts(...)`) ; seul endroit des conversions (`encode`, `decode`) ; `PixelPaddingValue` facultatif ; copie défensive en entrée et en sortie, validation complète ; `fromInts(...)` pour les tests et les petits appels. |
 | `Photometric` | publique (enum) | `MONOCHROME1`, `MONOCHROME2` (information seulement). |
@@ -79,9 +79,8 @@ Les refus sont des constantes d'`enum` stables, à journaliser telles quelles vi
 
 | `Reason` | Quand |
 |---|---|
-| `TOO_FEW_RONI_BLOCKS` | RONI < 290 blocs |
-| `PIXEL_PADDING_IN_RONI` | `PixelPaddingValue` déclaré et présent dans le fond : sans ses blocs, la RONI passe sous 290 blocs |
-| `GUARD_VIOLATION` | un pixel de la RONI est à moins de `guardQ(B) = 4 × 2^(B − 8)` niveaux de q du seuil |
+| `TOO_FEW_RONI_BLOCKS` | moins de 290 blocs candidats (fond connexe au bord, érodé, sans remplissage, sans premier plan voisin), y compris quand le remplissage occupe le fond |
+| `GUARD_VIOLATION` | profil 4 : aucune coupe `(h, j)` permise n'a ses bandes de stabilité vides (blocs, pixels, polarité), ou la coupe retenue laisse moins de 290 blocs |
 | `ROI_TOO_SMALL` | ROI < 5 % des pixels |
 | `BURNED_IN_ANNOTATION` | `BurnedInAnnotation = YES` |
 | `OVERLAY_PRESENT` | overlay présent |
@@ -93,38 +92,106 @@ Les refus sont des constantes d'`enum` stables, à journaliser telles quelles vi
 | `ILLEGAL_STATE` | ordre non respecté, écriture après `finish()`, session en échec |
 
 `FinalCheck` : `ROI_MODIFIED`, `RANGE_OUTSIDE_RONI`, `UNUSED_BLOCK_MODIFIED`, `DEVIATION_EXCEEDED`, `PSNR_TOO_LOW`,
-`S_READBACK_MISMATCH`, `W_READBACK_MISMATCH`, `F_READBACK_MISMATCH`, `MASK_UNSTABLE`.
+`S_READBACK_MISMATCH`, `W_READBACK_MISMATCH`, `F_READBACK_MISMATCH`, `MASK_UNSTABLE`, et depuis le profil 4
+`BLOCK_SUM_DRIFT` (somme d'un bloc de la RONI déplacée de plus de ε) et `PADDING_PRODUCED` (valeur de remplissage
+produite dans la RONI) : les deux hypothèses de l'argument de stabilité, vérifiées sur chaque copie.
 
-## Algorithme (profil 3)
+## Algorithme (profil 4)
 
-1. `q = valeur >> 2`, sur la valeur décodée : pour une copie signée, un pixel négatif a un `q` négatif (décalage
-   arithmétique), donc sous tout seuil.
-2. Seuil d'Otsu `T` sur l'histogramme de `q`, du plus petit au plus grand `q` représentable : taille
-   `(maxValue >> 2) + 1` pour une image non signée (inchangé), `2^14` pour une copie signée ; classe basse `q ≤ T`.
-   **Égalités** :
-   si plusieurs seuils atteignent exactement le maximum de variance inter-classes (cas d'un trou entre le fond et le
-   corps), on prend la partie entière de la moyenne de leurs indices (convention de `graythresh` de MATLAB).
-3. Polarité = majorité des pixels du bord (chaque pixel compté une fois ; égalité : fond sombre).
-4. Fond connexe au bord, 4-connexité, parcours en largeur itératif (file circulaire qui grandit à la demande).
-5. Érosion de 8 px (carré 17 × 17, l'extérieur compte comme du fond), séparable : minimum glissant en ligne puis en
-   colonne, O(n).
-6. Blocs 8 × 8 alignés sur (0, 0), entièrement dans le masque érodé. Indice de bloc = `ligneBloc × (cols / 8) +
-   colonneBloc`. Blocs incomplets ignorés. Si l'image déclare un `PixelPaddingValue`, les blocs qui contiennent un
-   pixel de cette valeur sont exclus (ces pixels ne sont jamais modifiés).
-7. Garde : chaque pixel de la RONI vérifie `T − q ≥ g` (fond sombre) ou `q − T ≥ g` (fond clair), avec
-   `g = guardQ(B) = 4 × 2^(B − 8)` (4 en 8 bits, 64 en 12 bits).
-8. Refus, dans cet ordre : `BURNED_IN_ANNOTATION`, `OVERLAY_PRESENT`, `PIXEL_PADDING_IN_RONI` (capacité suffisante
-   sans les blocs de remplissage) ou `TOO_FEW_RONI_BLOCKS`, `GUARD_VIOLATION`, `ROI_TOO_SMALL`.
+Profil 4 (prompt 11) : la RONI est décidée **par blocs** 8 × 8 complets alignés sur (0, 0), sur des statistiques que
+le marquage ne peut pas faire basculer. Notations : `S_b` somme des 64 valeurs décodées du bloc `b` ; `q = valeur >> 2`
+(décalage arithmétique, négatif pour une copie signée) ; ε = `BLOCK_SUM_DRIFT` = 96 ; `D_q = Δ(B)/4 + 1` (49 en
+12 bits). Le remplissage (`PixelPaddingValue`, ou la plage jusqu'à `PixelPaddingRangeLimit`) n'est ni corps ni RONI.
 
-`candidates(marked)` : seuils essayés dans l'ordre `T, T−1, T+1, …, T−4, T+4` (T = Otsu de la copie), seuils hors de
-la plage de `q` représentable ignorés, polarité recalculée pour chaque seuil, masques identiques dédoublonnés (le premier est
-gardé).
+1. **Seuil.** Otsu `T` sur l'histogramme des moyennes de blocs en niveaux de q, `floor(S_b / 256)`, blocs de
+   remplissage exclus, du plus petit au plus grand q représentable (mêmes règles d'égalité qu'au profil 3).
+2. **Distance d'un bloc au seuil**, positive du côté du fond : `d_b = 256 (T + 1) − S_b` (fond sombre) ou
+   `d_b = S_b − 256 (T + 1) + 1` (fond clair). Bloc du côté du fond si `d_b ≥ 1`.
+3. **Polarité** : majorité des pixels du bord de l'image (comme au profil 3 ; égalité : fond sombre).
+4. **Fond connexe** au bord de la grille des blocs, 4-connexité ; les blocs de remplissage sont traversables (hors
+   du champ). **Érosion** d'un bloc : carré de 3 × 3 blocs, l'extérieur compte comme du fond.
+5. **Premier plan** pour la coupe `h` (`h` de 0 à 7) : pixel hors remplissage du côté du corps à plus de
+   `H_h = h × D_q` niveaux de q (`q > T + H_h` en fond sombre, `q < T − H_h` en fond clair). Un bloc dont le
+   voisinage de 3 × 3 blocs (bandes incomplètes du bord comprises) contient un pixel de premier plan est exclu : la
+   RONI reste à au moins 8 pixels de tout pixel de premier plan.
+6. **Candidats** : blocs érodés, sans remplissage, sans premier plan voisin. **RONI** = candidats de distance
+   `d_b ≥ C_j`, `C_j = 2ε (j + 1)` (`j` de 0 à 3).
+7. **Choix de la coupe par l'émetteur** : première coupe `(h, j)`, `h` croissant puis `j` croissant, telle que
+   - bande des blocs vide : aucun candidat de distance dans `[C_j − ε, C_j + ε)` ;
+   - bande des pixels vide : aucun pixel de la RONI à moins de `D_q` niveaux de la coupe de premier plan
+     (`q ≤ T + H_h − D_q` en fond sombre) ;
+   - polarité stable : `|sombres − clairs| > 2F` au bord, F nombre de pixels du bord situés dans la RONI et à moins de
+     `D_q` niveaux du seuil ;
+   - RONI d'au moins 290 blocs ;
+   - **politique de prudence** : `H_h` au plus la moitié de l'écart entre `T` et la moyenne des blocs du côté du corps
+     (`h = 0` toujours permis). Une image à faible contraste garde le refus du profil 3 (fantôme `lowContrast`).
+8. Refus, dans cet ordre : `BURNED_IN_ANNOTATION`, `OVERLAY_PRESENT`, puis `TOO_FEW_RONI_BLOCKS` (aucune coupe permise
+   n'atteint 290 candidats) ou `GUARD_VIOLATION` (aucune coupe à bandes vides), puis `ROI_TOO_SMALL`.
 
-Pourquoi le masque est stable : un pixel F bouge d'au plus Δ(B) = 12 × 2^(B − 8) valeurs stockées, donc de
-3 × 2^(B − 8) niveaux de q au plus (3 en 8 bits, 48 en 12 bits) ; un pixel S ou W d'au plus 1. Grâce à la garde de
-4 × 2^(B − 8) niveaux, tout pixel modifié reste du côté du fond pour le seuil d'origine, y compris un pixel devenu
-négatif ou supérieur à `2^B − 1` dans une copie signée ; les autres pixels ne bougent pas. Le masque calculé avec le seuil d'origine est donc identique, et il est
-dans les candidats dès que l'Otsu de la copie reste à ± 4 du seuil d'origine.
+`candidates(copie)` : seuils `T, T−1, T+1, …, T−4, T+4` (`T` = Otsu de la copie), et pour chacun les 32 coupes
+`(h, j)` ; masques identiques dédoublonnés. Le vérificateur ne contrôle pas les bandes : il applique chaque coupe et
+compare le masque au condensat signé dans W. Le profil retient `cutIndex() = 4h + j`.
+
+## Stabilité du masque (SEC-M01) : argument
+
+Hypothèses, toutes vérifiées sur chaque copie par le contrôle final : (H1) la ROI est identique bit à bit ; (H2) un
+pixel de la RONI bouge d'au plus `D_q` niveaux de q (F : au plus Δ(B), multiple de 4, plus un écartement d'au plus 1
+du remplissage ; S et W : 1) ; (H3) la somme de chaque bloc de la RONI bouge d'au plus ε = 96 (S et W : 64 × 1 ; F :
+la QIM ne touche que les rangs zigzag 6 à 13, la composante continue et donc la somme sont exactes avant arrondi,
+l'arrondi des 64 pixels ajoute au plus 32, l'écartement du remplissage au plus 64 ; contrôle `BLOCK_SUM_DRIFT`) ;
+(H4) aucun pixel modifié ne prend une valeur de remplissage (écartement dans F, contrôle `PADDING_PRODUCED`).
+
+Soit `(T, h, j)` le choix de l'émetteur. Sur la copie, avec les mêmes paramètres :
+
+1. **Remplissage** : les blocs de remplissage sont identiques (pixels hors RONI inchangés, H4 dans la RONI).
+2. **Premier plan** : identique. Un pixel de premier plan n'est jamais dans la RONI (son bloc est exclu), donc
+   inchangé ; un pixel de la RONI est à plus de `D_q` niveaux de la coupe (bande des pixels vide) et, par H2, ne la
+   franchit pas ; les autres pixels sont inchangés. Le voisinage « premier plan » de chaque bloc est donc identique.
+3. **Côté des blocs** : un bloc de la RONI a `d_b ≥ C_j + ε` (bande des blocs vide) et, par H3, `d_b' ≥ C_j ≥ 2ε ≥ 1` :
+   il reste du côté du fond ; les autres blocs sont inchangés.
+4. **Polarité** : seuls les pixels du bord situés dans la RONI bougent, et seuls ceux à moins de `D_q` du seuil peuvent
+   changer de côté ; l'écart `|sombres − clairs| > 2F` garantit la même majorité.
+5. **Parcours et érosion** : fonctions des seuls côtés des blocs et du remplissage, donc identiques ; candidats
+   identiques.
+6. **Coupe de marge** : les candidats hors RONI sont inchangés, de distance `< C_j − ε < C_j` ; ceux de la RONI ont
+   `d_b' ≥ C_j`. La RONI recalculée est identique.
+
+Il reste le seuil : la copie retrouve `T` si son Otsu est à ± 4 de `T` (`T_SEARCH`, inchangé). L'Otsu porte sur les
+moyennes de blocs, qui bougent d'au plus 1,5 valeur (0,375 niveau de q) dans la RONI : beaucoup plus stable que
+l'histogramme des pixels. Le contrôle final vérifie que le masque d'origine est bien parmi les candidats
+(`MASK_UNSTABLE` sinon, échec fermé).
+
+Pourquoi des bandes et non une marge fixe : un bloc exclu n'est pas modifié, un bloc inclus l'est. Avec une règle
+unique `d ≥ C`, un bloc inclus de distance juste au-dessus de `C` peut passer dessous sur la copie : il faut qu'aucun
+candidat ne tombe à moins de ε de la coupe, d'où le choix parmi plusieurs coupes à bandes disjointes. Même raisonnement
+pour les pixels et la coupe de premier plan, avec `D_q`.
+
+### Profil 4 : diagnostic du corpus (prompt 11, avant le changement de profil)
+
+Garde pixel par pixel du profil 3 (`g = 4 × 2^(B − 8)` niveaux de q), sur les 16 fichiers non marquables :
+
+| Fichiers | B | T | Polarité | Blocs avant garde | Blocs avec remplissage | Pixels hors garde | Blocs hors garde (bord du corps / bord du remplissage / fond) | Blocs restants si exclusion |
+|---|---|---|---|---|---|---|---|---|
+| ct-01-ge (5) | 16 | 7 941 | sombre | 580 | 580 (tous) | 0 | 0 | 0 |
+| mr-01-ge | 16 | 8 222 | sombre | 3 271 | 1 212 | 131 776 | 2 059 (202 / 214 / 1 643) | 0 |
+| mr-01-ge-p20 / p35 / p65 / p80 | 16 | 8 227 à 8 246 | sombre | 3 164 à 3 266 | 1 220 à 1 224 | 124 416 à 130 688 | 1 944 à 2 042 (157-205 / 214 / 1 573-1 623) | 0 |
+| mr-02-siemens (5) | 12 | 18 à 22 | sombre | 2 766 à 2 773 | 0 | 177 024 à 177 472 | 2 766 à 2 773 (114 / 0 / 2 652-2 659) | 0 |
+| mg-01-victre | 16 | 6 917 | sombre | 39 436 | 0 | 56 | 1 (1 / 0 / 0) | 39 435 |
+
+Lecture : CT GE, l'Otsu sur les pixels séparait le remplissage (−2 000) du reste, le « fond » n'était que le
+remplissage ; IRM, **tous** les blocs violaient la garde (Siemens : `T` = 18 à 22 q, inférieur à la garde de 64 q
+elle-même) ; MG, un seul bloc fautif. Exclure les blocs fautifs pixel par pixel ne rendait que la MG marquable, et la
+règle « moyenne du bloc à une marge ≥ garde(B) » de même (IRM Siemens : `T − moyenne` < 20 q < 64 q).
+
+### Profil 4 : corpus
+
+| Fichiers | B (plage réelle, bits utiles) | T | D_q | demi-contraste | Statut | Cause |
+|---|---|---|---|---|---|---|
+| ct-02-philips (5), ct-03-siemens (5) | 12 (0 à 2 844, 12) | 125 à 157 | 49 | 55 à 60 | marquable | coupe `h = 0` à `h = 1`, masque identique dans 200 marquages sur 200 |
+| ct-01-ge (5) | 16 (0 à 2 077, 12) | 8 325 | 769 | 58 | GUARD_VIOLATION | le remplissage est exclu et l'Otsu sépare enfin l'air du tissu (957 candidats), mais `h = 0` a sa bande de pixels occupée et `h ≥ 1` (`H ≥ 769`) dépasserait le demi-contraste (58) |
+| mr-01-ge (5) | 16 (1 à 557, 10) | 8 221 | 769 | 13 | GUARD_VIOLATION | même cause : `D_q(16)` sans rapport avec la dynamique utile |
+| mr-02-siemens (5) | 12 (0 à 226, 8) | 18 | 49 | 9 | GUARD_VIOLATION | bande de pixels et polarité instables à `h = 0` ; `h = 1` (`H = 49`) dépasserait le demi-contraste (9) |
+| mg-01-victre | 16 (399 à 56 384, 16) | 6 935 | 769 | 3 113 | EMBEDDING_RANGE_UNSUPPORTED | RONI trouvée à `h = 1`, mais la couche F sortirait de `[0, 65 535]` (fond vers 400, Δ(16) = 3 072) et le mode signé est impossible en 16 bits |
 
 ## Couche F : QIM sur DCT 8 × 8
 
@@ -290,8 +357,9 @@ Ce qui a changé pour y arriver : pixels en `char[]` (2 octets au lieu de 4) dan
 copies de travail ; masques compactés d'un bit par pixel ; file de parcours de taille fixe (aucun
 `ArrayDeque<Integer>`, aucun tableau `int` de taille n) ; lecteurs `LsbChannel.reader` et `FBlockReader.of` sans copie
 de l'image (elle est immuable) ; image marquée construite sans copie à partir de la copie de travail ; contrôle final
-qui garde un seul masque candidat à la fois. `RoniDetector.candidates` (côté vérificateur) peut encore garder jusqu'à
-9 profils : jusqu'à 58 Mio à 36 Mpx, à itérer un par un dans le module watermark si besoin.
+qui garde un seul masque candidat à la fois. Depuis le profil 4, la détection ne travaille que sur la grille des
+blocs (une somme, deux niveaux extrêmes et deux bits par bloc : 6,7 Mio à 36 Mpx) et un `RoniProfile` garde un bit par
+bloc (70 Kio à 36 Mpx) au lieu d'un bit par pixel : `RoniDetector.candidates` peut garder ses 288 profils au plus.
 
 ## Exigence → test(s)
 
@@ -299,7 +367,7 @@ Les classes de test portent `@Tag` avec l'identifiant. Pour lancer une exigence 
 
 | Exigence (v2.4) | Ce qui est prouvé | Test(s) |
 |---|---|---|
-| SEC-M01 | RONI déterministe du profil 3 ; masque identique avant et après marquage | `OtsuTest`, `RoniDetectorTest`, `ErosionTest`, `PartitionsTest`, `MaskStabilityTest`, `InvariantPropertyTest` |
+| SEC-M01 | RONI déterministe du profil 4 ; masque recalculé sur la copie identique à l'original (même seuil et même coupe), et dans les candidats : fantômes (dont fond bruité près du seuil, blocs à la marge, remplissage) et corpus réel (20 marquages par fichier marquable) | `OtsuTest`, `RoniDetectorTest`, `ErosionTest`, `PartitionsTest`, `MaskStabilityTest`, `InvariantPropertyTest`, `ProfileFourTest`, `MaskStabilityCorpusTest` (corpus) |
 | SEC-M03 (a) et (b) | contrôle automatique : ROI identique, écart ≤ 1 (S, W) et ≤ Δ(B) (F), PSNR ≥ 40 dB (MAX = 2^B − 1 de l'original) ; mutation d'écriture détectée ; jamais d'écrêtage : mode signé (valeurs hors plage seulement dans la RONI) ou refus explicite ; sorties 8 bits identiques au profil 2. Le point (c), attributs d'interprétation inchangés, **n'est pas couvert ici** (limite 10), sauf la dérogation documentée du mode signé | `FailClosedTest`, `EmbeddingSessionTest`, `LsbChannelTest`, `DctQimTest`, `InvariantPropertyTest`, `DepthAndSignedOutputTest`, `NonRegression8BitTest`, `NonRegression8BitChainTest` |
 | SEC-M04, SEC-D08 | refus « non marquable » calculé par le système, sans option pour forcer | `RoniDetectorTest` |
 | SEC-M05 | refus si annotation incrustée ou overlay (condition G2) | `RoniDetectorTest` |
@@ -314,8 +382,8 @@ La correspondance suit les conditions G de la v2.4 (« conditions pour marquer u
 | Condition | Exigences |
 |---|---|
 | G2 : ni annotation incrustée, ni overlay | SEC-M04, SEC-M05 |
-| G3 : RONI du profil 3, ROI ≥ 5 % | SEC-M01, SEC-M04 |
-| G4 : au moins 290 blocs, garde de 4 × 2^(B − 8) niveaux | SEC-M04, SEC-D08 |
+| G3 : RONI du profil 4, ROI ≥ 5 % | SEC-M01, SEC-M04 |
+| G4 : au moins 290 blocs, bandes de stabilité vides (blocs ε, pixels `D_q`, polarité) | SEC-M04, SEC-D08 |
 | G6 : après marquage, ROI identique, écarts ≤ 1 et ≤ Δ(B), PSNR ≥ 40 dB | SEC-M03 |
 | G7 : original jamais écrit | SEC-M06 |
 
@@ -323,11 +391,10 @@ La correspondance suit les conditions G de la v2.4 (« conditions pour marquer u
 
 Choix retenus là où la v2.4 laisse une marge, avec leur raison.
 
-1. **Garde (étape 7) : lecture littérale.** Un seul pixel de la RONI à moins de `guardQ(B)` niveaux de q du seuil fait
-   refuser l'image (`GUARD_VIOLATION`). Raison : le masque RONI ne dépend pas de la garde, et `candidates` le reproduit
-   donc à l'identique sans autre calcul. Variante écartée : exclure le bloc fautif de la RONI au lieu de refuser
-   l'image (plus d'images marquables, mais un masque qui dépend de la garde et qu'il faudrait reproduire dans
-   `candidates`).
+1. **Garde : remplacée au profil 4 par des décisions de blocs à bandes de stabilité** (décisions 16 à 20). Au profil 3,
+   un seul pixel de la RONI à moins de `guardQ(B)` niveaux du seuil faisait refuser l'image ; la variante « exclure le
+   bloc fautif » était écartée parce que le masque aurait dépendu de la garde. Le profil 4 la rend possible en décidant
+   sur des grandeurs que le marquage ne fait pas basculer, et en prouvant que le vérificateur retrouve la décision.
 2. **Dimensions : limite de 8 192 par côté** (`MAX_DIMENSION`), en plus de `rows × cols ≤ 36 000 000`, parce
    que la v2.4 (SEC-F02) l'exige. `rows` ou `cols` ≤ 0 → `INVALID_INPUT` ; dimensions trop grandes ou produit qui
    déborde d'un `int` → `IMAGE_TOO_LARGE` (calcul en `long`). `bitsStored` hors de [8, 16] → `INVALID_INPUT`.
@@ -372,8 +439,9 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
     - le pas de la QIM et la plage des dithers `[0, Δ)` (`QimBlockCodec`, `FBlockChannel.qimDelta()`, dithers tirés par
       `FingerprintEmbedder` à l'échelle du canal) ;
     - l'écart maximal d'un pixel F, `maxFDeviation(B) = Δ(B)` (`F_DEVIATION_EXCEEDED`, contrôle final) ;
-    - la garde, `guardQ(B) = 4 × 2^(B − 8)` niveaux de q, qui reste plus large que l'écart F exprimé en q
-      (`3 × 2^(B − 8)`) : c'est elle qui garantit la stabilité du masque ;
+    - au profil 3, la garde `guardQ(B) = 4 × 2^(B − 8)` niveaux de q, plus large que l'écart F exprimé en q
+      (`3 × 2^(B − 8)`) ; au profil 4, la dérive d'un pixel `D_q = Δ(B)/4 + 1` et les bandes de stabilité
+      (décisions 16 à 20) ;
     - le seuil de décision à l'extraction, Δ/4, qui découle du réseau.
     La fenêtre de recherche du seuil des candidats (`T_SEARCH`) n'est pas mise à l'échelle (limite 5).
 12. **Δ fourni par le registre, jamais lu dans l'image analysée.** `finish()` renvoie un `EmbeddingResult` dont
@@ -402,10 +470,34 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
     pixel négatif a un `q` négatif et tombe dans le fond sombre ; une valeur supérieure à `2^B − 1` reste du côté du
     fond clair. Vérifié sur une copie signée relue avec `BitsStored = 16` et avec `BitsStored = B` : mêmes blocs W, S
     et F que l'original.
-15. **`PixelPaddingValue`.** Si l'original déclare une valeur de remplissage, les blocs qui contiennent un pixel de
-    cette valeur sont exclus de la RONI : ces pixels ne sont jamais modifiés. Si la RONI passe alors sous 290 blocs
-    alors qu'elle suffisait sans cette exclusion, refus `PIXEL_PADDING_IN_RONI` (cas du fond nul déclaré comme
-    remplissage). Le vérificateur applique la même exclusion si la copie déclare la même valeur.
+15. **Remplissage (profil 4).** Les pixels égaux à `PixelPaddingValue`, ou dans `[PixelPaddingValue,
+    PixelPaddingRangeLimit]` (`PixelImage.withPixelPaddingRange`), ne sont jamais modifiés ; un bloc qui en contient
+    n'entre pas dans la RONI ; ils ne comptent ni comme corps ni comme RONI (exclus de l'Otsu, du vote de polarité par
+    blocs et du premier plan ; traversables pour la connexité). Ce n'est plus un motif de refus
+    (`PIXEL_PADDING_IN_RONI` est supprimé) : seule la capacité décide (`TOO_FEW_RONI_BLOCKS`). La couche F écarte d'au
+    plus 1 une valeur qui tomberait dans le remplissage ; le contrôle final refuse toute valeur de remplissage produite
+    dans la RONI (`PADDING_PRODUCED`). Le module dicom transmet la plage (`PADDING_RANGE_UNSUPPORTED` est supprimé).
+16. **Profil 4 : RONI par blocs.** Somme des blocs (dérive ε connue) pour le côté du fond, la connexité et l'érosion ;
+    Otsu sur les moyennes de blocs ; érosion d'un bloc entier (au moins 8 px, comme l'érosion de 8 px du profil 3).
+    Raison : une décision par pixel bascule sous le marquage (dérive `D_q` = 49 niveaux de q en 12 bits), une
+    moyenne de bloc presque pas (0,375 niveau). `PROFILE_VERSION` passe de 3 à 4 ; aucune émission réelle n'existe,
+    aucune compatibilité avec le profil 3 n'est gardée.
+17. **Marge des blocs : ε et non garde(B).** La marge exigée d'un bloc est celle de sa dérive (bandes de largeur 2ε),
+    pas la garde pixel par pixel `garde(B)` (64 niveaux de q en 12 bits). Raison : c'est la dérive de la statistique
+    décidée qui fixe la stabilité ; une marge de `garde(B)` sur la moyenne rendrait l'IRM Siemens impossible par
+    construction (`T` = 18 niveaux), sans gain de stabilité. La protection du corps ne repose pas sur cette marge mais
+    sur le premier plan (décision 18).
+18. **Premier plan au pixel, à 8 px.** Les pixels du côté du corps au-delà de `H_h` excluent leur voisinage de 3 × 3
+    blocs : aucun pixel de la RONI à moins de 8 px d'un pixel du corps (test du fantôme normal conservé tel quel). La
+    coupe `h > 0` admet dans la RONI du bruit de fond au-delà du seuil (IRM), jamais au-delà de `T + H_h` ;
+    **politique de prudence** : `H_h` au plus la moitié de l'écart entre le seuil et la moyenne du corps, pour qu'un
+    corps peu contrasté reste du premier plan (sinon refus, comme au profil 3 sur le fantôme `lowContrast`).
+19. **Polarité au pixel, avec contrôle de stabilité.** La majorité des pixels du bord est gardée du profil 3 : une
+    majorité par blocs inversait la polarité du fantôme dont le corps touche les quatre bords (51 % de pixels sombres
+    au bord, mais une majorité de blocs du bord du côté du corps, chaque bloc voyant 8 px de profondeur). Le contrôle
+    `|sombres − clairs| > 2F` rend la décision prouvablement stable.
+20. **Bornes de vérification.** Le vérificateur essaie 9 seuils × 8 coupes de premier plan × 4 coupes de marge, chaque
+    essai en O(nombre de blocs) après un seul parcours des pixels.
 
 ## Limites connues
 
@@ -426,7 +518,8 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
    relue doit être construite par `PixelImage.signedFromShorts(…)` avec la profondeur B **du registre** : `roiDigest`
    inclut `bitsStored`, et un `BitsStored = 16` lu dans la copie donnerait un autre condensat que celui signé par W.
    La détection de la RONI, elle, ne dépend pas de cette valeur (testé avec 16 et avec B).
-4. **`PixelPaddingValue` : testé sur des images synthétiques seulement.** L'exclusion et le refus sont testés avec
+4. **Remplissage : testé sur des images synthétiques, et sur le CT GE du corpus (non marquable pour une autre raison,
+   voir 11).** Ancienne rédaction, conservée pour l'historique : L'exclusion et le refus sont testés avec
    `PixelImage.withPixelPaddingValue` ; la lecture réelle de l'attribut, sa conservation dans la copie et sa transmission
    au vérificateur ne peuvent pas être testées sans le module dicom. Si un pixel de la RONI prenait, après marquage,
    la valeur de remplissage (fond proche de cette valeur), le vérificateur exclurait son bloc sur la copie : le contrôle
@@ -457,3 +550,13 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
     l'original et de la copie avant l'émission, en tolérant seulement la dérogation du mode signé (décision 13 :
     PixelRepresentation, BitsAllocated, BitsStored et HighBit). Sinon
     SEC-M03 reste partiellement couvert.
+11. **B = BitsStored, pas la dynamique réelle (corpus, prompt 11).** Δ(B), `D_q` et l'écart F suivent `BitsStored`.
+    Sur le corpus, le CT GE (`BitsStored` 16, valeurs 0 à 2 077, soit 12 bits utiles), l'IRM GE (16, 1 à 557 : 10 bits)
+    et l'IRM Siemens (12, 0 à 226 : 8 bits) ont un pas sans rapport avec leur contraste : `D_q` dépasse la moitié de
+    l'écart entre le seuil et le corps, et aucune coupe n'est permise sans exposer le corps. Ces fichiers restent non
+    marquables ; les marquer avec Δ(BitsStored) modifierait le fond d'amplitudes comparables au tissu. Piste pour le
+    prompt 10c (non appliquée) : une profondeur effective tirée des valeurs hors remplissage, enregistrée au registre à
+    la place de `BitsStored`. La MG VICTRE (16 bits réellement utilisés, fond vers 400) reste bloquée par la plage 16
+    bits (limite 2).
+12. **Coût du vérificateur.** 288 combinaisons `(T, h, j)` au plus, en O(blocs) chacune : négligeable devant le parcours
+    des pixels, mais un `candidates` complet peut garder jusqu'à 288 profils (un bit par bloc chacun).
