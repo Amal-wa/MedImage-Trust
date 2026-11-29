@@ -157,9 +157,16 @@ class DicomReaderTest {
         range.us(0x00280120, 0);
         range.us(0x00280121, 10);
         DicomImage r = read(range.bytes());
-        assertEquals(Markability.PADDING_RANGE_UNSUPPORTED, r.markability());
+        // Profil 4 : la plage de remplissage est prise en charge (pixels de la plage jamais modifiés, blocs exclus).
+        assertEquals(Markability.MARKABLE, r.markability());
         assertEquals(10, r.pixelPaddingRangeLimit().getAsInt());
-        assertFalse(r.markability().markable());
+        assertEquals(0, r.image().pixelPaddingValue().getAsInt());
+        assertEquals(10, r.image().pixelPaddingRangeLimit().getAsInt());
+
+        DicomFixture limitWithoutValue = DicomFixture.ct(64, 64);
+        limitWithoutValue.us(0x00280121, 10);
+        DicomRejectedException e = assertThrows(DicomRejectedException.class, () -> read(limitWithoutValue.bytes()));
+        assertEquals(DicomRejectedException.Reason.MALFORMED, e.reason());
 
         DicomFixture no = DicomFixture.ct(64, 64);
         no.str(0x00280301, "CS", "NO");

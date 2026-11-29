@@ -46,12 +46,13 @@ valid_file() { [[ "$1" =~ ^[a-z0-9-]+\.dcm$ ]]; }
 valid_sha() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
 valid_collection() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9\ _-]*$ && ${#1} -le 64 ]]; }
 
-# Requête GET vers l'API publique, HTTPS seulement, taille et durée bornées.
+# Requête GET vers l'API publique, HTTPS seulement, taille et durée bornées. Réessais réseau : 5 réessais espacés de
+# 10 s, sur toute erreur (y compris 429 et 5xx) ; 30 s pour la connexion, 300 s par essai.
 fetch() {
     local url="$1" out="$2"
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-        --retry 4 --retry-delay 5 --connect-timeout 20 --max-time 600 --max-filesize "$MAX_BYTES" \
-        --output "$out" "$url"
+        --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 300 \
+        --max-filesize "$MAX_BYTES" --output "$out" "$url"
 }
 
 trim() {

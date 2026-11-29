@@ -45,8 +45,21 @@ public final class PixelImage {
     private final boolean burnedInAnnotation;
     private final boolean overlayPresent;
     private final boolean signed;
-    /** {@code PixelPaddingValue} déclaré par l'original, ou {@code null}. */
-    private final Integer pixelPaddingValue;
+    /**
+     * Remplissage déclaré par l'original ({@code PixelPaddingValue}, et la plage jusqu'à {@code PixelPaddingRangeLimit}
+     * s'il y en a une), ou {@code null}.
+     */
+    private final Padding padding;
+
+    /**
+     * Remplissage : valeur déclarée et plage {@code [low, high]} des valeurs de remplissage (une seule valeur si
+     * aucune limite n'est déclarée). {@code limit} est {@code null} sans {@code PixelPaddingRangeLimit}.
+     */
+    private record Padding(int value, Integer limit, int low, int high) {
+        boolean contains(int v) {
+            return v >= low && v <= high;
+        }
+    }
 
     /**
      * Image non signée.
@@ -69,7 +82,7 @@ public final class PixelImage {
 
     /** Constructeur interne : {@code owned} est déjà validé et n'appartient qu'à cette image (ou à une image sœur). */
     private PixelImage(int rows, int cols, int bitsStored, Photometric photometric, char[] owned,
-                       boolean burnedInAnnotation, boolean overlayPresent, boolean signed, Integer pixelPaddingValue) {
+                       boolean burnedInAnnotation, boolean overlayPresent, boolean signed, Padding padding) {
         this.rows = rows;
         this.cols = cols;
         this.bitsStored = bitsStored;
@@ -78,7 +91,7 @@ public final class PixelImage {
         this.burnedInAnnotation = burnedInAnnotation;
         this.overlayPresent = overlayPresent;
         this.signed = signed;
-        this.pixelPaddingValue = pixelPaddingValue;
+        this.padding = padding;
     }
 
     /**
@@ -209,7 +222,22 @@ public final class PixelImage {
             throw new EmbeddingException(INVALID_INPUT);
         }
         return new PixelImage(rows, cols, bitsStored, photometric, pixels, burnedInAnnotation, overlayPresent, signed,
-                value);
+                new Padding(value, null, value, value));
+    }
+
+    /**
+     * Même image, qui déclare une plage de remplissage : {@code PixelPaddingValue = value} et
+     * {@code PixelPaddingRangeLimit = limit}. Toute valeur de {@code [min(value, limit), max(value, limit)]} est du
+     * remplissage (PS3.3 C.7.5.1.1.2). Les pixels ne sont pas recopiés.
+     *
+     * @throws EmbeddingException {@code INVALID_INPUT} si une borne n'est pas représentable dans cette image
+     */
+    public PixelImage withPixelPaddingRange(int value, int limit) {
+        if (value < storableMin() || value > storableMax() || limit < storableMin() || limit > storableMax()) {
+            throw new EmbeddingException(INVALID_INPUT);
+        }
+        return new PixelImage(rows, cols, bitsStored, photometric, pixels, burnedInAnnotation, overlayPresent, signed,
+                new Padding(value, limit, Math.min(value, limit), Math.max(value, limit)));
     }
 
     /**
@@ -223,7 +251,7 @@ public final class PixelImage {
         }
         checkValues(owned, like.bitsStored);
         return new PixelImage(like.rows, like.cols, like.bitsStored, like.photometric, owned,
-                like.burnedInAnnotation, like.overlayPresent, false, like.pixelPaddingValue);
+                like.burnedInAnnotation, like.overlayPresent, false, like.padding);
     }
 
     /**
@@ -236,7 +264,7 @@ public final class PixelImage {
             throw new EmbeddingException(INVALID_INPUT);
         }
         return new PixelImage(like.rows, like.cols, like.bitsStored, like.photometric, owned,
-                like.burnedInAnnotation, like.overlayPresent, true, like.pixelPaddingValue);
+                like.burnedInAnnotation, like.overlayPresent, true, like.padding);
     }
 
     private static char[] checkedCopy(int rows, int cols, int bitsStored, Photometric photometric, char[] pixels) {
@@ -304,7 +332,32 @@ public final class PixelImage {
 
     /** {@code PixelPaddingValue} déclaré, s'il y en a un. */
     public OptionalInt pixelPaddingValue() {
-        return pixelPaddingValue == null ? OptionalInt.empty() : OptionalInt.of(pixelPaddingValue);
+        return padding == null ? OptionalInt.empty() : OptionalInt.of(padding.value());
+    }
+
+    /** {@code PixelPaddingRangeLimit} déclaré, s'il y en a un. */
+    public OptionalInt pixelPaddingRangeLimit() {
+        return padding == null || padding.limit() == null ? OptionalInt.empty() : OptionalInt.of(padding.limit());
+    }
+
+    /** Une image déclare-t-elle un remplissage ? */
+    boolean hasPadding() {
+        return padding != null;
+    }
+
+    /** La valeur {@code v} (décodée) est-elle du remplissage ? */
+    boolean isPadding(int v) {
+        return padding != null && padding.contains(v);
+    }
+
+    /** Plus petite valeur de remplissage (seulement si {@link #hasPadding()}). */
+    int paddingLow() {
+        return padding.low();
+    }
+
+    /** Plus grande valeur de remplissage (seulement si {@link #hasPadding()}). */
+    int paddingHigh() {
+        return padding.high();
     }
 
     /**
@@ -368,13 +421,13 @@ public final class PixelImage {
     PixelImage withPixels(char[] newPixels) {
         if (!signed) {
             return new PixelImage(rows, cols, bitsStored, photometric, checkedCopy(rows, cols, bitsStored, photometric,
-                    newPixels), burnedInAnnotation, overlayPresent, false, pixelPaddingValue);
+                    newPixels), burnedInAnnotation, overlayPresent, false, padding);
         }
         if (newPixels == null || newPixels.length != pixels.length) {
             throw new EmbeddingException(INVALID_INPUT);
         }
         return new PixelImage(rows, cols, bitsStored, photometric, newPixels.clone(), burnedInAnnotation,
-                overlayPresent, true, pixelPaddingValue);
+                overlayPresent, true, padding);
     }
 
     /** Comme {@link #withPixels(char[])}, avec la représentation choisie (tests de stabilité du masque). */
@@ -383,7 +436,7 @@ public final class PixelImage {
             return withPixels(newPixels);
         }
         PixelImage base = new PixelImage(rows, cols, bitsStored, photometric, pixels, burnedInAnnotation,
-                overlayPresent, signedRepresentation, pixelPaddingValue);
+                overlayPresent, signedRepresentation, padding);
         return base.withPixels(newPixels);
     }
 
@@ -392,7 +445,7 @@ public final class PixelImage {
         return o instanceof PixelImage p && rows == p.rows && cols == p.cols && bitsStored == p.bitsStored
                 && photometric == p.photometric && burnedInAnnotation == p.burnedInAnnotation
                 && overlayPresent == p.overlayPresent && signed == p.signed
-                && Objects.equals(pixelPaddingValue, p.pixelPaddingValue) && Arrays.equals(pixels, p.pixels);
+                && Objects.equals(padding, p.padding) && Arrays.equals(pixels, p.pixels);
     }
 
     @Override
@@ -404,7 +457,7 @@ public final class PixelImage {
         h = 31 * h + Boolean.hashCode(burnedInAnnotation);
         h = 31 * h + Boolean.hashCode(overlayPresent);
         h = 31 * h + Boolean.hashCode(signed);
-        h = 31 * h + Objects.hashCode(pixelPaddingValue);
+        h = 31 * h + Objects.hashCode(padding);
         return 31 * h + Arrays.hashCode(pixels);
     }
 

@@ -68,6 +68,26 @@ installation : `-am` compile `core`, qu'api prend dans `core/target/classes`. Ma
 chaque module du réacteur ; le POM parent le saute par défaut (`skip=true`, avec une `mainClass` factice que Maven
 exige avant de lire `skip`), et seul api le réactive.
 
+## Déclencheurs et job `corpus` (prompt 11)
+
+- **Un seul run par commit** : `ci.yml` se déclenche sur `push` vers `main` seulement (le commit de fusion), sur
+  `pull_request` vers toute branche, et à la main (`workflow_dispatch`). Avant, chaque push d'une branche ouverte en PR
+  lançait deux runs (`push` et `pull_request`). Une branche sans PR n'a plus de CI automatique : la lancer à la main.
+- **Checks requis inchangés** : le ruleset `protection-main` exige les contextes `build (compilation, tests, ArchUnit)`,
+  `gitleaks (secrets dans tout l'historique)`, `CodeQL (Java)`, `SBOM CycloneDX`, `ShellCheck`, `scripts de base fournis
+  intacts`, `revue des dépendances (PR)` et `banc de robustesse (attribution, PSNR, faux positifs)` (relevé par l'API
+  GitHub le 29/11/2026). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont
+  produits par l'événement `pull_request`, comme avant. `corpus réel (lecture, marquage, copie)` et `actionlint` ne
+  sont pas des checks requis.
+- **`deploy-dev`** (`cd.yml`, `workflow_run` du workflow CI sur `main`) reste déclenché : le push sur `main` lance
+  toujours CI.
+- **Cache du corpus** : clé `corpus-<SHA-256 de docs/CORPUS.md>`, et `restore-keys: corpus-` pour réutiliser un ancien
+  cache quand le manifeste change ; le script ne télécharge que les fichiers absents ou de SHA-256 différente, et une
+  somme différente après téléchargement arrête le job.
+- **Réessais réseau du script** : `curl --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30
+  --max-time 300` (toute erreur, y compris 429 et 5xx, est réessayée) ; même politique dans `fetch-corpus.ps1`
+  (un essai puis 5 réessais espacés de 10 s, 300 s par essai).
+
 ## Téléchargements Maven Central
 
 Maven Central limite le débit des clients (réponses `429 Too Many Requests`). Les mesures suivantes réduisent le

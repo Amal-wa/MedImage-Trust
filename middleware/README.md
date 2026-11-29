@@ -13,7 +13,7 @@ middleware/
 ├── api/             war     tn.medimage:medimage-api    → api-1.0.war   ← TOUT le code développé
 │   ├── src/main/java/tn/medimagetrust/
 │   │   ├── crypto/          Nour     SHA-256, HMAC, HKDF, AES-GCM, Ed25519, JCS : seul package qui manipule des clés
-│   │   ├── embedding/       Amel     RONI (profil 3), partitions W/S/F, QIM sur DCT pour F au pas Δ(B), LSB pour S et W, contrôle final
+│   │   ├── embedding/       Amel     RONI (profil 4, par blocs), partitions W/S/F, QIM sur DCT pour F au pas Δ(B), LSB pour S et W, contrôle final
 │   │   ├── dicom/           Amel     lecture sûre (dcm4che, échec fermé, délai de 30 s), écriture de la copie reconstruite
 │   │   ├── stego/           Amel     jeton S : référence de dossier chiffrée (crypto.sealTokenS) dans la partition S
 │   │   ├── fingerprint/     Nourhen  code de Tardos : génération, insertion, analyse des fuites
@@ -132,7 +132,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 ## Documentation des packages
 
 - [`api/docs/crypto.md`](api/docs/crypto.md) : hiérarchie des clés (KEK seule), formats HKDF et AAD, API.
-- [`api/docs/embedding.md`](api/docs/embedding.md) : profil 3 (Δ(B), mode signé), condensats, `FBlockChannel`, bilan mémoire, décisions de conception, limites connues.
+- [`api/docs/embedding.md`](api/docs/embedding.md) : profil 4 (RONI par blocs, argument de stabilité du masque, remplissage), Δ(B), mode signé, condensats, `FBlockChannel`, bilan mémoire, décisions de conception, limites connues.
 - [`api/docs/dicom.md`](api/docs/dicom.md) : lecture sûre (ordre des contrôles, motifs de rejet), écriture de la copie, décisions de conception, écarts avec le dossier v2.6.
 - [`api/docs/stego.md`](api/docs/stego.md) : format 2 du jeton S (aucun octet en clair), indistinguabilité, extraction en échec fermé, écart avec le dossier v2.6.
 - [`api/docs/fingerprint.md`](api/docs/fingerprint.md) : code de Tardos v2.4 sur `FBlockChannel`, simulation SEC-D04.

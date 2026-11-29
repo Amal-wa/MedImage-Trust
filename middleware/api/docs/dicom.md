@@ -11,7 +11,7 @@ SEC-M04 (dossier v2.6, §6.1, §6.2 et tableau des décisions DICOM).
 | `DicomReader.read(InputStream, long declaredSize)` | lecture et contrôle ; renvoie un `DicomImage` ou lève `DicomRejectedException` |
 | `DicomReader(DicomAuditSink)`, `DicomReader(DicomAuditSink, ExecutorService, Duration)` | délai de 30 s sur des fils virtuels ; en production, le `ManagedExecutorService` borné du serveur (pool `medimage-imaging`) |
 | `DicomImage` | attributs utiles (syntaxe, modalité, profondeurs, représentation, photométrie, `RescaleIntercept`, `PixelPaddingValue`, `PixelPaddingRangeLimit`, `SOPInstanceUID`), statut `Markability`, image `PixelImage` pour l'embedding |
-| `Markability` | `MARKABLE`, ou lisible mais non marquable : `BURNED_IN_ANNOTATION`, `OVERLAY_PRESENT`, `CURVE_PRESENT`, `PADDING_RANGE_UNSUPPORTED` |
+| `Markability` | `MARKABLE`, ou lisible mais non marquable : `BURNED_IN_ANNOTATION`, `OVERLAY_PRESENT`, `CURVE_PRESENT` |
 | `DicomRejectedException` | motif fermé (`reason()`), message fixe sans chiffre ni valeur du fichier, aucune cause, code d'audit `DICOM_REJECTED:<MOTIF>` |
 | `DicomAuditSink` | événements `DICOM_SUSPICIOUS_PREAMBLE` (fichier rejeté) et `DICOM_SUSPICIOUS_TEXT` (fichier suspect accepté) ; la couche REST les relie au journal d'audit (dicom ne dépend pas d'audit) ; un événement ne porte jamais de valeur du fichier |
 | `DicomImage.suspiciousText()` | `true` si un attribut texte contient `<` ou `>` : fichier accepté, valeur non fiable |
@@ -77,8 +77,10 @@ la même valeur.
    représentation de l'original : pour un original signé, la valeur stockée de la copie vaut valeur de l'embedding
    moins 2^(B − 1). Les deux valeurs viennent du registre d'émission, jamais de la copie : le registre doit donc aussi
    enregistrer `PixelRepresentation` de l'original (ajout au registre SEC06, à prévoir dans la couche REST).
-5. **Plage de remplissage.** `PixelPaddingRangeLimit` rend l'image non marquable (`PADDING_RANGE_UNSUPPORTED`) :
-   l'embedding n'exclut qu'une valeur, pas une plage, et les pixels de la plage pourraient être modifiés.
+5. **Plage de remplissage (profil 4, prompt 11).** `PixelPaddingValue` et `PixelPaddingRangeLimit` sont transmis
+   ensemble à l'embedding (`PixelImage.withPixelPaddingRange`, même décalage que les pixels) : toute valeur de la plage
+   est du remplissage, jamais modifiée, et son bloc n'entre pas dans la RONI. `PADDING_RANGE_UNSUPPORTED` est supprimé.
+   Une limite sans `PixelPaddingValue` est incohérente (PS3.3 C.7.5.1.1.2) : rejet `MALFORMED`.
 6. **Annotation, overlay, courbe** : statuts distincts d'un rejet (image valide, aucune copie marquée), SEC-M04.
 7. **Textes : neutralisation des balises, rejet des caractères de contrôle (prompt 10b, SEC-D02).**
    - Un caractère de contrôle interdit par le VR (tout caractère sous 0x20 sauf tabulation et sauts de ligne en LT,
@@ -130,18 +132,21 @@ la même valeur.
 
 | Fichiers | Syntaxe | Modalité | BitsAllocated / B | PixelRepresentation | PixelPaddingValue | Statut |
 |---|---|---|---|---|---|---|
-| ct-01-ge (5) | Explicit VR LE | CT | 16 / 16 | 1 | −2000 | non marquable : `PIXEL_PADDING_IN_RONI` (le fond hors du champ de reconstruction est du remplissage) |
+| ct-01-ge (5) | Explicit VR LE | CT | 16 / 16 | 1 | −2000 | non marquable : `GUARD_VIOLATION` (profil 4 ; prompt 10 : `PIXEL_PADDING_IN_RONI`) |
 | ct-02-philips (5) | Explicit VR LE | CT | 16 / 12 | 0 | — | marquable, copie signée, PSNR ≥ 61,3 dB |
 | ct-03-siemens (5) | Explicit VR LE | CT | 16 / 12 | 0 | — | marquable, copie signée, PSNR ≥ 61,2 dB |
 | mr-01-ge (5) | Explicit VR LE | MR | 16 / 16 | 1 | 0 | non marquable : `GUARD_VIOLATION` |
 | mr-02-siemens (5) | Explicit VR LE | MR | 16 / 12 | 0 | — | non marquable : `GUARD_VIOLATION` |
-| mg-01-victre (1) | Implicit VR LE | MG | 16 / 16 | 0 | — | non marquable : `GUARD_VIOLATION` |
+| mg-01-victre (1) | Implicit VR LE | MG | 16 / 16 | 0 | — | non marquable : `EMBEDDING_RANGE_UNSUPPORTED` (profil 4 ; prompt 10 : `GUARD_VIOLATION`) |
+
+Causes détaillées (profil 4) : [`embedding.md`](embedding.md), « Profil 4 : corpus ».
 
 ## Limites connues
 
 - Corpus sans radiographie (CR, DX) ; une seule mammographie.
-- 16 fichiers du corpus sur 26 ne sont pas marquables avec le profil RONI 3 (garde du seuil de fond sur le bruit
-  d'IRM et de la mammographie simulée ; remplissage GE hors du champ). Ce sont des refus de l'embedding, en échec fermé,
+- 16 fichiers du corpus sur 26 ne sont pas marquables, au profil 4 comme au profil 3, mais pour d'autres causes : le
+  remplissage n'est plus en cause ; Δ(B) et la dérive d'un pixel suivent `BitsStored`, sans rapport avec la dynamique
+  réelle des IRM et du CT GE, et la MG sortirait de la plage 16 bits. Ce sont des refus de l'embedding, en échec fermé,
   pas des rejets de lecture.
 - Les balises sont acceptées et signalées : la sûreté de l'affichage repose sur l'échappement de la PWA et sa CSP
   (prompt 15), à tester de bout en bout quand la PWA existera.

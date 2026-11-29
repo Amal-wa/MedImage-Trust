@@ -7,29 +7,44 @@ package tn.medimagetrust.embedding;
  * profil : elle impose d'incrémenter {@link #PROFILE_VERSION}, car le vérificateur doit recalculer exactement le même
  * masque et lire les mêmes bits que l'émetteur.</p>
  *
- * <p>Profil 3 : le pas de la QIM et les tolérances qui en dépendent suivent la profondeur effective B de l'original
- * ({@link #qimDelta(int)}, {@link #maxFDeviation(int)}, {@link #guardQ(int)}), avec un facteur {@code 2^(B − 8)}.
- * Pour B = 8, toutes les valeurs du profil 2 sont inchangées.</p>
+ * <p>Profil 3 : le pas de la QIM et l'écart F suivent la profondeur effective B de l'original ({@link #qimDelta(int)},
+ * {@link #maxFDeviation(int)}), avec un facteur {@code 2^(B − 8)}.</p>
+ *
+ * <p>Profil 4 (prompt 11) : la RONI est décidée bloc par bloc sur la somme des 64 valeurs du bloc (donc sa moyenne),
+ * que le marquage ne déplace que de {@link #BLOCK_SUM_DRIFT} au plus ; la garde pixel par pixel du profil 3 disparaît.
+ * Le seuil d'Otsu porte sur les moyennes de blocs, le remplissage est exclu du seuil et de la RONI sans refuser
+ * l'image. Voir api/docs/embedding.md, « Algorithme (profil 4) ».</p>
  */
 public final class EmbeddingProfile {
     private EmbeddingProfile() {}
 
     /** Version du profil d'incorporation (enregistrée avec la validation de la RONI). */
-    public static final int PROFILE_VERSION = 3;
+    public static final int PROFILE_VERSION = 4;
 
     /** Décalage appliqué aux valeurs stockées pour la détection : {@code q = pixel >> Q_SHIFT}. */
     public static final int Q_SHIFT = 2;
-    /** Marge d'érosion autour du corps, en pixels (élément structurant carré de côté {@code 2 × 8 + 1}). */
+    /**
+     * Marge d'érosion autour du corps, en pixels : un bloc (profil 4, érosion sur la grille des blocs par un carré de
+     * 3 × 3 blocs, {@link #EROSION_BLOCKS}).
+     */
     public static final int EROSION_PX = 8;
     /** Côté des blocs de la RONI, en pixels. */
     public static final int BLOCK = 8;
     /** Nombre de pixels d'un bloc. */
     public static final int BLOCK_PIXELS = BLOCK * BLOCK;
+    /** Érosion de la grille des blocs : rayon en blocs ({@code EROSION_PX / BLOCK}). */
+    public static final int EROSION_BLOCKS = EROSION_PX / BLOCK;
     /**
-     * Garde pour B = 8 : distance minimale, en niveaux de q, entre un pixel de la RONI et le seuil, du côté du fond.
-     * La garde suit Δ(B) : voir {@link #guardQ(int)}.
+     * Dérive maximale de la somme des 64 valeurs stockées d'un bloc de la RONI sous l'effet du marquage (ε) :
+     * bloc S ou W, 64 × 1 (bit de poids faible) ; bloc F, 32 (arrondi des 64 pixels, la composante continue étant
+     * inchangée par la QIM sur les rangs 6 à 13) plus 64 (écartement d'au plus 1 d'une valeur de remplissage). Le
+     * contrôle final refuse toute copie qui dépasse cette borne.
      */
-    public static final int GUARD_Q_BASE = 4;
+    public static final int BLOCK_SUM_DRIFT = 96;
+    /** Nombre de coupes essayées pour la marge des blocs ({@link #blockCut(int)}). */
+    public static final int BLOCK_CUT_COUNT = 4;
+    /** Nombre de coupes de premier plan essayées ({@link #foregroundCut(int, int)}). */
+    public static final int FOREGROUND_CUT_COUNT = 8;
     /** Le vérificateur essaie les seuils {@code T - T_SEARCH … T + T_SEARCH}. */
     public static final int T_SEARCH = 4;
 
@@ -115,11 +130,40 @@ public final class EmbeddingProfile {
     }
 
     /**
-     * Garde (zone morte autour du seuil, du côté du fond), en niveaux de q : {@code 4 × 2^(B − 8)}. Elle reste plus
-     * large que l'écart F exprimé en q ({@code Δ(B) >> 2 = 3 × 2^(B − 8)}) : un pixel de la RONI ne franchit jamais
-     * le seuil d'origine, et le masque reste stable.
+     * Plus grand déplacement d'un pixel de la RONI par le marquage, en niveaux de {@code q} : {@code Δ(B) / 4 + 1}
+     * (bloc F : écart d'au plus Δ(B), multiple de 4, plus l'écartement d'au plus 1 d'une valeur de remplissage ;
+     * bloc S ou W : 1).
      */
-    public static int guardQ(int bitsStored) {
-        return GUARD_Q_BASE * depthScale(bitsStored);
+    static int pixelQDrift(int bitsStored) {
+        return (qimDelta(bitsStored) >> Q_SHIFT) + 1;
+    }
+
+    /**
+     * Coupe de premier plan {@code h} : {@code H_h = h × D_q} niveaux de {@code q} au-delà du seuil, du côté du corps
+     * ({@code D_q} = {@link #pixelQDrift(int)}), {@code h} de 0 à {@link #FOREGROUND_CUT_COUNT} − 1. Les bandes
+     * d'incertitude {@code [−H_h, −H_h + D_q)} (distance au seuil comptée positivement du côté du fond) sont
+     * contiguës et disjointes.
+     *
+     * @throws EmbeddingException {@code INVALID_INPUT} si {@code h} ou B est hors limites
+     */
+    static int foregroundCut(int h, int bitsStored) {
+        if (h < 0 || h >= FOREGROUND_CUT_COUNT) {
+            throw new EmbeddingException(EmbeddingException.Reason.INVALID_INPUT);
+        }
+        return h * pixelQDrift(bitsStored);
+    }
+
+    /**
+     * Coupe {@code j} sur la marge d'un bloc, en unités de somme de bloc : {@code C_j = 2ε + 2εj}, {@code j} de 0 à
+     * {@link #BLOCK_CUT_COUNT} − 1 (ε = {@link #BLOCK_SUM_DRIFT}). Les bandes {@code [C_j − ε, C_j + ε)} sont
+     * disjointes et contiguës ; l'émetteur retient la première coupe dont la bande ne contient aucun bloc candidat.
+     *
+     * @throws EmbeddingException {@code INVALID_INPUT} si {@code j} est hors de {@code [0, BLOCK_CUT_COUNT)}
+     */
+    static long blockCut(int j) {
+        if (j < 0 || j >= BLOCK_CUT_COUNT) {
+            throw new EmbeddingException(EmbeddingException.Reason.INVALID_INPUT);
+        }
+        return 2L * BLOCK_SUM_DRIFT * (j + 1);
     }
 }

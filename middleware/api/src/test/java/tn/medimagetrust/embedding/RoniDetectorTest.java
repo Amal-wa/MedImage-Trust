@@ -134,8 +134,9 @@ class RoniDetectorTest {
         for (int i = 0; i < p.rows() * p.cols(); i++) {
             if (p.inRoni(i)) {
                 assertFalse(ph.body()[i]);
-                assertTrue((ph.image().pixel(i) >> EmbeddingProfile.Q_SHIFT) - p.threshold()
-                        >= EmbeddingProfile.guardQ(ph.image().bitsStored()));
+                // Fond peu bruité : chaque pixel de la RONI reste à 64 niveaux de q au moins du seuil (garde 12 bits du
+                // profil 3, encore tenue sur ce fantôme).
+                assertTrue((ph.image().pixel(i) >> EmbeddingProfile.Q_SHIFT) - p.threshold() >= 64);
             }
         }
     }
