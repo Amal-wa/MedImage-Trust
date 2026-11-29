@@ -75,7 +75,7 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans `crypto`, `fingerprint`, `watermark` et `stego` | api |
 | 9 | Aucun cycle entre les packages `tn.medimagetrust.*` | api |
 | 10 | `dicom` ne dépend que d'`embedding` | api |
-| 11 | `stego` ne dépend que de `crypto` et d'`embedding` (ni `watermark`, ni `fingerprint` : le jeton S se lit sans W) | api |
+| 11 | `stego` ne dépend que de `crypto` et d'`embedding` (ni `watermark`, ni `fingerprint` : le kid et la version du jeton S sont fournis par l'appelant) | api |
 | 12 | Seul `dicom` utilise `org.dcm4che3` : tout fichier DICOM passe par la lecture sûre | api |
 
 Les règles 1, 10, 11 et 12 sont aussi vérifiées sur des classes de test qui les violent volontairement
@@ -134,7 +134,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 - [`api/docs/crypto.md`](api/docs/crypto.md) : hiérarchie des clés (KEK seule), formats HKDF et AAD, API.
 - [`api/docs/embedding.md`](api/docs/embedding.md) : profil 3 (Δ(B), mode signé), condensats, `FBlockChannel`, bilan mémoire, décisions de conception, limites connues.
 - [`api/docs/dicom.md`](api/docs/dicom.md) : lecture sûre (ordre des contrôles, motifs de rejet), écriture de la copie, décisions de conception, écarts avec le dossier v2.6.
-- [`api/docs/stego.md`](api/docs/stego.md) : format du jeton S, flux recherche, extraction en échec fermé.
+- [`api/docs/stego.md`](api/docs/stego.md) : format 2 du jeton S (aucun octet en clair), indistinguabilité, extraction en échec fermé, écart avec le dossier v2.6.
 - [`api/docs/fingerprint.md`](api/docs/fingerprint.md) : code de Tardos v2.4 sur `FBlockChannel`, simulation SEC-D04.
 - [`api/docs/watermark.md`](api/docs/watermark.md) : charge W de 208 octets, cohérence avec embedding, écarts.
 - [`api/docs/audit.md`](api/docs/audit.md) : journal chaîné, ancrage, infrastructure à fournir.
@@ -172,7 +172,7 @@ pas QIM proportionnel à la profondeur Δ(B) et copie en entier signé 16 bits s
 | Point | Décision | Source |
 |---|---|---|
 | Insertion | DCT/QIM pour F, puis LSB pour S et W (implémenté dans `embedding`) | v2.4 §4.1 |
-| AAD du jeton S | `MIT-S-v1 ‖ emissionId ‖ issuerId ‖ kid` (`CryptoService.sealTokenS`) | v2.4 §8.2 |
+| AAD du jeton S | `MIT-S-v1 ‖ version ‖ emissionId ‖ issuerId ‖ kid` (`CryptoService.sealTokenS`, format 2 : S sans octet en clair, voir `api/docs/stego.md`) | v2.4 §8.2, écart à reporter dans la v2.7 |
 | Format de W | charge binaire fixe `MIT-W-v1` de 208 octets, signature Ed25519 sur `MIT-W-v1 ‖ 0x00 ‖ octets 0 à 143` | v2.4 §8.3 |
 | Rôles dans `ATTRIBUTION.md` | Nour watermarking, Nourhen fingerprinting, Amel stéganographie | v2.4 §10.1 |
 | Structure Maven | trois modules : core, api, iam ; frontières entre packages gardées par ArchUnit | décision d'architecture |

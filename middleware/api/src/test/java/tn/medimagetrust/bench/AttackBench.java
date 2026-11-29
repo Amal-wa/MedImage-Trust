@@ -65,8 +65,9 @@ import tn.medimagetrust.fingerprint.TardosCodeGenerator;
  * sort avec le code 1 si l'un d'eux n'est pas tenu. Une récupération des bits F sous 95 % produit un avertissement
  * GitHub ({@code ::warning::}) sans échec.</p>
  *
- * <p>Section « Corpus réel » ({@link CorpusBench}), non bloquante : exécutée si {@code MEDIMAGE_CORPUS_DIR} est
- * défini, N copies par fichier marquable ({@code -Dbench.corpus.copies=N}, 5 par défaut).</p>
+ * <p>Section « Corpus réel » ({@link CorpusBench}) : exécutée si {@code MEDIMAGE_CORPUS_DIR} est défini, N copies
+ * par fichier marquable ({@code -Dbench.corpus.copies=N}, 5 par défaut). Ses critères 1 à 5 sont bloquants (code de
+ * sortie 1, ligne {@code ::error::} qui nomme le critère) ; le critère 6 est rapporté par un {@code ::warning::}.</p>
  *
  * <p>Lancement : {@code mvn -B -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench}
  * (dans le réacteur, sans installation) ; rapport dans {@code middleware/api/target/bench/report.md} et
@@ -151,7 +152,7 @@ public final class AttackBench {
                 new Phantoms.Spec(512, 512, 8, Photometric.MONOCHROME2, 30, 3, 153, 12, 256, 256, 150, 190),
                 copies, service, embedder, generator, recipients));
 
-        // Corpus réel : non bloquant, hors du code de sortie.
+        // Corpus réel (si MEDIMAGE_CORPUS_DIR est défini) : critères 1 à 5 bloquants, critère 6 rapporté.
         int corpusCopies = Integer.getInteger("bench.corpus.copies", 5);
         if (corpusCopies < 1) throw new IllegalArgumentException("bench.corpus.copies doit être >= 1");
         Path manifest = Path.of(args.length > 1 ? args[1] : "../../docs/CORPUS.md");
@@ -165,6 +166,9 @@ public final class AttackBench {
         System.out.println(md);
 
         int code = exitCode(results, System.out);
+        if (corpus.isPresent()) {
+            code |= CorpusBench.exitCode(corpus.get(), System.out);
+        }
         System.out.println("Rapport : " + out.resolve("report.md").toAbsolutePath());
         if (code != 0) System.exit(code);
     }

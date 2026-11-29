@@ -45,7 +45,7 @@ flowchart LR
 | Workflows GitHub Actions valides | `actionlint` (binaire officiel `rhysd/actionlint` 1.7.12, somme SHA-256 épinglée dans `ci.yml` ; analyse aussi les blocs `run:` avec ShellCheck) | oui |
 | Scripts de base fournis intacts | `fournis` (`scripts/check-fournis.sh`, sommes SHA-256 de `scripts/wildfly/fournis/`) | oui |
 | Banc de robustesse (SEC-D04) : JPEG Q75 en 8 et 12 bits, redimensionnement 75 %, attribution, PSNR, faux positifs | `attack-bench` (`AttackBench`, artefact `banc-attaques`, rapport dans le résumé) | oui : vrai destinataire accusé dans toutes les copies de chaque scénario, faux positifs ≤ 1 %, PSNR ≥ 40 dB ; bits F < 95 % : avertissement seulement |
-| Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées, cache `actions/cache` indexé par la SHA-256 de `docs/CORPUS.md`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui pour le téléchargement et les tests ; section « Corpus réel » du banc : non bloquante (`continue-on-error`) |
+| Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées, cache `actions/cache` indexé par la SHA-256 de `docs/CORPUS.md`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui : téléchargement, tests, critères 1 à 5 du banc ; critère 6 : avertissement seulement (prompt 10c) |
 | Déploiement reproductible de WildFly 42 (hôtes virtuels, TLS 1.3, limites) | `cd.yml` › `deploy-dev` : `install-wildfly.sh dev` | oui |
 | Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json) | `deploy-dev` : `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
 | Objectif SRE : p95 < 2 s (SEC-R02), aucune requête suspendue > 10 s | `deploy-dev` : `LoadBench` (500 + 200 requêtes à 20 en parallèle, rafale de 200), tas du serveur avant et après | oui |
@@ -150,10 +150,21 @@ destinataire est accusé dans toutes les copies de chaque scénario (sans attaqu
 (`::warning::`), non bloquant : le code de Tardos tolère une part de bits erronés, et c'est l'attribution qui décide.
 JPEG Q75 laisse environ 70 % des bits F en 8 comme en 12 bits : l'avertissement reste attendu pour ce scénario.
 
-**Corpus réel (prompt 10).** Section « Corpus réel » du rapport, exécutée si `MEDIMAGE_CORPUS_DIR` est défini (job
-`corpus`), non bloquante : 5 copies par fichier marquable, JPEG Q75 et redimensionnement à 75 %, B du registre, plus le
-compte des refus `MASK_UNSTABLE` (décision sur `T_SEARCH`). Les critères proposés pour la rendre bloquante figurent
-dans le rapport ; ils ne sont pas appliqués.
+**Corpus réel (prompts 10 et 10b).** Section « Corpus réel » du rapport, exécutée si `MEDIMAGE_CORPUS_DIR` est défini
+(job `corpus`) : 5 copies par fichier marquable, JPEG Q75 et redimensionnement à 75 %, B du registre, plus le compte
+des refus `MASK_UNSTABLE` (décision sur `T_SEARCH`). Critères **bloquants** depuis le prompt 10b (`CorpusBench.exitCode`,
+test `CorpusBenchCriteriaTest`) ; chaque critère violé produit une ligne `::error::Corpus réel, critère N (…)` :
+
+1. chaque fichier du manifeste est lu sans rejet et porte le statut attendu figé dans docs/CORPUS.md (« marquable »,
+   ou le code de non-marquabilité) ; un changement de statut fait échouer le banc ;
+2. pour chaque fichier marquable, le vrai destinataire est accusé dans toutes les copies, sous JPEG Q75 et sous
+   redimensionnement à 75 % ;
+3. faux positifs ≤ 1 % par scénario, et aucune accusation sur l'image non marquée ;
+4. PSNR minimal ≥ 40 dB ;
+5. zéro refus MASK_UNSTABLE.
+
+Critère 6, rapporté sans bloquer (`::warning::`) : au moins une série marquable par modalité du corpus (CT, MR, MG) ;
+non bloquant, traité au prompt 10c.
 
 **Correction du banc : redimensionnement d'une copie signée.** L'attaque décalait une copie signée de 32 768 avant
 le redimensionnement Java 2D (raster `TYPE_USHORT_GRAY`). L'interpolation bilinéaire de Java 2D est fausse quand des

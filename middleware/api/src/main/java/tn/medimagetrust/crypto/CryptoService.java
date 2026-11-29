@@ -18,10 +18,15 @@ public final class CryptoService {
 
     /** Taille de l'identifiant d'émission ou de fichier. */
     public static final int ID_BYTES = 16;
-    /** Taille du texte clair du jeton S (dossier v2.4, §8.3). */
-    public static final int TOKEN_PLAINTEXT_BYTES = 32;
-    /** Taille du jeton S scellé : nonce (12) ‖ chiffré (32) ‖ étiquette (16). */
+    /** Taille de la référence de dossier opaque portée par le jeton S. */
+    public static final int TOKEN_REFERENCE_BYTES = 16;
+    /** Version du format du jeton S (format 2 : aucun octet en clair dans S). */
+    public static final int TOKEN_FORMAT_VERSION = 0x02;
+    /** Taille du texte clair du jeton S : référence (16) ‖ version (1) ‖ zéros (19). */
+    public static final int TOKEN_PLAINTEXT_BYTES = 36;
+    /** Taille du jeton S scellé, égale à la partition S : nonce (12) ‖ chiffré (36) ‖ étiquette (16). */
     public static final int TOKEN_SEALED_BYTES = 12 + TOKEN_PLAINTEXT_BYTES + 16;
+    private static final int TOKEN_VERSION_OFFSET = TOKEN_REFERENCE_BYTES;
 
     private static final int NONCE_TAG_BYTES = 12 + 16;
     private static final String REFUSED = "Déchiffrement refusé";
@@ -100,47 +105,96 @@ public final class CryptoService {
     // ---------------------------------------------------------------------------------------------- jeton S (K_tok)
 
     /**
-     * Chiffre le texte clair de 32 octets du jeton S. Renvoie nonce(12) ‖ chiffré(32) ‖ étiquette(16) = 60 octets.
+     * Scelle la référence de dossier dans un jeton S de 64 octets, sans aucun octet en clair :
+     * {@code nonce(12) ‖ chiffré(36) ‖ étiquette GCM(16)}, avec le texte clair
+     * {@code référence(16) ‖ version(1) ‖ zéros(19)} (SEC-D01, dossier §4.2).
      *
-     * <p>Sous-clé par émission {@code K_S = HKDF(K_tok, "MIT-S-v1" ‖ 0x00 ‖ emissionId)} ;
-     * AAD = {@code "MIT-S-v1" ‖ emissionId(16) ‖ issuerId(4) ‖ kid(2)} (dossier v2.4, §8.2).</p>
+     * <p>Sous-clé par émission {@code K_S = HKDF(K_tok, "MIT-S-v1" ‖ 0x00 ‖ emissionId)} (inchangée) ;
+     * AAD = {@code "MIT-S-v1" ‖ version(1) ‖ emissionId(16) ‖ issuerId(4) ‖ kid(2)} ; nonce de 96 bits issu de
+     * {@code SecureRandom}. Le kid et la version ne sont pas dans S : l'appelant les retrouve dans W.</p>
      *
-     * @throws IllegalArgumentException si une taille est invalide ou si le kid est inconnu
+     * @throws IllegalArgumentException taille invalide, version non prise en charge ou kid inconnu (message fixe)
      */
-    public byte[] sealTokenS(int kid, byte[] emissionId16, int issuerId, byte[] plaintext32) {
-        if (plaintext32 == null || plaintext32.length != TOKEN_PLAINTEXT_BYTES) {
-            throw new IllegalArgumentException("Texte clair de 32 octets requis");
+    public byte[] sealTokenS(int kid, int version, byte[] emissionId16, int issuerId, byte[] reference16) {
+        if (reference16 == null || reference16.length != TOKEN_REFERENCE_BYTES) {
+            throw new IllegalArgumentException("Référence de 16 octets requise");
+        }
+        if (version != TOKEN_FORMAT_VERSION) {
+            throw new IllegalArgumentException("Version de jeton non prise en charge");
+        }
+        byte[] plaintext = new byte[TOKEN_PLAINTEXT_BYTES];
+        try {
+            System.arraycopy(reference16, 0, plaintext, 0, TOKEN_REFERENCE_BYTES);
+            plaintext[TOKEN_VERSION_OFFSET] = (byte) version;
+            return sealTokenPlaintext(kid, version, emissionId16, issuerId, plaintext);
+        } finally {
+            java.util.Arrays.fill(plaintext, (byte) 0);
+        }
+    }
+
+    /** Scellement d'un texte clair de 36 octets déjà formé (tests du format : bourrage ou version altérés). */
+    byte[] sealTokenPlaintext(int kid, int version, byte[] emissionId16, int issuerId, byte[] plaintext36) {
+        if (plaintext36 == null || plaintext36.length != TOKEN_PLAINTEXT_BYTES) {
+            throw new IllegalArgumentException("Texte clair de 36 octets requis");
         }
         SecretKey kS = KeyDerivation.subKey(KeyDerivation.kTok(keyProvider, kid), KeyDerivation.S_SUBKEY, emissionId16);
-        return AesGcm.encrypt(kS, plaintext32, tokenAad(kid, emissionId16, issuerId));
+        byte[] sealed = AesGcm.encrypt(kS, plaintext36, tokenAad(kid, version, emissionId16, issuerId));
+        if (sealed.length != TOKEN_SEALED_BYTES) {
+            throw new IllegalStateException("taille de jeton inattendue");
+        }
+        return sealed;
     }
 
     /**
-     * Déchiffre un jeton S scellé. Toute anomalie (kid inconnu ou différent, autre émission, autre émetteur, octet
-     * modifié, taille invalide) lève la même {@link IllegalArgumentException}, sans détail ni cause.
+     * Ouvre un jeton S de 64 octets avec le kid et la version fournis par l'appelant, et renvoie la référence de
+     * 16 octets. Toute anomalie (kid ou version faux, autre émission ou autre émetteur, octet modifié, version du
+     * texte clair différente, octet de bourrage non nul, taille invalide) lève la même
+     * {@link IllegalArgumentException}, sans détail ni cause ; aucune donnée partielle n'est renvoyée.
      */
-    public byte[] openTokenS(int kid, byte[] emissionId16, int issuerId, byte[] sealed60) {
+    public byte[] openTokenS(int kid, int version, byte[] emissionId16, int issuerId, byte[] sealed64) {
+        byte[] plaintext = null;
         try {
-            if (sealed60 == null || sealed60.length != TOKEN_SEALED_BYTES) {
+            if (sealed64 == null || sealed64.length != TOKEN_SEALED_BYTES || version != TOKEN_FORMAT_VERSION) {
                 throw new IllegalArgumentException(REFUSED);
             }
             SecretKey kS = KeyDerivation.subKey(KeyDerivation.kTok(keyProvider, kid), KeyDerivation.S_SUBKEY,
                     emissionId16);
-            return AesGcm.decrypt(kS, sealed60, tokenAad(kid, emissionId16, issuerId));
+            plaintext = AesGcm.decrypt(kS, sealed64, tokenAad(kid, version, emissionId16, issuerId));
+            // Contrôle en temps constant de la version et des zéros : tout écart donne le même refus.
+            int diff = plaintext.length ^ TOKEN_PLAINTEXT_BYTES;
+            if (diff == 0) {
+                diff |= (plaintext[TOKEN_VERSION_OFFSET] & 0xFF) ^ version;
+                for (int i = TOKEN_VERSION_OFFSET + 1; i < TOKEN_PLAINTEXT_BYTES; i++) {
+                    diff |= plaintext[i];
+                }
+            }
+            if (diff != 0) {
+                throw new IllegalArgumentException(REFUSED);
+            }
+            return java.util.Arrays.copyOf(plaintext, TOKEN_REFERENCE_BYTES);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException(REFUSED);
+        } finally {
+            if (plaintext != null) java.util.Arrays.fill(plaintext, (byte) 0);
         }
     }
 
-    /** {@code "MIT-S-v1" ‖ emissionId(16) ‖ issuerId(4, gros-boutiste) ‖ kid(2, gros-boutiste)}. */
-    static byte[] tokenAad(int kid, byte[] emissionId16, int issuerId) {
+    /**
+     * {@code "MIT-S-v1" ‖ version(1) ‖ emissionId(16) ‖ issuerId(4, gros-boutiste) ‖ kid(2, gros-boutiste)} :
+     * 31 octets.
+     */
+    static byte[] tokenAad(int kid, int version, byte[] emissionId16, int issuerId) {
         byte[] label = KeyDerivation.S_SUBKEY.getBytes(StandardCharsets.US_ASCII);
         byte[] id = checkedId(emissionId16);
         byte[] k = Kid.toBytes(kid);
-        byte[] aad = new byte[label.length + ID_BYTES + 4 + Kid.BYTES];
+        if (version < 0 || version > 0xFF) {
+            throw new IllegalArgumentException("version hors limites");
+        }
+        byte[] aad = new byte[label.length + 1 + ID_BYTES + 4 + Kid.BYTES];
         int p = 0;
         System.arraycopy(label, 0, aad, p, label.length);
         p += label.length;
+        aad[p++] = (byte) version;
         System.arraycopy(id, 0, aad, p, ID_BYTES);
         p += ID_BYTES;
         aad[p++] = (byte) (issuerId >>> 24);

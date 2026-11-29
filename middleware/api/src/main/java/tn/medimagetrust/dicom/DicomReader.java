@@ -56,7 +56,9 @@ import tn.medimagetrust.embedding.PixelImage;
  *   <li>{@code DICM} à l'offset 128 ;</li>
  *   <li>en-tête lu en flux par dcm4che et arrêté avant PixelData, sous un garde qui voit chaque élément avant son
  *       allocation : en-tête ≤ 1 Mio, ≤ 5 000 éléments, profondeur de séquence ≤ 8, longueur paire et compatible avec
- *       la représentation, longueur indéfinie réservée aux séquences ; textes sans balise ni caractère de contrôle ;</li>
+ *       la représentation, longueur indéfinie réservée aux séquences ; textes sans caractère de contrôle interdit par
+ *       le VR (une balise {@code <} ou {@code >} ne rejette pas : fichier accepté et signalé,
+ *       {@link DicomAuditSink.Event#DICOM_SUSPICIOUS_TEXT}) ;</li>
  *   <li>profil : Explicit ou Implicit VR Little Endian, image unique, un échantillon, MONOCHROME1 ou MONOCHROME2,
  *       8 ou 16 bits alloués, {@code BitsStored} de 8 à {@code BitsAllocated} avec {@code HighBit = BitsStored − 1},
  *       {@code Rows} et {@code Columns} ≤ 8 192, produit ≤ 36 000 000, modalité CR, DX, CT, MR ou MG ;</li>
@@ -238,8 +240,11 @@ public final class DicomReader {
         if (dis.getPosition() - PREFIX > MAX_HEADER_BYTES) {
             throw new DicomRejectedException(HEADER_TOO_LARGE);
         }
-        checkText(fmi);
-        checkText(ds);
+        // Textes : caractère de contrôle interdit par le VR → rejet ; balise (« < », « > ») → fichier accepté et signalé.
+        boolean suspiciousText = checkText(fmi) | checkText(ds);
+        if (suspiciousText) {
+            audit.record(DicomAuditSink.Event.DICOM_SUSPICIOUS_TEXT);
+        }
 
         // 5. Profil accepté.
         Profile p = profile(ds);
@@ -270,7 +275,7 @@ public final class DicomReader {
             image = image.withPixelPaddingValue(padding + offset);
         }
         return new DicomImage(fmi, ds, ts, p.modality, p.bitsAllocated, p.highBit, p.pixelRepresentation, padding,
-                paddingLimit, markability, image);
+                paddingLimit, markability, suspiciousText, image);
     }
 
     /** Signatures d'exécutables en tête de préambule : PE ({@code MZ}), ELF, Mach-O (32 et 64 bits, deux ordres). */
@@ -437,60 +442,80 @@ public final class DicomReader {
     /** Textes longs : sauts de ligne et tabulations admis. */
     private static final Set<VR> MULTILINE_VRS = Set.of(VR.LT, VR.ST, VR.UT);
 
+    /** Classement d'un caractère de texte. */
+    private enum TextClass { ALLOWED, MARKUP, FORBIDDEN }
+
     /**
-     * Aucun caractère de contrôle (sauf tabulation et sauts de ligne dans LT, ST, UT, et le NUL de bourrage final des
-     * UI), aucun {@code <} ni {@code >} : un attribut texte ne peut pas transporter de balise vers un visualiseur.
+     * Contrôle des attributs texte (SEC-D02), à tous les niveaux de séquence.
+     *
+     * <ul>
+     *   <li>caractère de contrôle interdit par le VR (tout caractère sous 0x20 sauf tabulation et sauts de ligne en LT,
+     *       ST, UT, et le NUL de bourrage final d'un UI ; DEL 0x7F) : rejet {@code SUSPICIOUS_TEXT} ;</li>
+     *   <li>{@code <} ou {@code >} (balise, {@code <script>}…) : neutralisation, le fichier est accepté et signalé. La
+     *       valeur reste une donnée non fiable, jamais interprétée ni concaténée ; l'échappement à l'affichage est à la
+     *       charge de la PWA, sous CSP stricte (SEC-W01).</li>
+     * </ul>
+     *
+     * @return {@code true} si un attribut contient une balise (fichier suspect)
      */
-    private static void checkText(Attributes attrs) throws DicomRejectedException {
-        boolean[] suspicious = new boolean[1];
+    private static boolean checkText(Attributes attrs) throws DicomRejectedException {
+        TextClass[] worst = {TextClass.ALLOWED};
         try {
             attrs.accept((item, tag, vr, value) -> {
-                if (TEXT_VRS.contains(vr) && !textAllowed(vr, value)) {
-                    suspicious[0] = true;
-                    return false;
+                if (TEXT_VRS.contains(vr)) {
+                    worst[0] = max(worst[0], classify(vr, value));
+                    return worst[0] != TextClass.FORBIDDEN;
                 }
                 return true;
             }, true);
         } catch (Exception e) {
             throw new DicomRejectedException(MALFORMED);
         }
-        if (suspicious[0]) {
+        if (worst[0] == TextClass.FORBIDDEN) {
             throw new DicomRejectedException(SUSPICIOUS_TEXT);
         }
+        return worst[0] == TextClass.MARKUP;
     }
 
-    private static boolean textAllowed(VR vr, Object value) {
+    private static TextClass classify(VR vr, Object value) {
+        TextClass worst = TextClass.ALLOWED;
         if (value instanceof byte[] bytes) {
             for (int i = 0; i < bytes.length; i++) {
-                if (!charAllowed(vr, bytes[i] & 0xFF, i == bytes.length - 1)) return false;
+                worst = max(worst, classifyChar(vr, bytes[i] & 0xFF, i == bytes.length - 1));
             }
-            return true;
-        }
-        if (value instanceof String s) {
-            return stringAllowed(vr, s);
-        }
-        if (value instanceof String[] values) {
+        } else if (value instanceof String s) {
+            worst = classifyString(vr, s);
+        } else if (value instanceof String[] values) {
             for (String s : values) {
-                if (s != null && !stringAllowed(vr, s)) return false;
+                if (s != null) worst = max(worst, classifyString(vr, s));
             }
-            return true;
+        } else if (value != null && value != Value.NULL) {
+            worst = TextClass.FORBIDDEN; // forme de valeur inattendue pour un texte : échec fermé
         }
-        return value == null || value == Value.NULL;
+        return worst;
     }
 
-
-    private static boolean stringAllowed(VR vr, String s) {
+    private static TextClass classifyString(VR vr, String s) {
+        TextClass worst = TextClass.ALLOWED;
         for (int i = 0; i < s.length(); i++) {
-            if (!charAllowed(vr, s.charAt(i), i == s.length() - 1)) return false;
+            worst = max(worst, classifyChar(vr, s.charAt(i), i == s.length() - 1));
         }
-        return true;
+        return worst;
     }
 
-    private static boolean charAllowed(VR vr, int c, boolean last) {
-        if (c == '<' || c == '>' || c == 0x7F) return false;
-        if (c >= 0x20) return true;
-        if (c == 0x00) return vr == VR.UI && last;
-        return MULTILINE_VRS.contains(vr) && (c == '\t' || c == '\n' || c == '\r' || c == '\f');
+    private static TextClass classifyChar(VR vr, int c, boolean last) {
+        if (c == 0x7F) return TextClass.FORBIDDEN;
+        if (c == '<' || c == '>') return TextClass.MARKUP;
+        if (c >= 0x20) return TextClass.ALLOWED;
+        if (c == 0x00 && vr == VR.UI && last) return TextClass.ALLOWED;
+        if (MULTILINE_VRS.contains(vr) && (c == '\t' || c == '\n' || c == '\r' || c == '\f')) {
+            return TextClass.ALLOWED;
+        }
+        return TextClass.FORBIDDEN;
+    }
+
+    private static TextClass max(TextClass x, TextClass y) {
+        return x.ordinal() >= y.ordinal() ? x : y;
     }
 
     /** Valeur vide de dcm4che (alias local pour la lisibilité). */

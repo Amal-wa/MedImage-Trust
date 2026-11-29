@@ -29,11 +29,12 @@ public final class DicomImage {
     private final Integer pixelPaddingValue;
     private final Integer pixelPaddingRangeLimit;
     private final Markability markability;
+    private final boolean suspiciousText;
     private final PixelImage image;
 
     DicomImage(Attributes fileMetaInformation, Attributes dataset, String transferSyntaxUid, String modality,
                int bitsAllocated, int highBit, int pixelRepresentation, Integer pixelPaddingValue,
-               Integer pixelPaddingRangeLimit, Markability markability, PixelImage image) {
+               Integer pixelPaddingRangeLimit, Markability markability, boolean suspiciousText, PixelImage image) {
         this.fileMetaInformation = fileMetaInformation;
         this.dataset = dataset;
         this.transferSyntaxUid = transferSyntaxUid;
@@ -44,6 +45,7 @@ public final class DicomImage {
         this.pixelPaddingValue = pixelPaddingValue;
         this.pixelPaddingRangeLimit = pixelPaddingRangeLimit;
         this.markability = markability;
+        this.suspiciousText = suspiciousText;
         this.image = image;
     }
 
@@ -91,6 +93,12 @@ public final class DicomImage {
 
     /** {@code SOPInstanceUID} du fichier lu. */
     public String sopInstanceUid() { return dataset.getString(org.dcm4che3.data.Tag.SOPInstanceUID); }
+
+    /**
+     * Fichier suspect : un attribut texte contient {@code <} ou {@code >}. Le fichier est accepté ; la valeur reste non
+     * fiable, jamais interprétée (événement {@link DicomAuditSink.Event#DICOM_SUSPICIOUS_TEXT} émis à la lecture).
+     */
+    public boolean suspiciousText() { return suspiciousText; }
 
     /** Marquable, ou motif de non-marquabilité (SEC-M04). */
     public Markability markability() { return markability; }
