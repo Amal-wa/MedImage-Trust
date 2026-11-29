@@ -1,18 +1,5 @@
 # Prompt Claude Code — `medimage-embedding` : budget mémoire (36 Mpx ≈ 216 Mo)
 
-## Avant (PowerShell, à la racine du dépôt)
-
-```powershell
-git fetch --all --prune
-git status                                            # arbre propre ; fix/fingerprint-v2.4 déjà poussée
-git switch -c perf/embedding-memoire origin/fix/fingerprint-v2.4
-Test-Path .\docs\MedImage-Trust_v2.4_complet.pdf      # True
-```
-
-Ce prompt est lancé **après** les prompts 03 à 05 : il part donc de la dernière branche de la chaîne, `fix/fingerprint-v2.4`, où fingerprint utilise déjà embedding. Lance `claude` et colle le bloc ci-dessous.
-
----
-
 ## PROMPT À COLLER
 
 Contexte : le module `backend/medimage-embedding` existe (dépôt MedImage-Trust, branche `perf/embedding-memoire`, créée depuis `fix/fingerprint-v2.4`). Le module `medimage-fingerprint` l'utilise déjà (`FBlockChannel`, et `EmbeddingSession` dans `EmbeddingIntegrationTest`). Le README du module signale un dépassement (section « Décisions à valider ») : avec des `int[]`, une image de 36 Mpx dépasse le budget mémoire du dossier v2.4. Le dossier (§ « Mémoire », limites du prototype) compte, pour 36 Mpx, **original 72 Mo + copie 72 Mo + masque 36 Mo + tampon 36 Mo ≈ 216 Mo par traitement** (4 traitements simultanés, tas JVM de 2 Gio). Cible : **≤ 216 Mo**, avec un plafond absolu de 250 Mio. Corrige ce point, **et seulement celui-ci**.
@@ -49,19 +36,3 @@ Contexte : le module `backend/medimage-embedding` existe (dépôt MedImage-Trust
 - `mvn -B clean test` à la racine de `backend/` : les **cinq** modules passent.
 - Le test mémoire avec `-Xmx300m` : il passe.
 - Résumé : fichiers modifiés, pic mémoire estimé et mesuré, temps sur 512 × 512 avant et après. **Aucun commit, aucun push.**
-
----
-
-## Après (PowerShell)
-
-```powershell
-git status                                   # backend/medimage-embedding/ (+ éventuellement un test de fingerprint)
-cd backend
-mvn -B clean test
-mvn -B -pl medimage-embedding test "-Dgroups=memory" "-DargLine=-Xmx300m"
-cd ..
-git add backend
-gitleaks git --pre-commit --staged -v
-git commit -m "perf(embedding): pixels en char[], masques compactes, pic memoire <= 216 Mo a 36 Mpx"
-git push -u origin perf/embedding-memoire
-```

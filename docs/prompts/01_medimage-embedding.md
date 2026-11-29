@@ -1,30 +1,8 @@
 # Prompt Claude Code — Module `medimage-embedding` (MedImage-Trust)
 
-## Avant de lancer Claude Code (PowerShell, à la racine du dépôt)
-
-```powershell
-git fetch --all --prune
-git switch -c feat/embedding origin/features/crypto-fingerprint   # dernier commit attendu : 20161cc « feat: add audit module »
-# si la branche feat/embedding existe déjà en local :
-#   git switch feat/embedding ; git reset --hard origin/features/crypto-fingerprint
-git log -1 --oneline
-java -version    # 25
-mvn -v           # « Java version: 25 »
-```
-
-Copie aussi le dossier v2.4 dans le dépôt local, **sans le commiter dans cette branche** (tu le pousseras à part) :
-
-```powershell
-Copy-Item "$HOME\Downloads\MedImage-Trust_v2.4_complet.pdf" .\docs\
-```
-
-Puis lance `claude` dans ce dossier et colle tout le bloc ci-dessous.
-
----
-
 ## PROMPT À COLLER
 
-Tu travailles sur le dépôt **MedImage-Trust** (projet de Sécurité Applicative, Sup'COM) : une plateforme Jakarta EE 11 / WildFly / Java 25 qui protège des images médicales DICOM par trois marques : **W** (watermarking, preuve d'origine signée Ed25519), **S** (stéganographie, jeton patient chiffré) et **F** (fingerprinting, code de Tardos pour tracer une fuite).
+Tu travailles sur le dépôt **MedImage-Trust** : une plateforme Jakarta EE 11 / WildFly / Java 25 qui protège des images médicales DICOM par trois marques : **W** (watermarking, preuve d'origine signée Ed25519), **S** (stéganographie, jeton patient chiffré) et **F** (fingerprinting, code de Tardos pour tracer une fuite).
 
 **État actuel du dépôt (branche de départ `features/crypto-fingerprint`) :**
 - `backend/pom.xml` : pom parent ; modules déclarés : `medimage-crypto` et `medimage-fingerprint`.
@@ -53,7 +31,7 @@ Ta tâche : créer le module Maven **`backend/medimage-embedding`**. C'est la **
 
 #### Entrée : `PixelImage` (record immuable)
 - `rows`, `cols` (int > 0) ; `rows × cols ≤ 36 000 000`, sinon refus.
-- **Contrôle des dimensions avant toute allocation** : méthode statique `EmbeddingLimits.checkDimensions(rows, cols, bitsStored)`. Le module `medimage-dicom` l'appellera juste après avoir lu les dimensions dans l'en-tête (magic bytes, puis `ImageReader.getWidth/getHeight`, consigne du prof), **avant** de décoder les pixels. Le constructeur de `PixelImage` l'appelle aussi en premier.
+- **Contrôle des dimensions avant toute allocation** : méthode statique `EmbeddingLimits.checkDimensions(rows, cols, bitsStored)`. Le module `medimage-dicom` l'appellera juste après avoir lu les dimensions dans l'en-tête (magic bytes, puis `ImageReader.getWidth/getHeight`, exigence de la revue), **avant** de décoder les pixels. Le constructeur de `PixelImage` l'appelle aussi en premier.
 - `bitsStored` (8 à 16) ; `maxValue = 2^bitsStored − 1`.
 - `photometric` : `MONOCHROME1` ou `MONOCHROME2` (enum).
 - `int[] pixels` : valeurs stockées non signées, en ordre raster, de longueur `rows × cols`. Copie défensive.
@@ -206,7 +184,7 @@ Crée un générateur de **fantômes synthétiques** déterministes (graine fixe
 ### SecDevOps : la sécurité dans chaque étape, pas à la fin
 1. **Traçabilité exigence → test.** Chaque classe de test porte `@Tag` avec l'identifiant de l'exigence couverte (`SEC-M01`, `SEC-D02`, `SEC-D04`…) et un `@DisplayName` en français qui dit ce qui est prouvé. Le README contient un tableau « Exigence → test(s) ».
 2. **Tests négatifs (cas d'abus), au même niveau que les tests positifs :**
-   - **image géante** : `EmbeddingLimits.checkDimensions(20000, 20000, 16)` → `IMAGE_TOO_LARGE` en **moins de 2 s**, sans aucune allocation de pixels (consigne du prof : bombe de décodage rejetée < 2 s, sans `OutOfMemoryError`) ; idem pour `rows` ou `cols` ≤ 0, et pour un produit `rows × cols` qui déborde d'un `int` ;
+   - **image géante** : `EmbeddingLimits.checkDimensions(20000, 20000, 16)` → `IMAGE_TOO_LARGE` en **moins de 2 s**, sans aucune allocation de pixels (exigence de la revue : bombe de décodage rejetée < 2 s, sans `OutOfMemoryError`) ; idem pour `rows` ou `cols` ≤ 0, et pour un produit `rows × cols` qui déborde d'un `int` ;
    - **entrées malformées** : `pixels.length ≠ rows × cols`, `bitsStored` hors [8, 16], valeur de pixel > `maxValue`, tableau `null` → `INVALID_INPUT` ;
    - **un seul bit modifié** dans un bloc S ou W de la copie → la relecture diffère (le sceau est fragile) ;
    - **un pixel de ROI modifié** pendant la session → `FINAL_CHECK_FAILED` ;
@@ -243,19 +221,3 @@ Lecture DICOM, construction du jeton S, signature de W, code de Tardos et choix 
   - les mesures ;
   - les décisions à valider.
 - Rappel : **aucun commit, aucun push**.
-
----
-
-## Après Claude Code (PowerShell)
-
-```powershell
-git status                       # seuls backend/pom.xml et backend/medimage-embedding/ doivent apparaître (+ docs/ v2.4, non suivi)
-cd backend; mvn -B test; cd ..
-git diff backend/pom.xml         # vérifier qu'il n'y a que l'ajout du module
-# contrôle des secrets avant tout push (gitleaks installé une fois : winget install Gitleaks.Gitleaks)
-gitleaks detect --source . --no-banner -v
-# puis, quand tu as relu :
-git add backend/pom.xml backend/medimage-embedding
-git commit -m "feat(embedding): RONI, partitions W/S/F, QIM et LSB, contrôle final"
-git push -u origin feat/embedding
-```
