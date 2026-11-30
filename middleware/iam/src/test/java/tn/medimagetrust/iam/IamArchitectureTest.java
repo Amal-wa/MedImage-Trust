@@ -1,6 +1,7 @@
 package tn.medimagetrust.iam;
 
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -29,8 +30,9 @@ import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_
 
 /**
  * Tests d'architecture du module iam : règles 1 (refus par défaut), 6 (rien ne dépend de iam ; iam ne dépend que de
- * core) et 7 (pas de sortie standard) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne
- * peut pas dépendre des tests d'un autre WAR.
+ * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard) et 13 (journal par SafeLog seulement) de
+ * {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut pas dépendre des tests d'un autre
+ * WAR.
  */
 @AnalyzeClasses(packages = "tn.medimagetrust", importOptions = ImportOption.DoNotIncludeTests.class)
 class IamArchitectureTest {
@@ -87,4 +89,34 @@ class IamArchitectureTest {
     @ArchTest
     static final ArchRule R7_PAS_DE_SORTIE_STANDARD = NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS
             .because("aucune sortie standard ni trace de pile en production : journalisation contrôlée (SEC07)");
+
+    /** Règle 6 — le code commun (core) ne dépend ni d'api ni d'iam : seulement de lui-même dans tn.medimagetrust. */
+    @ArchTest
+    static final ArchRule R6_COMMUN_ISOLE = noClasses().that().resideInAPackage("tn.medimagetrust.common..")
+            .should().dependOnClassesThat(new DescribedPredicate<JavaClass>("sont du projet hors de common") {
+                @Override
+                public boolean test(JavaClass c) {
+                    return c.getPackageName().startsWith("tn.medimagetrust")
+                            && !c.getPackageName().startsWith("tn.medimagetrust.common");
+                }
+            })
+            .because("core est partagé par api et iam : il ne dépend ni d'api ni d'iam");
+
+    /** Règle 13 — seul common.log (SafeLog) écrit dans les journaux. */
+    @ArchTest
+    static final ArchRule R13_JOURNAL_PAR_SAFELOG = noClasses().that()
+            .resideOutsideOfPackage("tn.medimagetrust.common.log..")
+            .should().dependOnClassesThat(new DescribedPredicate<JavaClass>(
+                    "sont System.Logger, java.util.logging ou org.jboss.logging") {
+                @Override
+                public boolean test(JavaClass c) {
+                    String name = c.getName();
+                    return name.equals("java.lang.System$Logger") || name.startsWith("java.lang.System$Logger$")
+                            || name.equals("java.lang.System$LoggerFinder")
+                            || c.getPackageName().equals("java.util.logging")
+                            || c.getPackageName().startsWith("org.jboss.logging");
+                }
+            })
+            .orShould().callMethod(System.class, "getLogger", String.class)
+            .because("toute écriture de journal passe par SafeLog (anti-injection CRLF, secrets masqués, SEC07)");
 }

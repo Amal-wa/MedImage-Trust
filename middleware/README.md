@@ -9,7 +9,15 @@ Le PDF v2.3 est obsolète.
 middleware/
 ├── pom.xml          parent  tn.medimage:medimage-middleware:0.1.0-SNAPSHOT (packaging pom ; modules core, api, iam)
 ├── core/            jar     tn.medimage:medimage-core   ← ce qui est commun aux deux WAR
-│   └── src/main/java/tn/medimagetrust/common/web/      NoStore, NoStoreFilter
+│   ├── src/main/java/tn/medimagetrust/common/
+│   │   ├── web/         NoStore, NoStoreFilter
+│   │   ├── token/       PASETO v4.public, PAE, PASERK k4.public/k4.pid, pied {"kid"}, JWK Ed25519, vérification des jetons
+│   │   ├── security/    filtre d'authentification, principal, rôles, ABAC, ré-authentification, révocation, empreinte anti-vol
+│   │   ├── error/       Problem Details RFC 9457, ExceptionMappers, no-store sur les erreurs
+│   │   ├── log/         SafeLog (anti-CRLF, troncature, masquage), identifiant de corrélation
+│   │   └── audit/       événements d'audit, AuditSink (interface ; l'écriture chaînée reste dans api)
+│   ├── src/main/resources/META-INF/beans.xml           archive CDI « annotated »
+│   └── src/test/        tests sans serveur ; resources/vectors/ : vecteurs officiels PASETO et PASERK
 ├── api/             war     tn.medimage:medimage-api    → api-1.0.war   ← TOUT le code développé
 │   ├── src/main/java/tn/medimagetrust/
 │   │   ├── crypto/          Nour     SHA-256, HMAC, HKDF, AES-GCM, Ed25519, JCS : seul package qui manipule des clés
@@ -19,7 +27,8 @@ middleware/
 │   │   ├── fingerprint/     Nourhen  code de Tardos : génération, insertion, analyse des fuites
 │   │   ├── watermark/       Nour     preuve W : charge MIT-W-v1 de 208 octets signée Ed25519, vérification en échec fermé
 │   │   ├── audit/           Nourhen  journal d'audit chaîné, ancrage quotidien signé, alertes A1 à A7, rétention
-│   │   └── api/rest/        Nour     RestApplication (@ApplicationPath("/api")), HealthResource
+│   │   └── api/rest/        Nour     RestApplication (@ApplicationPath("/api")), HealthResource, WhoAmIResource,
+│   │                                 AuditChainSink (core → journal chaîné), DicomAuditAdapter (dicom → AuditSink)
 │   ├── src/test/java/tn/medimagetrust/…   tous les tests, mêmes packages ; ArchitectureTest (ArchUnit)
 │   └── docs/        crypto.md, embedding.md, dicom.md, stego.md, fingerprint.md, watermark.md, audit.md
 └── iam/             war     tn.medimage:medimage-iam    → iam-1.0.war
@@ -32,7 +41,7 @@ Responsables d'après la répartition du dossier (§10.1 : stéganographie et co
 
 | Module | Packaging | Rôle |
 |---|---|---|
-| `core` | jar | Code commun aux deux WAR, embarqué dans leur `WEB-INF/lib` : aujourd'hui le filtre `@NoStore` (`Cache-Control: no-store`). |
+| `core` | jar | Code commun aux deux WAR, embarqué dans leur `WEB-INF/lib` : filtre `@NoStore`, et le socle de sécurité (jetons PASETO, authentification, RBAC/ABAC, erreurs RFC 9457, journal sûr, événements d'audit). Voir « Socle de sécurité ». |
 | `api` | war (`api-1.0.war`) | Tout le code développé : les cinq anciens modules devenus packages, `dicom` et `stego`, et l'API REST `/api`. |
 | `iam` | war (`iam-1.0.war`) | Identités et accès. Squelette : seule la sonde `GET /iam/health` existe ; l'authentification viendra dans une étape dédiée. |
 
@@ -57,7 +66,7 @@ dicom              ──► embedding        + org.dcm4che3 (seul package autor
 audit              ──► crypto
 embedding          ──► (aucun)
 crypto             ──► (aucun)
-common.web (core)  ──► (aucun)
+common.* (core)    ──► common.* seulement (ni api, ni iam) + JCA, Bouncy Castle (BLAKE2b), Jakarta EE
 ```
 
 `dicom` émet ses événements de sécurité par l'interface `DicomAuditSink`, que la couche REST relie au journal
@@ -70,19 +79,94 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 3 | `crypto` ne dépend d'aucun autre package du projet | api |
 | 4 | `audit` ne dépend que de `crypto` | api |
 | 5 | `fingerprint` et `watermark` ne dépendent que de `crypto` et d'`embedding`, pas l'un de l'autre | api |
-| 6 | Seul `api.rest` peut dépendre de tous les packages ; rien ne dépend de `api.rest` ni de `iam` ; `common` (core) ne dépend d'aucun package métier ; `iam` ne dépend pas d'api | api, iam |
+| 6 | Seul `api.rest` peut dépendre de tous les packages ; rien ne dépend de `api.rest` ni de `iam` ; `common` (core) ne dépend ni d'api ni d'iam ; `iam` ne dépend pas d'api | api, iam |
 | 7 | Aucun `System.out`, `System.err` ni `printStackTrace()` en production | api, iam |
-| 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans `crypto`, `fingerprint`, `watermark` et `stego` | api |
+| 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans `crypto`, `fingerprint`, `watermark`, `stego` et `common` | api |
 | 9 | Aucun cycle entre les packages `tn.medimagetrust.*` | api |
 | 10 | `dicom` ne dépend que d'`embedding` | api |
 | 11 | `stego` ne dépend que de `crypto` et d'`embedding` (ni `watermark`, ni `fingerprint` : le kid et la version du jeton S sont fournis par l'appelant) | api |
 | 12 | Seul `dicom` utilise `org.dcm4che3` : tout fichier DICOM passe par la lecture sûre | api |
+| 13 | Seul `common.log` utilise `System.Logger` (y compris `System.getLogger`), `java.util.logging` ou `org.jboss.logging` : tout le reste écrit ses journaux par `SafeLog` | api, iam |
 
-Les règles 1, 10, 11 et 12 sont aussi vérifiées sur des classes de test qui les violent volontairement
+Les règles 1, 10, 11, 12 et 13 sont aussi vérifiées sur des classes de test qui les violent volontairement
 (`ArchitectureRuleSelfTest`).
 
 Le simulateur de collusions (`CollusionSimulator`, `SimulationReport`, `SimulationMain`) est dans les **sources de
 test** d'api : outil de CI, absent du WAR, ce qui garde les règles 7 et 8 sans exception.
+
+## Socle de sécurité (core)
+
+Le même code protège les deux WAR : les fournisseurs Jakarta REST (`@Provider`) de `medimage-core` sont découverts
+dans `WEB-INF/lib`, et `web.xml` (api et iam) active le filtre de rôles de RESTEasy
+(`resteasy.role.based.security=true`), qui applique `@RolesAllowed` d'après le `SecurityContext` installé par le jeton.
+
+### Chaîne de traitement d'une requête
+
+| Ordre (priorité) | Composant | Effet |
+|---|---|---|
+| avant correspondance, `AUTHENTICATION − 100` | `log.CorrelationIdFilter` | reprend `X-Correlation-ID` s'il vérifie `^[A-Za-z0-9-]{8,64}$`, sinon UUID ; propriété de requête, fil courant, en-tête de réponse |
+| `AUTHENTICATION` | `security.AuthenticationFilter` | `Authorization: Bearer v4.public.…` → `MedImagePrincipal` ; sans en-tête : anonyme ; échec : 401 `Bearer error="invalid_token"` + audit `AUTH_TOKEN_REJECTED` |
+| `AUTHORIZATION` | filtre de rôles RESTEasy | `@RolesAllowed` / `@PermitAll` / `@DenyAll` ; un refus sans principal devient 401 (`WebApplicationExceptionMapper`) |
+| `AUTHORIZATION + 10` | `security.AttributeAuthorizationFilter` | `@RequireAttribute` : `etab` = paramètre de chemin, sinon **404** uniforme ; `amr` contient `otp`, sinon **403** ; audit `ACCESS_DENIED` |
+| `AUTHORIZATION + 20` | `security.RecentAuthenticationFilter` | `@RequireRecentAuth(maxAgeSeconds = 300)` : `auth_time` trop ancien → 401 `Bearer error="insufficient_user_authentication", max_age=300` (RFC 9470) ; audit `REAUTH_REQUIRED` |
+| démarrage | `security.SecurityAnnotationsFeature` | une annotation `@RequireAttribute` ou `@RequireRecentAuth` mal formée fait échouer le déploiement |
+| erreurs | `error.*ExceptionMapper`, `ThrowableMapper`, `ErrorNoStoreFilter` | `application/problem+json` (RFC 9457), titre générique par statut, `Cache-Control: no-store` ; la cause d'un 500 est journalisée par `SafeLog`, jamais renvoyée |
+
+### Vérification d'un jeton (`token.AccessTokenVerifier`)
+
+Dans cet ordre, la moindre erreur donnant `InvalidTokenException` (message unique, sans cause ni trace) :
+1. format : en-tête `v4.public.` contrôlé **avant** tout décodage (tout autre en-tête, `v4.local.`, `v3.`… est refusé :
+   confusion d'algorithme), base64url canonique, 8 Kio au plus (4 Kio au plus dans l'en-tête HTTP) ;
+2. `kid` : pied `{"kid":"k4.pid.…"}` lu avant la signature, seulement pour choisir une clé **connue** du jeu d'iam ;
+3. signature Ed25519 (JCA) sur `PAE("v4.public.", m, f, i)`, assertion implicite vide ;
+4. `iss` égal à `medimage.iam.issuer` ; 5. `aud` contient `medimage.token.audience` ;
+6. `nbf` ≤ maintenant + 30 s et `exp` > maintenant − 30 s ; 7. `exp − iat` ≤ 5 min ;
+8. `jti` présent et non révoqué (`TokenRevocationList`).
+
+Puis le filtre compare en temps constant `SHA-256(cookie __Secure-Fgp)` à la revendication `fph` (empreinte
+anti-vol ; `FingerprintCookie` fournit à iam la génération et le cookie `HttpOnly; Secure; SameSite=Strict; Path=/`).
+Le JSON du message et du pied est lu strictement : UTF-8 valide, clé en double refusée, rien après l'objet. `sub` doit
+être un identifiant pseudonyme (`[A-Za-z0-9._:-]{1,64}`, jamais un nom ni une adresse).
+
+### Échec fermé
+
+| Situation | Effet |
+|---|---|
+| propriété `medimage.iam.jwks-url`, `medimage.iam.issuer` ou `medimage.token.audience` absente (ou URL non https) | signalé **une fois** au démarrage ; toute requête authentifiée refusée (401) ; `@PermitAll` accessible |
+| aucune implémentation de `TokenRevocationList` (`Instance` non résolue) | toute requête authentifiée refusée ; health accessible |
+| aucun `AuditSink`, ou écriture d'audit impossible | requête authentifiée refusée ; événement DICOM → fichier rejeté |
+| iam injoignable | jeu de clés en cache 5 min, servi jusqu'à 1 h après expiration, puis refus ; relecture sur kid inconnu au plus toutes les 30 s |
+| erreur interne dans un filtre | refus |
+
+### Configuration (propriétés système)
+
+Posées par `scripts/wildfly/api-properties.cli` à partir de `scripts/wildfly/dev.properties` et `prod.properties`
+(prompt 08) :
+
+| Propriété | Rôle | dev | prod |
+|---|---|---|---|
+| `medimage.iam.jwks-url` | URL **https** du jeu de clés publiques d'iam (JWK Ed25519, RFC 8037) | `https://iam.medimage.localhost/.well-known/jwks.json` | `https://iam.<domaine>/.well-known/jwks.json` |
+| `medimage.iam.issuer` | émetteur attendu (`iss`) | `https://iam.medimage.localhost` | `https://iam.<domaine>` |
+| `medimage.token.audience` | audience attendue (`aud`) | `medimage-api` | `medimage-api` |
+
+### Rôles (`security.Roles`)
+
+Repris du dossier v2.6 (§1.4 et §2.1) : `clinicien`, `specialiste`, `chercheur`, `responsable_securite`,
+`administrateur`, `service`. Un rôle inconnu présent dans un jeton est ignoré. Aucune autre chaîne de rôle n'est écrite
+dans le code.
+
+### Vecteurs de test officiels (`core/src/test/resources/vectors/`)
+
+Téléchargés le 30/11/2026, branche `master` :
+
+| Fichier | URL | SHA-256 |
+|---|---|---|
+| `v4.json` | https://raw.githubusercontent.com/paseto-standard/test-vectors/master/v4.json | `0b72948b65d1f73f574c9ad2aa3481ec27bf8c632f5f6e1596cd41f5b9703387` |
+| `k4.pid.json` | https://raw.githubusercontent.com/paseto-standard/test-vectors/master/PASERK/k4.pid.json | `b5735e8734e17afe2da884b7ce76aa79e2d34b6be27834c7f1d6b7c1304d911d` |
+
+Le dépôt `paseto-standard/paserk` ne contient pas de dossier de vecteurs : ses vecteurs sont publiés dans
+`paseto-standard/test-vectors`, dossier `PASERK/`. Tous les cas `v4.public` (4-S-1 à 4-S-3, vérifiés et re-signés à
+l'identique) et tous les cas `expect-fail` (4-F-1 à 4-F-5) passent, ainsi que les 5 vecteurs `k4.pid`.
 
 ## Commandes
 
@@ -125,6 +209,9 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 | `com.tngtech.archunit:archunit-junit5` | 1.5.1 (`test`) |
 | `org.dcm4che:dcm4che-core` | 5.35.2, dépôt `https://www.dcm4che.org/maven2/` limité au groupe `org.dcm4che` (voir [`api/docs/dicom.md`](api/docs/dicom.md)) |
 | `org.slf4j:slf4j-api` | 2.0.18 (`provided`, fourni par WildFly ; exclu de dcm4che-core) |
+| `org.bouncycastle:bcprov-jdk18on` | 1.87 (`compile` dans core, donc embarqué dans les deux WAR ; seul `Blake2bDigest` est utilisé, pour `k4.pid`) |
+| `org.jboss.resteasy:resteasy-core` | 7.0.6.Final (`test` : `RuntimeDelegate` pour les tests sans serveur ; fourni par WildFly) |
+| `org.eclipse.parsson:parsson` | 1.1.9 (`test` : implémentation JSON-P hors serveur ; fournie par WildFly) |
 | `maven-surefire-plugin` | 3.5.2 |
 | `maven-war-plugin` | 3.4.0 |
 | `exec-maven-plugin` | 3.5.0 |
@@ -157,8 +244,14 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 | Vérification de W | clé dérivée de la KEK locale, pas le registre des clés publiques | registre des clés publiques (§4.2, SEC-K05) | Nour |
 | Production des clés | `ElytronKeyProvider` (credential store WildFly) pas encore écrit | KEK seule dans Elytron (§8.2, §8.6) | api, côté REST |
 | Découverte de `NoStoreFilter` | vérifiée sans serveur (`NoStoreFilterPackagingTest`) ; contrôlée sur serveur par le test de fumée de `scripts/deploy.sh` (job CD dev), **pas encore exécuté** | en-tête `Cache-Control: no-store` sur `/api/health` et `/iam/health` | premier passage du job CD dev |
-| Test de fumée `/api/whoami` | endpoint absent : `deploy.sh` et `LoadBench` émettent l'avertissement « endpoint whoami absent (prompt 12) » sur un 404, sans échec (`TODO(prompt-12)`) | `401` en `application/problem+json`, sans trace, contrôle strict | prompt 12 |
-| iam | squelette : seule la sonde `/iam/health` | authentification, autorisation (SEC03) | prompt dédié |
+| Test de fumée `/api/whoami` | endpoint livré (`WhoAmIResource`, `@RolesAllowed` tous rôles) : sans jeton, 401 `application/problem+json`. La tolérance du 404 reste dans `scripts/deploy.sh` et `LoadBench` (`TODO(prompt-12)`), hors du périmètre de ce prompt | contrôle strict | retirer la tolérance au prochain passage sur `scripts/` |
+| Liste de révocation | interface `TokenRevocationList` seule, **aucune implémentation** : toute requête authentifiée est refusée (échec fermé) ; `/whoami` ne peut donc répondre que 401 | révocation par `jti` en base jusqu'à expiration | prompt 13 (PostgreSQL) |
+| Émission des jetons | iam n'émet encore aucun jeton ni ne publie `/.well-known/jwks.json` ; `FingerprintCookie`, `Paserk`, `JwkSet` et `AccessTokenClaims.toJson()` sont prêts pour lui | OAuth 2.1 + PKCE, PASETO v4.public de 5 min, cookie `__Secure-Fgp` | prompt 13 |
+| Journal d'audit | `AuditChainSink` écrit dans la chaîne du package `audit`, **en mémoire** (`InMemoryAuditStore`) ; alertes dans `InMemoryAlertSink` | chaîne persistante, alertes livrées | prompt 14 |
+| Schéma de la chaîne | `audit.EventType` est fermé et sans champ « motif » : `DOWNLOAD` et `EMISSION` → `COPY_ISSUED`, `TOKEN_REVOKED` → `AUTH_SUCCESS`, refus → `ACCESS_DENIED` ; le type exact et le motif (ou la ressource, qui l'emporte) sont gardés dans `resource` (`TYPE:motif`) | types dédiés dans la chaîne | prompt 14 |
+| TLS du jeu de clés en dev | `JwksKeyResolver` exige https et utilise le magasin de confiance de la JVM : le certificat autosigné `*.medimage.localhost` doit y être ajouté, sinon api refuse tous les jetons | lecture du jeu de clés d'iam | installation dev |
+| Découverte des fournisseurs de core | filtres, mappers et beans CDI de core vérifiés sans serveur ; leur découverte réelle par WildFly (comme `NoStoreFilter`) n'est **pas encore exécutée** sur serveur | 401 sur `/api/whoami`, `X-Correlation-ID` sur toutes les réponses | premier passage du job CD dev |
+| iam | squelette : sonde `/iam/health` ; les filtres de core y sont actifs (aucune ressource protégée) | authentification, autorisation (SEC03) | prompt 13 |
 
 Écarts propres à embedding (B = 16 hors plage, bruit et JPEG Q75 sous 95 % des bits, SEC-M03 c) : voir
 [`api/docs/embedding.md`](api/docs/embedding.md), section « Limites connues ».

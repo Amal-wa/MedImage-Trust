@@ -32,6 +32,11 @@
     <dcm4che.version>5.35.2</dcm4che.version>
     <!-- Version imposée par dcm4che-parent 5.35.2 ; fournie par WildFly à l'exécution (module org.slf4j). -->
     <slf4j.version>2.0.18</slf4j.version>
+    <!-- BLAKE2b de l'identifiant de clé PASERK k4.pid (core) : dernière version stable résolue par Maven le 30/11/2026. -->
+    <bouncycastle.version>1.87</bouncycastle.version>
+    <!-- Tests sans serveur de core : RuntimeDelegate (Response, NewCookie) et JSON-P. Fournis par WildFly à l'exécution. -->
+    <resteasy.version>7.0.6.Final</resteasy.version>
+    <parsson.version>1.1.9</parsson.version>
   </properties>
 
   <!--
@@ -78,6 +83,23 @@
         <groupId>tn.medimage</groupId>
         <artifactId>medimage-core</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcprov-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.jboss.resteasy</groupId>
+        <artifactId>resteasy-core</artifactId>
+        <version>${resteasy.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.eclipse.parsson</groupId>
+        <artifactId>parsson</artifactId>
+        <version>${parsson.version}</version>
+        <scope>test</scope>
       </dependency>
       <dependency>
         <groupId>org.junit.jupiter</groupId>

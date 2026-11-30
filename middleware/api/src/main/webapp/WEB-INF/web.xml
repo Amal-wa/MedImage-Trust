@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Active le filtre de rôles de RESTEasy : @RolesAllowed, @PermitAll et @DenyAll sont appliqués d'après le
+  SecurityContext installé par AuthenticationFilter (module core, jeton PASETO v4.public). Une requête sans jeton
+  vers une méthode @RolesAllowed reçoit 401 (WebApplicationExceptionMapper de core).
+-->
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_1.xsd"
+         version="6.1">
+
+  <context-param>
+    <param-name>resteasy.role.based.security</param-name>
+    <param-value>true</param-value>
+  </context-param>
+</web-app>

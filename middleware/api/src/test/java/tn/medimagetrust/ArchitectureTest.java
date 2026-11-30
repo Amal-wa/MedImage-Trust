@@ -57,6 +57,7 @@ class ArchitectureTest {
     static final String DICOM = ROOT + ".dicom..";
     static final String STEGO = ROOT + ".stego..";
     static final String DCM4CHE = "org.dcm4che3..";
+    static final String COMMON_LOG = ROOT + ".common.log..";
 
     private static final List<Class<? extends Annotation>> HTTP_METHODS =
             List.of(GET.class, POST.class, PUT.class, DELETE.class, PATCH.class);
@@ -131,10 +132,10 @@ class ArchitectureTest {
             .should().dependOnClassesThat().resideInAnyPackage(API_REST, IAM)
             .because("seul api.rest peut dépendre de tous les packages ; rien ne dépend de api.rest ni de iam");
 
-    /** Règle 6 — le code commun (core) ne dépend d'aucun package métier. */
+    /** Règle 6 — le code commun (core) ne dépend ni d'api (packages métier, api.rest) ni d'iam. */
     @ArchTest
     static final ArchRule R6_COMMUN_ISOLE = onlyDependsOn(COMMON,
-            "core est partagé par api et iam : il ne dépend d'aucun package métier", COMMON);
+            "core est partagé par api et iam : il ne dépend ni d'api ni d'iam", COMMON);
 
     /** Règle 7 — ni System.out, ni System.err, ni printStackTrace() en production. */
     @ArchTest
@@ -142,10 +143,12 @@ class ArchitectureTest {
             .because("aucune sortie standard ni trace de pile en production : journalisation contrôlée (SEC07)");
 
     /**
-     * Règle 8 — java.util.Random interdit dans crypto, fingerprint, watermark et stego : seul SecureRandom est accepté.
+     * Règle 8 — java.util.Random interdit dans crypto, fingerprint, watermark, stego et common (empreinte anti-vol,
+     * identifiants de corrélation) : seul SecureRandom est accepté.
      */
     @ArchTest
-    static final ArchRule R8_PAS_DE_RANDOM = noClasses().that().resideInAnyPackage(CRYPTO, FINGERPRINT, WATERMARK, STEGO)
+    static final ArchRule R8_PAS_DE_RANDOM = noClasses().that()
+            .resideInAnyPackage(CRYPTO, FINGERPRINT, WATERMARK, STEGO, COMMON)
             .should().dependOnClassesThat(assignableTo(Random.class).and(not(assignableTo(SecureRandom.class))))
             .because("seul SecureRandom est accepté pour l'aléa des clés, nonces et marques");
 
@@ -169,4 +172,27 @@ class ArchitectureTest {
             .and().resideOutsideOfPackage(DCM4CHE)
             .should().dependOnClassesThat().resideInAPackage(DCM4CHE)
             .because("seul le package dicom lit ou écrit du DICOM (lecture sûre, échec fermé, SEC-D02)");
+
+    /** Classes de journalisation directe : System.Logger, java.util.logging, org.jboss.logging. */
+    static final DescribedPredicate<JavaClass> LOGGING_API =
+            new DescribedPredicate<>("sont System.Logger, java.util.logging ou org.jboss.logging") {
+                @Override
+                public boolean test(JavaClass c) {
+                    String name = c.getName();
+                    return name.equals("java.lang.System$Logger") || name.startsWith("java.lang.System$Logger$")
+                            || name.equals("java.lang.System$LoggerFinder")
+                            || c.getPackageName().equals("java.util.logging")
+                            || c.getPackageName().startsWith("org.jboss.logging");
+                }
+            };
+
+    /**
+     * Règle 13 — seul common.log (SafeLog) écrit dans les journaux : échappement CRLF, troncature, masquage des
+     * secrets et identifiant de corrélation ne peuvent pas être contournés.
+     */
+    @ArchTest
+    static final ArchRule R13_JOURNAL_PAR_SAFELOG = noClasses().that().resideOutsideOfPackage(COMMON_LOG)
+            .should().dependOnClassesThat(LOGGING_API)
+            .orShould().callMethod(System.class, "getLogger", String.class)
+            .because("toute écriture de journal passe par SafeLog (anti-injection CRLF, secrets masqués, SEC07)");
 }
