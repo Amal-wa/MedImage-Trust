@@ -179,6 +179,44 @@ class WatermarkServiceTest {
         assertEquals(VerificationReason.CLE_INCONNUE, verifier(watermarkService, w).reason());
     }
 
+    /**
+     * W annonce le kid 1 mais est signé, correctement, par la clé du kid 2. La signature est valide pour le kid 2,
+     * pas pour la clé publique que le registre associe au kid 1 : refus.
+     */
+    @Test
+    void signatureValideMaisDUnAutreKidEstRefusee() {
+        InMemoryKeyProvider deuxCles = new InMemoryKeyProvider();
+        deuxCles.registerNewKek(1);
+        deuxCles.registerNewKek(2);
+        CryptoService crypto = new CryptoService(deuxCles);
+        Map<Integer, PublicKeyStatusRegistry.KeyMetadata> registre = new HashMap<>();
+        for (int kid : new int[] {1, 2}) {
+            registre.put(kid, new PublicKeyStatusRegistry.KeyMetadata(kid, 100, Instant.parse("2026-01-01T00:00:00Z"),
+                    Instant.parse("2027-01-01T00:00:00Z"), null, PublicKeyStatusRegistry.KeyStatus.ACTIVE,
+                    crypto.publicKey(kid)));
+        }
+        WatermarkService service = new WatermarkService(crypto, kid -> Optional.ofNullable(registre.get(kid)));
+
+        UUID emissionId = UUID.randomUUID();
+        Instant issuedAt = Instant.parse("2026-11-24T10:00:00Z");
+        byte[] roi = digestOf("roi");
+        byte[] mask = digestOf("mask");
+        byte[] sd = Digests.sDigest(new byte[64]);
+        byte[] fCommit = fCommitOf(emissionId, UUID.randomUUID());
+        byte[] entete = WatermarkPayload.serializeUnsignedHeader(
+                1, 100, emissionId, issuedAt, FlowType.CLINICAL, roi, mask, sd, fCommit);
+        byte[] message = WatermarkPayload.buildSignedInput(entete);
+        byte[] signatureKid2 = crypto.signBytes(2, message);
+        assertTrue(crypto.verifyBytes(2, message, signatureKid2), "la signature est valide pour le kid 2");
+
+        byte[] w = new WatermarkPayload(WatermarkPayload.VERSION_1, 1, 100, emissionId, issuedAt, FlowType.CLINICAL,
+                roi, mask, sd, fCommit, signatureKid2).toBytes();
+        VerificationResult r = service.verifyWatermark(w, roi, mask, sd);
+        assertFalse(r.valid());
+        assertEquals(VerificationReason.SIGNATURE_INVALIDE, r.reason());
+        assertTrue(r.emission().isEmpty());
+    }
+
     @Test
     void kidRevoqueEstRefuseMemeSiLaDateDeWEstAnterieure() {
         byte[] w = makeW(Instant.parse("2026-11-24T10:00:00Z"));
@@ -239,8 +277,9 @@ class WatermarkServiceTest {
     @Test
     void champKid() { corrompreUnOctet(2, VerificationReason.CLE_INCONNUE); }
 
+    /** L'émetteur modifié ne possède pas le kid 1 : la paire (kid, émetteur) est inconnue du registre. */
     @Test
-    void champIssuerId() { corrompreUnOctet(6, VerificationReason.CLE_EXPIREE_OU_REVOQUEE); }
+    void champIssuerId() { corrompreUnOctet(6, VerificationReason.CLE_INCONNUE); }
 
     @Test
     void champEmissionId() { corrompreUnOctet(7, VerificationReason.SIGNATURE_INVALIDE); }

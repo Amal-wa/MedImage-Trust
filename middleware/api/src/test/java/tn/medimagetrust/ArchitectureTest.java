@@ -115,15 +115,26 @@ class ArchitectureTest {
     static final ArchRule R4_AUDIT = onlyDependsOn(AUDIT,
             "audit ne dépend que de crypto (cahier des charges §7.3)", AUDIT, CRYPTO);
 
-    /** Règle 5 — fingerprint ne dépend que de crypto et d'embedding (donc pas de watermark). */
+    /**
+     * Règle 5 — fingerprint ne dépend que de crypto et d'embedding (donc pas de watermark). Il est la seule source du
+     * {@code fCommit} ({@code FingerprintService.prepare}) et l'ignore une fois produit.
+     */
     @ArchTest
     static final ArchRule R5_FINGERPRINT = onlyDependsOn(FINGERPRINT,
-            "fingerprint ne dépend que de crypto et d'embedding, jamais de watermark", FINGERPRINT, CRYPTO, EMBEDDING);
+            "fingerprint ne dépend que de crypto et d'embedding, jamais de watermark : il produit le fCommit sans "
+                    + "connaître W", FINGERPRINT, CRYPTO, EMBEDDING);
 
-    /** Règle 5 — watermark ne dépend que de crypto et d'embedding (donc pas de fingerprint). */
+    /**
+     * Règle 5 — watermark ne dépend que de crypto et d'embedding (donc pas de fingerprint). Le {@code fCommit} porté
+     * par W vient de {@code FingerprintService.prepare}, mais c'est l'appelant qui le transmet en octets à
+     * {@code WatermarkService.generateWatermark} : watermark ne l'importe ni ne le recalcule. Seule la couche qui
+     * orchestre l'émission (api.rest, règle 6) relie fingerprint et watermark ; en test, c'est
+     * {@code tn.medimagetrust.pipeline.EmissionPipelineTest}, hors de cette analyse (tests exclus).
+     */
     @ArchTest
     static final ArchRule R5_WATERMARK = onlyDependsOn(WATERMARK,
-            "watermark ne dépend que de crypto et d'embedding, jamais de fingerprint", WATERMARK, CRYPTO, EMBEDDING);
+            "watermark ne dépend que de crypto et d'embedding, jamais de fingerprint : le fCommit (source unique "
+                    + "FingerprintService.prepare) est fourni par l'appelant", WATERMARK, CRYPTO, EMBEDDING);
 
     /** Règle 6 — rien ne dépend de api.rest ni de iam : seul api.rest est en haut du graphe. */
     @ArchTest

@@ -80,10 +80,12 @@ public final class WatermarkService {
             return VerificationResult.rejected(VerificationReason.CLE_INCONNUE);
         }
         PublicKeyStatusRegistry.KeyMetadata keyMeta = keyMetaOpt.get();
-        if (keyMeta.publicKey() == null) {
+        // Kid absent, sans clé publique, ou appartenant à un autre émetteur : la paire (kid, émetteur) est inconnue
+        // du registre. Ce n'est ni une expiration ni une révocation.
+        if (keyMeta.publicKey() == null || keyMeta.institutionId() != payload.issuerId()) {
             return VerificationResult.rejected(VerificationReason.CLE_INCONNUE);
         }
-        if (keyMeta.institutionId() != payload.issuerId() || !keyMeta.isValidAt(payload.issuedAt())) {
+        if (!keyMeta.isValidAt(payload.issuedAt())) {
             return VerificationResult.rejected(VerificationReason.CLE_EXPIREE_OU_REVOQUEE);
         }
 

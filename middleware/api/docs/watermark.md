@@ -25,7 +25,8 @@ Dépend de `crypto` (voir [`crypto.md`](crypto.md)) et d'`embedding` (voir [`emb
 | 144 | 64 | signature Ed25519 sur `"MIT-W-v1" ‖ 0x00 ‖ octets 0 à 143` |
 
 Les 208 octets sont tous utilisés : W n'a aucun champ réservé, donc la version du format du jeton S ne peut pas y être
-portée.
+portée. Elle est fournie à part par l'appelant : `StegoService.TOKEN_S_VERSION` pour l'instant (voir « Points à
+brancher »).
 
 ## Signature
 
@@ -42,8 +43,8 @@ Ordre des contrôles, en échec fermé :
 | Contrôle | Refus |
 |---|---|
 | V3 : longueur, version, code de flux, kid | `PREUVE_ABSENTE` |
-| V4 : kid absent du registre, clé sans clé publique | `CLE_INCONNUE` |
-| V4 : émetteur différent de celui de la clé, clé expirée ou révoquée | `CLE_EXPIREE_OU_REVOQUEE` |
+| V4 : kid absent du registre, clé sans clé publique, kid d'un autre émetteur | `CLE_INCONNUE` |
+| V4 : clé expirée ou révoquée à `issuedAt` | `CLE_EXPIREE_OU_REVOQUEE` |
 | V5 : signature Ed25519 invalide | `SIGNATURE_INVALIDE` |
 | V6 : `maskDigest` différent | `MASQUE_MODIFIE` |
 | V6 : `roiDigest` différent | `ROI_MODIFIEE` |
@@ -53,7 +54,20 @@ La signature est vérifiée avec la clé publique du registre (`PublicKeyStatusR
 Les condensats sont comparés en temps constant (SEC-A04). Une clé révoquée refuse toutes les copies, même celles
 émises avant la révocation.
 
+Émetteur différent de celui de la clé : le dossier (§8.4, V4) ne prévoit que « inconnu, expiré ou révoqué ». Un
+émetteur qui ne possède pas ce kid n'est ni une expiration ni une révocation : la paire (kid, émetteur) est absente du
+registre, d'où `CLE_INCONNUE`. `CLE_EXPIREE_OU_REVOQUEE` reste réservé au cycle de vie de la clé, pour ne pas lancer
+à tort une enquête de rotation ou de compromission.
+
+Une signature valide mais faite par la clé d'un autre kid est refusée (`SIGNATURE_INVALIDE`) : la vérification
+utilise la clé publique que le registre associe au kid écrit dans W, jamais une autre.
+
 ### `verifyCopy(copie, effectiveBits)`
+
+Nom conservé, pas renommé en `verifyWatermark` : `verifyWatermark` existe déjà et vérifie les 208 octets de W avec des
+condensats fournis ; `verifyCopy` prend une image, cherche le masque, lit W et S et recalcule les condensats avant
+d'appeler `verifyWatermark`. Les deux noms disent ce que reçoit chaque méthode (une preuve, une copie) ; une
+surcharge `verifyWatermark(PixelImage, int)` mêlerait deux niveaux sous un même nom.
 
 Pour chaque masque de `RoniDetector.candidates(copie, effectiveBits)`, un par un :
 
@@ -90,28 +104,63 @@ le même masque. Il ne peut en aucun cas faire accepter une autre identité que 
 `Code` fermé : `VERSION_NON_SUPPORTEE`, `KID_HORS_PLAGE`, `LONGUEUR_INVALIDE`, `TYPE_DE_FLUX_INCONNU`. Aucune valeur
 (kid, octets, longueur) ne peut donc atteindre un journal.
 
-La règle « pas de message d'exception construit par concaténation » est un test sur les sources
-(`WatermarkMessagesTest`), pas une règle ArchUnit : ArchUnit lit le bytecode, où la concaténation devient un appel
-dynamique qu'il ne relie pas au message. Limite : le test cherche un `+` dans les arguments de chaque
-`new …Exception(...)` ; un message construit ailleurs puis passé en variable n'est pas vu.
+### Alternative à la règle ArchUnit « pas de message concaténé »
+
+La règle est tenue par un test sur les sources, `WatermarkMessagesTest.aucunMessageDExceptionParConcatenation`, et non
+par ArchUnit :
+
+- **Pourquoi pas ArchUnit** : il lit le bytecode. Depuis Java 9, `"a" + x` est compilé en `invokedynamic`
+  (`StringConcatFactory`) ; ArchUnit voit l'appel au constructeur de l'exception mais ne peut pas relier son argument
+  à cette concaténation. Une règle « aucun appel à `StringBuilder` / `String.format` » donnerait de faux positifs
+  ailleurs et laisserait passer `invokedynamic`.
+- **Ce que fait le test** : il parcourt `src/main/java/tn/medimagetrust/watermark/*.java` et échoue si un argument
+  de `new …Exception(...)` contient un `+`.
+- **Complément** : les autres tests de `WatermarkMessagesTest` vérifient à l'exécution que chaque
+  `WatermarkFormatException` a un message fixe sans chiffre, et un `Code` fermé.
+- **Limite** : un message construit ailleurs puis passé en variable n'est pas vu ; la revue de code reste
+  nécessaire pour ce cas.
 
 ## Points à brancher (hors de ce package)
 
-1. **Registre** : B_eff, clé publique du kid et version du format de S viennent de l'appelant. Pour l'instant
-   l'appelant utilise `StegoService.VERSION`. À brancher sur le registre à l'étape d'intégration (prompt 14).
-2. **Commentaire de `StegoService`** : il dit que la version du jeton S est « portée par W ». C'est inexact, W n'a pas
-   de champ libre. À corriger côté stego.
+1. **Registre** : B_eff et clé publique du kid viennent de l'appelant (registre).
+2. **Version du jeton S — `StegoService.TOKEN_S_VERSION`, à brancher au prompt 14.** W n'a pas de champ libre et S
+   ne contient la version qu'en AAD : l'appelant de `StegoService.extract` la fournit. Pour l'instant c'est la
+   constante `StegoService.TOKEN_S_VERSION` (égale à `CryptoService.TOKEN_FORMAT_VERSION`), utilisée à l'émission et
+   dans `EmissionPipelineTest`. Au prompt 14, elle doit être lue dans le registre d'émission, enregistrée avec
+   l'émission, pour qu'un futur format 3 ne casse pas la lecture des copies émises en format 2. Le commentaire de
+   `StegoService` qui disait la version « portée par W » est corrigé.
 3. **UUID de `fingerprint`** : `Messages.uuidBytes` n'est pas utilisable depuis `watermark`. Une méthode publique est
    à ajouter dans `fingerprint` ; en attendant, les tests recopient l'encodage (UUID sur 16 octets gros-boutiste).
 4. **V1 et V7** (contrôles d'entrée DICOM et journalisation) relèvent de `dicom` et de la couche REST.
 
 ## Tests
 
-`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.watermark.**'` : 34 tests.
+`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.watermark.**,tn.medimagetrust.pipeline.**'` :
+52 tests (plus 2 du corpus, exclus par défaut).
 
 | Classe | Tests | Couverture |
 |---|---|---|
-| `WatermarkServiceTest` | 20 | charge valide, refus par motif, clé du registre (connue, inconnue, révoquée, retirée), un octet modifié dans chacun des 11 champs, condensats recalculés différents, `VerifiedEmission` |
+| `WatermarkServiceTest` | 21 | charge valide, refus par motif, clé du registre (connue, inconnue, révoquée, retirée), signature valide d'un autre kid, un octet modifié dans chacun des 11 champs, condensats recalculés différents, `VerifiedEmission` |
 | `WatermarkSignedMessageTest` | 3 | message signé exact, seul le kid actif signe, kid du registre sur 16 bits |
 | `WatermarkMessagesTest` | 5 | messages sans valeur, codes de `WatermarkFormatException`, pas de concaténation |
-| `EmissionPipelineTest` | 6 | chaîne complète sur fantôme : copie acceptée, image non marquée, clé retirée, B_eff hors plage, B_eff différent, copie nulle |
+| `pipeline.EmissionPipelineTest` | 23 (+2 corpus) | voir ci-dessous |
+
+`EmissionPipelineTest` est dans `tn.medimagetrust.pipeline` : il relie dicom, fingerprint, stego et watermark comme
+le fera la couche d'orchestration, ce que la règle R5 interdit au code de production de watermark.
+
+- **12 cas au niveau de l'image** (sans DICOM) : copie acceptée, jeton S rouvert avec l'émission vérifiée, fCommit de
+  fingerprint, image non marquée, pixel de ROI modifié, S remplacée, signature de W altérée, copie nulle, clé retirée,
+  clé révoquée, B_eff hors plage, B_eff différent.
+- **Chaîne complète du point 8** (`EmissionChain`, test uniquement) :
+  - émission : `dicom.read` → `EmbeddingSession.open` (masque, B_eff) → `fingerprint.prepare` (code F, fCommit) →
+    écriture de F → `stego.embed` → condensats → W signé → `finish()` → `dicom.writeCopy` ;
+  - vérification : `dicom.read` → `watermark.verifyCopy` → `stego.extract` (référence de dossier) →
+    `fingerprint.analyze` (lecture de F, attribution).
+  - Les registres sont **en mémoire, dans `src/test` uniquement** : registre d'émission indexé par le SOPInstanceUID
+    de la copie (B_eff, émission, destinataire), destinataires par image, clés publiques.
+  - Cas couverts : fantôme 12 bits OK (bonne référence, seul le bon destinataire accusé) ; un octet modifié dans le
+    fichier DICOM, dans la ROI (`ROI_MODIFIEE`), dans W (4 positions, `SIGNATURE_INVALIDE`) ou dans S (3 positions,
+    `PARTITION_S_MODIFIEE`) ; W d'une copie greffé dans la copie d'une autre image (refus) ; deux destinataires de la
+    même image, chacun attribué à sa copie et jamais à l'autre.
+  - Corpus (`@Tag("corpus")`, `-Dgroups=corpus`, ignoré sans `MEDIMAGE_CORPUS_DIR`) : `ct-01-ge.dcm` et
+    `mr-02-siemens.dcm`, deux destinataires chacun, vérification, référence et attribution.

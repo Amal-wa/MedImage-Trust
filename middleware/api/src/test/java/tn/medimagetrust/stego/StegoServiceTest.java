@@ -89,7 +89,7 @@ class StegoServiceTest {
             throws StegoException {
         for (RoniProfile candidate : RoniDetector.candidates(copy, effectiveBits)) {
             try {
-                return service.extract(copy, Partitions.of(candidate), emissionId, ISSUER, KID, StegoService.VERSION);
+                return service.extract(copy, Partitions.of(candidate), emissionId, ISSUER, KID, StegoService.TOKEN_S_VERSION);
             } catch (StegoException e) {
                 // candidat suivant
             }
@@ -113,12 +113,12 @@ class StegoServiceTest {
         InMemoryKeyProvider none = new InMemoryKeyProvider();
         none.registerNewKek(KID + 1); // le kid du jeton est inconnu
         StegoService noKey = new StegoService(new CryptoService(none));
-        assertGenericFailure(() -> noKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION));
+        assertGenericFailure(() -> noKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.TOKEN_S_VERSION));
 
         InMemoryKeyProvider other = new InMemoryKeyProvider();
         other.registerNewKek(KID); // même kid, autre clé
         StegoService wrongKey = new StegoService(new CryptoService(other));
-        assertGenericFailure(() -> wrongKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION));
+        assertGenericFailure(() -> wrongKey.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.TOKEN_S_VERSION));
     }
 
     @Test
@@ -126,9 +126,9 @@ class StegoServiceTest {
         Emission e = emit(TEST_SEED_STEGO + 101, stego, null);
         byte[] otherId = e.emissionId().clone();
         otherId[0] ^= 1;
-        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), otherId, ISSUER, KID, StegoService.VERSION));
-        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER + 1, KID, StegoService.VERSION));
-        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), null, ISSUER, KID, StegoService.VERSION));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), otherId, ISSUER, KID, StegoService.TOKEN_S_VERSION));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER + 1, KID, StegoService.TOKEN_S_VERSION));
+        assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), null, ISSUER, KID, StegoService.TOKEN_S_VERSION));
     }
 
     @Test
@@ -136,11 +136,11 @@ class StegoServiceTest {
         keys.registerNewKek(KID + 1); // kid connu, mais pas celui du jeton
         Emission e = emit(TEST_SEED_STEGO + 102, stego, null);
         assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID + 1,
-                StegoService.VERSION));
+                StegoService.TOKEN_S_VERSION));
         assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, 0x01));
         assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, 0x03));
         assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, -1,
-                StegoService.VERSION));
+                StegoService.TOKEN_S_VERSION));
     }
 
     @Test
@@ -149,7 +149,7 @@ class StegoServiceTest {
         // Le jeton de A, recopié tel quel dans la partition S d'une autre image (émission B).
         Emission b = emit(TEST_SEED_STEGO + 201, stego, a.s());
         assertArrayEquals(a.s(), b.s());
-        assertGenericFailure(() -> stego.extract(b.copy(), b.partitions(), b.emissionId(), ISSUER, KID, StegoService.VERSION));
+        assertGenericFailure(() -> stego.extract(b.copy(), b.partitions(), b.emissionId(), ISSUER, KID, StegoService.TOKEN_S_VERSION));
     }
 
     @Test
@@ -161,13 +161,13 @@ class StegoServiceTest {
         research.embedWithoutToken(session);
         session.writeW(bytes(rnd, EmbeddingProfile.W_BYTES));
         PixelImage copy = session.finish().image();
-        assertGenericFailure(() -> stego.extract(copy, session.partitions(), bytes(rnd, 16), ISSUER, KID, StegoService.VERSION));
+        assertGenericFailure(() -> stego.extract(copy, session.partitions(), bytes(rnd, 16), ISSUER, KID, StegoService.TOKEN_S_VERSION));
         // Autres S aléatoires, dont un premier octet égal à la version.
         for (int i = 0; i < 20; i++) {
             byte[] s = bytes(rnd, 64);
             if (i % 2 == 0) s[0] = 0x01; // premier octet de l'ancien format : sans effet, rien n'est en clair
             Emission e = emit(TEST_SEED_STEGO + 310 + i, stego, s);
-            assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION));
+            assertGenericFailure(() -> stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.TOKEN_S_VERSION));
         }
     }
 
@@ -196,8 +196,8 @@ class StegoServiceTest {
             System.setOut(capture);
             System.setErr(capture);
             e = emit(TEST_SEED_STEGO + 400, stego, null);
-            token = stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.VERSION);
-            assertThrows(StegoException.class, () -> stego.extract(e.copy(), e.partitions(), new byte[16], ISSUER, KID, StegoService.VERSION));
+            token = stego.extract(e.copy(), e.partitions(), e.emissionId(), ISSUER, KID, StegoService.TOKEN_S_VERSION);
+            assertThrows(StegoException.class, () -> stego.extract(e.copy(), e.partitions(), new byte[16], ISSUER, KID, StegoService.TOKEN_S_VERSION));
         } finally {
             System.setOut(out);
             System.setErr(err);
