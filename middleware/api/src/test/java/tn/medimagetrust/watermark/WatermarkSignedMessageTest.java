@@ -80,10 +80,10 @@ class WatermarkSignedMessageTest {
     void registryKidIsSixteenBits() {
         Instant t = Instant.parse("2026-01-01T00:00:00Z");
         assertEquals(65_535, new PublicKeyStatusRegistry.KeyMetadata(65_535, 1, t, null, null,
-                PublicKeyStatusRegistry.KeyStatus.ACTIVE).kid());
+                PublicKeyStatusRegistry.KeyStatus.ACTIVE, null).kid());
         assertThrows(IllegalArgumentException.class, () -> new PublicKeyStatusRegistry.KeyMetadata(65_536, 1, t,
-                null, null, PublicKeyStatusRegistry.KeyStatus.ACTIVE));
+                null, null, PublicKeyStatusRegistry.KeyStatus.ACTIVE, null));
         assertThrows(IllegalArgumentException.class, () -> new PublicKeyStatusRegistry.KeyMetadata(-1, 1, t,
-                null, null, PublicKeyStatusRegistry.KeyStatus.ACTIVE));
+                null, null, PublicKeyStatusRegistry.KeyStatus.ACTIVE, null));
     }
 }

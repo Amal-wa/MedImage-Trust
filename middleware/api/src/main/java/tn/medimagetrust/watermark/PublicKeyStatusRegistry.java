@@ -3,6 +3,7 @@ package tn.medimagetrust.watermark;
 import java.time.Instant;
 import java.util.Optional;
 import tn.medimagetrust.crypto.Kid;
+import java.security.PublicKey;
 
 /** Contrat d'interrogation du registre des clés publiques (key_registry) pour vérifier kid et validité. */
 public interface PublicKeyStatusRegistry {
@@ -17,22 +18,25 @@ public interface PublicKeyStatusRegistry {
      * Métadonnées d'une clé publique. Le {@code kid} est un entier sur 16 bits ({@code 0} à {@code 65 535}), comme
      * dans la charge W et partout ailleurs ({@link Kid}).
      */
-    record KeyMetadata(int kid, int institutionId, Instant validFrom, Instant validTo, Instant revokedAt, KeyStatus status) {
+    record KeyMetadata(int kid, int institutionId, Instant validFrom, Instant validTo, Instant revokedAt,
+                       KeyStatus status, PublicKey publicKey) {
         public KeyMetadata {
             Kid.check(kid);
         }
-
         public boolean isValidAt(Instant issuedAt) {
-            if (issuedAt.isBefore(validFrom)) {
+            if (issuedAt == null || issuedAt.isBefore(validFrom)) {
                 return false;
             }
-            if (validTo != null && issuedAt.isAfter(validTo)) {
+            // Clé révoquée : refus total. La date de W est écrite par celui qui signe,
+            // une clé volée pourrait antidater une copie.
+            if (status == KeyStatus.REVOKED) {
                 return false;
             }
-            if (status == KeyStatus.REVOKED && revokedAt != null && !issuedAt.isBefore(revokedAt)) {
+            // Clé retirée (rotation) : valide pour les copies signées avant la date de retrait.
+            if (status == KeyStatus.EXPIRED && validTo == null) {
                 return false;
             }
-            return status != KeyStatus.EXPIRED;
+            return validTo == null || !issuedAt.isAfter(validTo);
         }
     }
 
