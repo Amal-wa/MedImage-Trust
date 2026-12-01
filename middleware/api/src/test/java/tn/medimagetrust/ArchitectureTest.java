@@ -153,10 +153,12 @@ class ArchitectureTest {
             .because("aucune sortie standard ni trace de pile en production : journalisation contrôlée (SEC07)");
 
     /**
-     * Règle 8 — java.util.Random interdit dans crypto, fingerprint, watermark et stego : seul SecureRandom est accepté.
+     * Règle 8 — java.util.Random interdit dans tout le code de production (api et core ; iam a la même règle) : seul
+     * SecureRandom est accepté. Étendue au-delà de crypto, fingerprint, watermark et stego (revue de cohérence,
+     * constat 13) : un aléa prévisible n'a sa place dans aucun package.
      */
     @ArchTest
-    static final ArchRule R8_PAS_DE_RANDOM = noClasses().that().resideInAnyPackage(CRYPTO, FINGERPRINT, WATERMARK, STEGO)
+    static final ArchRule R8_PAS_DE_RANDOM = noClasses().that().resideInAPackage(ROOT + "..")
             .should().dependOnClassesThat(assignableTo(Random.class).and(not(assignableTo(SecureRandom.class))))
             .because("seul SecureRandom est accepté pour l'aléa des clés, nonces et marques");
 

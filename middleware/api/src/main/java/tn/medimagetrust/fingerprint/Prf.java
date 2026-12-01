@@ -5,7 +5,7 @@ import java.util.Arrays;
 /**
  * Port vers la fonction pseudo-aléatoire HMAC-SHA-256 sous la clé K_F.
  * En production : {@link CryptoPrf}, branché sur le module medimage-crypto (K_F dérivée par HKDF,
- * versionnée par kid, jamais codée en dur). Pour les tests unitaires : {@link HmacSha256Prf}.
+ * versionnée par kid, jamais codée en dur). Pour les tests unitaires : {@code HmacSha256Prf} (sources de test, absente du WAR).
  */
 public interface Prf {
     /** @return HMAC-SHA-256(K_F, message) : 32 octets. */

@@ -45,10 +45,10 @@ public final class WatermarkPayload {
             byte[] signature) {
         if (version != VERSION_1) {
             throw new WatermarkFormatException(WatermarkFormatException.Code.VERSION_NON_SUPPORTEE);
-                    }
+        }
         if (kid < 0 || kid > 0xFFFF) {
             throw new WatermarkFormatException(WatermarkFormatException.Code.KID_HORS_PLAGE);
-                    }
+        }
         this.version = version;
         this.kid = kid;
         this.issuerId = issuerId;
@@ -117,12 +117,12 @@ public final class WatermarkPayload {
     public static WatermarkPayload fromBytes(byte[] raw) {
         if (raw == null || raw.length != TOTAL_SIZE) {
             throw new WatermarkFormatException(WatermarkFormatException.Code.LONGUEUR_INVALIDE);
-                    }
+        }
         ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN);
         byte version = buf.get();
         if (version != VERSION_1) {
             throw new WatermarkFormatException(WatermarkFormatException.Code.VERSION_NON_SUPPORTEE);
-                    }
+        }
         int kid = Short.toUnsignedInt(buf.getShort());
         int issuerId = buf.getInt();
         long msb = buf.getLong();
@@ -150,7 +150,7 @@ public final class WatermarkPayload {
     private static byte[] requireLength(byte[] arr, int expected, String name) {
         if (arr == null || arr.length != expected) {
             throw new WatermarkFormatException(WatermarkFormatException.Code.LONGUEUR_INVALIDE);
-                    }
+        }
         return Arrays.copyOf(arr, arr.length);
     }
 

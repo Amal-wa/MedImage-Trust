@@ -120,10 +120,11 @@ class WatermarkServiceTest {
                 1, 100, Instant.parse("2026-01-01T00:00:00Z"),
                 Instant.parse("2027-01-01T00:00:00Z"), Instant.parse("2026-11-01T00:00:00Z"),
                 PublicKeyStatusRegistry.KeyStatus.REVOKED, cryptoService.publicKey(1)));
-                assertEquals(VerificationReason.CLE_EXPIREE_OU_REVOQUEE,
+        assertEquals(VerificationReason.CLE_EXPIREE_OU_REVOQUEE,
                 watermarkService.verifyWatermark(w, roiDigest, maskDigest, sDigest).reason());
     }
-        @Test
+
+    @Test
     void fCommitDeWEstCeluiDeFingerprint() {
         UUID emissionId = UUID.randomUUID();
         UUID destinataireA = UUID.randomUUID();

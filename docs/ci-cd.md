@@ -45,7 +45,8 @@ flowchart LR
 | Workflows GitHub Actions valides | `actionlint` (binaire officiel `rhysd/actionlint` 1.7.12, somme SHA-256 épinglée dans `ci.yml` ; analyse aussi les blocs `run:` avec ShellCheck) | oui |
 | Scripts de base fournis intacts | `fournis` (`scripts/check-fournis.sh`, sommes SHA-256 de `scripts/wildfly/fournis/`) | oui |
 | Banc de robustesse (SEC-D04) : JPEG Q75 en 8 et 12 bits, redimensionnement 75 %, attribution, PSNR, faux positifs | `attack-bench` (`AttackBench`, artefact `banc-attaques`, rapport dans le résumé) | oui : vrai destinataire accusé dans toutes les copies de chaque scénario, faux positifs ≤ 1 %, PSNR ≥ 40 dB ; bits F < 95 % : avertissement seulement |
-| Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées, cache `actions/cache` indexé par la SHA-256 de `docs/CORPUS.md`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui : téléchargement, tests, critères 1 à 5 du banc ; critère 6 : avertissement seulement (prompt 10c) |
+| Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées, cache `actions/cache` indexé par la SHA-256 de `docs/CORPUS.md`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui : téléchargement, tests, critères 1 à 6 du banc (critère 6 bloquant depuis le prompt 12) |
+| Schéma PostgreSQL du journal d'audit (SEC09) : ajout seul, garde-fou `DELETE`, droits, vecteurs de hash communs avec `AuditChain.java` | `audit-schema` : service `postgres:18`, `middleware/api/db/test/run.sh` | oui (le job échoue) ; pas encore un check requis |
 | Déploiement reproductible de WildFly 42 (hôtes virtuels, TLS 1.3, limites) | `cd.yml` › `deploy-dev` : `install-wildfly.sh dev` | oui |
 | Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json) | `deploy-dev` : `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
 | Objectif SRE : p95 < 2 s (SEC-R02), aucune requête suspendue > 10 s | `deploy-dev` : `LoadBench` (500 + 200 requêtes à 20 en parallèle, rafale de 200), tas du serveur avant et après | oui |
@@ -73,12 +74,13 @@ exige avant de lire `skip`), et seul api le réactive.
 - **Un seul run par commit** : `ci.yml` se déclenche sur `push` vers `main` seulement (le commit de fusion), sur
   `pull_request` vers toute branche, et à la main (`workflow_dispatch`). Avant, chaque push d'une branche ouverte en PR
   lançait deux runs (`push` et `pull_request`). Une branche sans PR n'a plus de CI automatique : la lancer à la main.
-- **Checks requis inchangés** : le ruleset `protection-main` exige les contextes `build (compilation, tests, ArchUnit)`,
+- **Checks requis** : le ruleset `protection-main` exige les contextes `build (compilation, tests, ArchUnit)`,
   `gitleaks (secrets dans tout l'historique)`, `CodeQL (Java)`, `SBOM CycloneDX`, `ShellCheck`, `scripts de base fournis
-  intacts`, `revue des dépendances (PR)` et `banc de robustesse (attribution, PSNR, faux positifs)` (relevé par l'API
-  GitHub le 29/11/2026). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont
-  produits par l'événement `pull_request`, comme avant. `corpus réel (lecture, marquage, copie)` et `actionlint` ne
-  sont pas des checks requis.
+  intacts`, `revue des dépendances (PR)`, `banc de robustesse (attribution, PSNR, faux positifs)` et `corpus réel
+  (lecture, marquage, copie)` (relevé par l'API GitHub le 01/12/2026 ; le relevé du 29/11/2026 n'avait pas encore
+  `corpus réel`). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont produits par
+  l'événement `pull_request`, comme avant. `actionlint` et `schéma du journal d'audit (PostgreSQL 18)` ne sont pas des
+  checks requis.
 - **`deploy-dev`** (`cd.yml`, `workflow_run` du workflow CI sur `main`) reste déclenché : le push sur `main` lance
   toujours CI.
 - **Cache du corpus** : clé `corpus-<SHA-256 de docs/CORPUS.md>`, et `restore-keys: corpus-` pour réutiliser un ancien
@@ -242,8 +244,10 @@ Settings › Branches › Add branch ruleset (ou « branch protection rule ») s
    (`.github/CODEOWNERS`).
 2. Require status checks to pass : `build (compilation, tests, ArchUnit)`, `scripts de base fournis intacts`,
    `gitleaks (secrets dans tout l'historique)`, `CodeQL (Java)`, `revue des dépendances (PR)`, `SBOM CycloneDX`,
-   `ShellCheck`, `actionlint`, `banc de robustesse (attribution, PSNR, faux positifs)` ; cocher « Require branches to
-   be up to date ».
+   `ShellCheck`, `banc de robustesse (attribution, PSNR, faux positifs)`, `corpus réel (lecture, marquage, copie)` (les
+   neuf contextes du ruleset `protection-main` au 01/12/2026) ; cocher « Require branches to be up to date ».
+   `actionlint` et `schéma du journal d'audit (PostgreSQL 18)` ne sont pas requis aujourd'hui : les ajouter au ruleset
+   (réglage GitHub, hors dépôt) est recommandé, le second une fois le job stable sur `main`.
 3. Block force pushes ; Restrict deletions ; Require linear history (facultatif).
 4. Settings › Code security : activer Dependabot alerts et Dependabot security updates (cette dernière est
    **désactivée** au 27/11/2026 d'après l'API GitHub) ; Secret scanning et Push protection sont déjà actifs.

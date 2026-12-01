@@ -72,7 +72,7 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 5 | `fingerprint` et `watermark` ne dépendent que de `crypto` et d'`embedding`, pas l'un de l'autre | api |
 | 6 | Seul `api.rest` peut dépendre de tous les packages ; rien ne dépend de `api.rest` ni de `iam` ; `common` (core) ne dépend d'aucun package métier ; `iam` ne dépend pas d'api | api, iam |
 | 7 | Aucun `System.out`, `System.err` ni `printStackTrace()` en production | api, iam |
-| 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans `crypto`, `fingerprint`, `watermark` et `stego` | api |
+| 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans tout le code de production (`tn.medimagetrust..`, core compris) | api, iam |
 | 9 | Aucun cycle entre les packages `tn.medimagetrust.*` | api |
 | 10 | `dicom` ne dépend que d'`embedding` | api |
 | 11 | `stego` ne dépend que de `crypto` et d'`embedding` (ni `watermark`, ni `fingerprint` : le kid et la version du jeton S sont fournis par l'appelant) | api |
@@ -172,6 +172,7 @@ pas QIM proportionnel à la profondeur Δ(B) et copie en entier signé 16 bits s
 |---|---|---|
 | Insertion | DCT/QIM pour F, puis LSB pour S et W (implémenté dans `embedding`) | v2.4 §4.1 |
 | AAD du jeton S | `MIT-S-v1 ‖ version ‖ emissionId ‖ issuerId ‖ kid` (`CryptoService.sealTokenS`, format 2 : S sans octet en clair, voir `api/docs/stego.md`) | v2.4 §8.2, écart à reporter dans la v2.7 |
+| Révocation d'une clé de signature | refus de toutes les copies signées par un kid révoqué, même antérieures à la révocation : la date de W est écrite par le signataire et une clé révoquée est présumée compromise ; acceptation des copies antérieures (date d'émission du registre) et émission de `KEY_REGISTRY_CHANGE` au prompt 14 (voir `api/docs/watermark.md`) | v2.6 §8.4 (V4), écart à reporter dans la v2.7 |
 | Format de W | charge binaire fixe `MIT-W-v1` de 208 octets, signature Ed25519 sur `MIT-W-v1 ‖ 0x00 ‖ octets 0 à 143` | v2.4 §8.3 |
 | Rôles dans `ATTRIBUTION.md` | Nour watermarking, Nourhen fingerprinting, Amel stéganographie | v2.4 §10.1 |
 | Structure Maven | trois modules : core, api, iam ; frontières entre packages gardées par ArchUnit | décision d'architecture |

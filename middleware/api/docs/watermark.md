@@ -54,6 +54,33 @@ La signature est vérifiée avec la clé publique du registre (`PublicKeyStatusR
 Les condensats sont comparés en temps constant (SEC-A04). Une clé révoquée refuse toutes les copies, même celles
 émises avant la révocation.
 
+### Révocation : refus total (décision de sécurité, écart au dossier v2.6, à reporter dans la v2.7)
+
+| | Dossier v2.6 (§8.4, V4 ; exigence de non-répudiation, CA 07 et CA 20) | Implémentation |
+|---|---|---|
+| Kid révoqué | refus si la révocation est **antérieure à l'émission** ; une copie émise avant reste valide | refus de **toutes** les copies signées par ce kid, quelle que soit leur date |
+| Date comparée | date d'émission | aucune : `KeyMetadata.isValidAt` refuse `REVOKED` avant tout test de date ; `revokedAt` est informatif (journal, affichage) et n'entre pas dans la décision |
+
+Raisons :
+
+- la date de W (`issuedAt`) est écrite par le signataire lui-même. Avec une clé volée, un attaquant signe une copie
+  datée d'avant la révocation : la règle du dossier l'accepterait ;
+- une clé révoquée est présumée compromise : rien ne permet de distinguer, avec W seul, une copie légitime antérieure
+  d'une copie antidatée.
+
+Conséquence : une révocation invalide aussi les copies légitimes émises avant elle ; elles doivent être réémises avec
+la nouvelle clé. Une simple rotation (`EXPIRED` avec `validTo`) n'a pas cet effet : les copies signées avant le retrait
+restent valides (test `kidRetireValidePourUneCopieAnterieureAuRetraitSeulement`). Le refus total est vérifié par
+`kidRevoqueEstRefuseMemeSiLaDateDeWEstAnterieure`.
+
+Prévu au prompt 14 (intégration du registre) :
+
+- accepter les copies antérieures à la révocation, en comparant `revokedAt` à la date d'émission **enregistrée dans le
+  registre d'émission** (écrite par le serveur, pas par le signataire), jamais à `issuedAt` lu dans W ;
+- émettre `KEY_REGISTRY_CHANGE` (déjà dans `EventType` et dans le `CHECK` SQL) à chaque écriture du registre des clés
+  (ajout, rotation, révocation, CU17). Aujourd'hui `PublicKeyStatusRegistry` n'est qu'une interface de lecture : aucun
+  code n'écrit le registre, donc aucun événement n'est émis.
+
 Émetteur différent de celui de la clé : le dossier (§8.4, V4) ne prévoit que « inconnu, expiré ou révoqué ». Un
 émetteur qui ne possède pas ce kid n'est ni une expiration ni une révocation : la paire (kid, émetteur) est absente du
 registre, d'où `CLE_INCONNUE`. `CLE_EXPIREE_OU_REVOQUEE` reste réservé au cycle de vie de la clé, pour ne pas lancer
