@@ -18,7 +18,7 @@ public enum FlowType {
         return switch (code) {
             case 0x01 -> CLINICAL;
             case 0x02 -> RESEARCH;
-            default -> throw new WatermarkFormatException(WatermarkFormatException.Code.TYPE_DE_FLUX_INCONNU); 
-                   };
+            default -> throw new WatermarkFormatException(WatermarkFormatException.Code.TYPE_DE_FLUX_INCONNU);
+        };
     }
 }

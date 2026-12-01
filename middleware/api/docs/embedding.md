@@ -425,7 +425,7 @@ il rejoint celui des images 8 bits (≈ 61 dB sur les mêmes fantômes au banc d
 | Temps 512 × 512 : détection seule (`int[]` → `char[]` et masques en bits) | ≈ 3,0 ms → ≈ 5,6 ms |
 | Temps 512 × 512 : session complète (F 128 blocs, S, W, contrôle final) | ≈ 30,4 ms → ≈ 14 ms |
 | Session complète sur 36 Mpx (6 000 × 6 000, 16 bits), `-Xmx300m` | open ≈ 1,1 s ; F, S, W ≈ 0,3 s ; finish ≈ 1,0 s |
-| `mvn -B test` sur le module (85 tests, test mémoire exclu) | ≈ 20 à 30 s |
+| `mvn -B test` sur le module (85 tests au moment de cette mesure, test mémoire exclu ; 110 aujourd'hui dans le package `embedding`) | ≈ 20 à 30 s |
 
 La détection est un peu plus lente (lecture des masques bit à bit). La session est deux fois plus rapide : le
 contrôle final s'arrête au premier masque candidat identique, au lieu de calculer les 9 masques candidats.

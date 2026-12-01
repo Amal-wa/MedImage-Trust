@@ -21,15 +21,19 @@ import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 
 import java.lang.annotation.Annotation;
+import java.security.SecureRandom;
 import java.util.List;
+import java.util.Random;
 
+import static com.tngtech.archunit.base.DescribedPredicate.not;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS;
 
 /**
  * Tests d'architecture du module iam : règles 1 (refus par défaut), 6 (rien ne dépend de iam ; iam ne dépend que de
- * core) et 7 (pas de sortie standard) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne
+ * core), 7 (pas de sortie standard) et 8 (pas de {@code java.util.Random}) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne
  * peut pas dépendre des tests d'un autre WAR.
  */
 @AnalyzeClasses(packages = "tn.medimagetrust", importOptions = ImportOption.DoNotIncludeTests.class)
@@ -87,4 +91,10 @@ class IamArchitectureTest {
     @ArchTest
     static final ArchRule R7_PAS_DE_SORTIE_STANDARD = NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS
             .because("aucune sortie standard ni trace de pile en production : journalisation contrôlée (SEC07)");
+
+    /** Règle 8 — java.util.Random interdit dans tout le code de production : seul SecureRandom est accepté. */
+    @ArchTest
+    static final ArchRule R8_PAS_DE_RANDOM = noClasses().that().resideInAPackage("tn.medimagetrust..")
+            .should().dependOnClassesThat(assignableTo(Random.class).and(not(assignableTo(SecureRandom.class))))
+            .because("seul SecureRandom est accepté pour l'aléa des clés, nonces, jetons et marques");
 }

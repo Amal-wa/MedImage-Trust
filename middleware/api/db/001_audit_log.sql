@@ -3,13 +3,17 @@
 -- Package Java associé : tn.medimagetrust.audit (AuditStore, AuditPurgeStore)
 -- PostgreSQL >= 14 (sha256() natif). Voir middleware/api/docs/audit-schema.md.
 --
--- À exécuter UNE FOIS par le propriétaire du schéma (rôle "audit_owner", pas le
--- rôle applicatif) :   psql -v ON_ERROR_STOP=1 -f 001_audit_log.sql medimage
+-- À exécuter UNE FOIS, en superutilisateur, à l'installation :
+--   psql -v ON_ERROR_STOP=1 -f 001_audit_log.sql medimage
+-- La table et les fonctions sont ensuite transférées au rôle "audit_owner", créé
+-- sans connexion (NOLOGIN) : aucun compte ne se connecte en propriétaire.
 --
 -- Garanties, de la plus faible à la plus forte :
 --   1. Droits : app_role n'a que INSERT et SELECT. Ni UPDATE, ni DELETE, ni TRUNCATE.
---   2. Triggers : UPDATE et TRUNCATE sont refusés pour TOUT le monde (propriétaire
---      compris) ; DELETE n'est possible que par la fonction audit_purge_through().
+--   2. Triggers : UPDATE et TRUNCATE sont refusés à tout rôle ; DELETE n'est accepté
+--      que depuis audit_purge_through() (drapeau de transaction ET current_user =
+--      propriétaire de la fonction). Limite : un superutilisateur peut prendre le
+--      rôle audit_owner ou désactiver les triggers ; seule la garantie 4 le détecte.
 --   3. Chaîne vérifiée par la base : un INSERT n'est accepté que si seq = tête + 1,
 --      prev_hash = condensat de la tête, et entry_hash recalculé = entry_hash fourni
 --      (même formule que AuditChain.java). Une application compromise ne peut donc
@@ -31,6 +35,9 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'audit_maint_role') THEN
     CREATE ROLE audit_maint_role NOLOGIN;  -- service d'audit : purge de rétention
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'audit_owner') THEN
+    CREATE ROLE audit_owner NOLOGIN;       -- propriétaire de la table et des fonctions, sans connexion
   END IF;
 END
 $$;
@@ -140,15 +147,26 @@ CREATE TRIGGER audit_log_no_truncate
   FOR EACH STATEMENT EXECUTE FUNCTION audit_log_forbid();
 
 -- ---------------------------------------------------------------------------
--- Trigger 4 : DELETE uniquement depuis audit_purge_through() (drapeau local à la
--- transaction, posé par la fonction). Un DELETE direct est refusé.
+-- Trigger 4 : DELETE uniquement depuis audit_purge_through(). Deux conditions :
+--   - le drapeau local à la transaction, posé par la fonction ;
+--   - current_user = propriétaire de audit_purge_through (audit_owner) : c'est le
+--     cas dans la fonction (SECURITY DEFINER), pas pour un DELETE direct.
+-- Le drapeau seul ne suffit pas : n'importe quelle session peut le poser par
+-- SET LOCAL. Un DELETE direct est refusé, drapeau posé ou non.
 -- ---------------------------------------------------------------------------
 CREATE FUNCTION audit_log_guard_delete() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
 AS $$
+DECLARE
+  purge_owner NAME;
 BEGIN
-  IF coalesce(current_setting('medimage.audit_purge', true), '') <> 'on' THEN
+  -- Si la fonction de purge n'existe plus, le transtypage échoue : refus (échec fermé).
+  SELECT r.rolname INTO purge_owner
+    FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+   WHERE p.oid = 'public.audit_purge_through(bigint)'::regprocedure;
+  IF coalesce(current_setting('medimage.audit_purge', true), '') <> 'on'
+     OR purge_owner IS NULL OR current_user <> purge_owner THEN
     RAISE EXCEPTION 'audit_log : DELETE direct interdit (utiliser audit_purge_through)'
       USING ERRCODE = '42501';
   END IF;
@@ -197,5 +215,15 @@ GRANT  SELECT          ON audit_log TO audit_maint_role;  -- le service d'audit 
 
 REVOKE ALL ON FUNCTION audit_purge_through(BIGINT) FROM PUBLIC;
 GRANT  EXECUTE ON FUNCTION audit_purge_through(BIGINT) TO audit_maint_role;  -- jamais à app_role
+
+-- ---------------------------------------------------------------------------
+-- Propriété : tout passe à audit_owner (NOLOGIN). Le compte d'installation ne
+-- reste pas propriétaire et ne doit pas être membre de audit_owner.
+-- ---------------------------------------------------------------------------
+ALTER TABLE    audit_log                   OWNER TO audit_owner;
+ALTER FUNCTION audit_log_check_insert()    OWNER TO audit_owner;
+ALTER FUNCTION audit_log_forbid()          OWNER TO audit_owner;
+ALTER FUNCTION audit_log_guard_delete()    OWNER TO audit_owner;
+ALTER FUNCTION audit_purge_through(BIGINT) OWNER TO audit_owner;
 
 COMMIT;

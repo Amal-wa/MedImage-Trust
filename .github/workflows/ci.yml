@@ -179,6 +179,42 @@ jobs:
       - name: Analyse des workflows (avec ShellCheck sur les blocs run)
         run: '"$RUNNER_TEMP/actionlint" -color'
 
+  audit-schema:
+    # Schéma PostgreSQL du journal d'audit (middleware/api/db) : triggers d'ajout seul, garde-fou DELETE, droits,
+    # vecteurs de hash communs avec AuditChain.java. Nouveau job, pas encore un check requis (docs/ci-cd.md).
+    name: schéma du journal d'audit (PostgreSQL 18)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          # Base jetable du job, joignable seulement depuis le runner : connexion sans mot de passe, donc aucun secret.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+    steps:
+      - uses: actions/checkout@v7
+      - name: Versions du client psql et du serveur
+        run: |
+          psql --version
+          psql -At -d postgres -c 'SHOW server_version'
+      - name: Schéma et tests SQL (db/test/run.sh)
+        # run.sh s'arrête à la première erreur (ON_ERROR_STOP) ; la dernière ligne attendue est vérifiée en plus.
+        run: |
+          bash middleware/api/db/test/run.sh | tee "$RUNNER_TEMP/audit-schema.log"
+          grep -q 'TOUS LES TESTS DU SCHEMA AUDIT_LOG SONT PASSES' "$RUNNER_TEMP/audit-schema.log"
+
   attack-bench:
     name: banc de robustesse (attribution, PSNR, faux positifs)
     needs: build

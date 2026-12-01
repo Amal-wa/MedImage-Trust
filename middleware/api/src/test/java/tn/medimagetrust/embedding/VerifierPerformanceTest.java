@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.dicom.DicomAuditSink;
@@ -70,7 +71,7 @@ class VerifierPerformanceTest {
     @Test
     void corpusFiles() throws Exception {
         String dirName = System.getenv("MEDIMAGE_CORPUS_DIR");
-        if (dirName == null || dirName.isBlank()) return;
+        Assumptions.assumeTrue(dirName != null && !dirName.isBlank(), "MEDIMAGE_CORPUS_DIR absent : corpus ignoré");
         String manifest = Files.readString(Path.of("..", "..", "docs", "CORPUS.md"), StandardCharsets.UTF_8);
         Matcher m = ROW.matcher(manifest);
         while (m.find()) {

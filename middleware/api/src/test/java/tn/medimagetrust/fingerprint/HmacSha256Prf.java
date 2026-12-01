@@ -5,8 +5,8 @@ import javax.crypto.spec.SecretKeySpec;
 import java.security.GeneralSecurityException;
 
 /**
- * Implémentation JCA de {@link Prf}. Utilisée pour les tests et en attendant le module crypto.
- * En production la clé vient du coffre de secrets, jamais du code ni d'une variable d'environnement.
+ * Implémentation JCA de {@link Prf} sur une clé brute, réservée aux tests (sources de test : absente du WAR).
+ * En production : {@link CryptoPrf}, K_F dérivée par HKDF depuis la KEK (module crypto), jamais une clé brute.
  */
 public final class HmacSha256Prf implements Prf {
     private final ThreadLocal<Mac> mac;

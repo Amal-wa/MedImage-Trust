@@ -1,9 +1,9 @@
 package tn.medimagetrust.watermark;
 
+import java.security.PublicKey;
 import java.time.Instant;
 import java.util.Optional;
 import tn.medimagetrust.crypto.Kid;
-import java.security.PublicKey;
 
 /** Contrat d'interrogation du registre des clés publiques (key_registry) pour vérifier kid et validité. */
 public interface PublicKeyStatusRegistry {
@@ -23,6 +23,7 @@ public interface PublicKeyStatusRegistry {
         public KeyMetadata {
             Kid.check(kid);
         }
+
         public boolean isValidAt(Instant issuedAt) {
             if (issuedAt == null || issuedAt.isBefore(validFrom)) {
                 return false;

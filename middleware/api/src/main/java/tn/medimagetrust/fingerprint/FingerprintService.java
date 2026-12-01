@@ -37,7 +37,7 @@ public final class FingerprintService {
         return new FingerprintService(new CryptoPrf(crypto, kid), kid);
     }
 
-    /** Branchement générique (tests unitaires avec {@link HmacSha256Prf}). */
+    /** Branchement générique (tests unitaires avec {@code HmacSha256Prf}, dans les sources de test). */
     public FingerprintService(Prf prf) {
         this(prf, NO_KID);
     }
