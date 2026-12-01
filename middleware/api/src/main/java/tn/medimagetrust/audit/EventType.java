@@ -1,9 +1,15 @@
 package tn.medimagetrust.audit;
 
-/** Types d'événements journalisés (SEC07). Liste fermée : aucun type libre. */
+/**
+ * Types d'événements journalisés (SEC07). Liste fermée : aucun type libre. C'est la seule liste des types de la chaîne :
+ * le {@code CHECK} de {@code db/001_audit_log.sql} la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
+ * core ({@code AuditEventType}) y a une image fixée et testée ({@code AuditChainSink}, {@code AuditAdaptersTest}).
+ */
 public enum EventType {
     AUTH_SUCCESS,
     AUTH_FAILURE,
+    /** Déconnexion volontaire : le jeton d'accès est révoqué (type commun TOKEN_REVOKED). */
+    LOGOUT,
     ACCESS_DENIED,
     FILE_IMPORTED,
     /** Fichier rejeté par les contrôles d'entrée (SEC-D02) : compté par la règle A2. */
@@ -14,6 +20,8 @@ public enum EventType {
     COPY_ISSUED,
     /** Émission dégradée d'une image non marquable : comptée par la règle A4. */
     COPY_ISSUED_DEGRADED,
+    /** Téléchargement d'une copie déjà émise (type commun DOWNLOAD), distinct de son émission (COPY_ISSUED). */
+    COPY_DOWNLOADED,
     EXTRACTION_PERFORMED,
     /** Extraction du lien patient refusée : comptée par la règle A3. */
     EXTRACTION_DENIED,

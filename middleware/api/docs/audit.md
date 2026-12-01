@@ -20,8 +20,10 @@ verifier.checkFreshness();                                                      
 new RetentionService(store, purgeStore, anchorsMain, verifier, clock).purgeExpired();           // mensuel
 ```
 
-Règle de journalisation : `actor`, `resource`, `correlationId` sont des **identifiants opaques**
-(`[A-Za-z0-9._:@-]{1,64}`). Passer l'identifiant du compte, jamais le nom saisi, un nom de fichier ou un attribut DICOM
+Règle de journalisation : `actor`, `resource`, `correlationId` sont des **identifiants opaques** :
+`[A-Za-z0-9._:-]{1,64}` pour l'acteur et la ressource (pas de `@` : jamais une adresse), `[A-Za-z0-9-]{1,64}` pour la
+corrélation. Ce sont les listes de core (`common.audit.AuditEvent`, la ressource y est limitée à 40 caractères pour le
+préfixe `TYPE:`) et du `CHECK` SQL ; `AuditIdentifiersSyncTest` prouve l'égalité. Passer l'identifiant du compte, jamais le nom saisi, un nom de fichier ou un attribut DICOM
 (l'événement est rejeté à la construction).
 
 ## Format

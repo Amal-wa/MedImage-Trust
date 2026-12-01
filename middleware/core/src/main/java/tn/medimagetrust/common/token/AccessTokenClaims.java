@@ -1,0 +1,147 @@
+package tn.medimagetrust.common.token;
+
+import jakarta.json.Json;
+import jakarta.json.JsonArrayBuilder;
+import jakarta.json.JsonObject;
+import jakarta.json.JsonObjectBuilder;
+import jakarta.json.JsonString;
+import jakarta.json.JsonValue;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * Revendications d'un jeton d'accès, lues dans le message JSON du jeton PASETO.
+ *
+ * <p>Les dates suivent la convention PASETO (revendications enregistrées) : chaîne ISO 8601 avec fuseau, par
+ * exemple {@code "2026-11-30T10:00:00Z"}. {@code aud} est une chaîne ou un tableau de chaînes.</p>
+ *
+ * <p>{@code sub} est un <b>identifiant pseudonyme</b> opaque ({@code [A-Za-z0-9._:-]}, 64 caractères au plus) :
+ * un nom ou une adresse électronique (caractère {@code @}, espace) est refusé à la lecture comme à la création.</p>
+ *
+ * @param iss      émetteur
+ * @param sub      identifiant pseudonyme du compte
+ * @param aud      audiences
+ * @param iat      émission
+ * @param nbf      début de validité (null : dès l'émission)
+ * @param exp      expiration
+ * @param jti      identifiant unique du jeton (révocation)
+ * @param roles    rôles
+ * @param authTime instant de la dernière authentification forte (null si absent)
+ * @param amr      méthodes d'authentification ({@code pwd}, {@code otp}…)
+ * @param fph      condensat de l'empreinte anti-vol (SHA-256 en base64url du cookie {@code __Secure-Fgp})
+ * @param etab     établissement (attribut ABAC ; null si absent)
+ */
+public record AccessTokenClaims(
+        String iss,
+        String sub,
+        List<String> aud,
+        Instant iat,
+        Instant nbf,
+        Instant exp,
+        String jti,
+        List<String> roles,
+        Instant authTime,
+        List<String> amr,
+        String fph,
+        String etab) {
+
+    /** Taille maximale d'un message de jeton lu. */
+    static final int MAX_BYTES = 4096;
+
+    private static final Pattern PSEUDONYM = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
+
+    public AccessTokenClaims {
+        if (sub == null || !PSEUDONYM.matcher(sub).matches()) {
+            throw new IllegalArgumentException("sub doit être un identifiant pseudonyme");
+        }
+        aud = aud == null ? List.of() : List.copyOf(aud);
+        roles = roles == null ? List.of() : List.copyOf(roles);
+        amr = amr == null ? List.of() : List.copyOf(amr);
+    }
+
+    /**
+     * Lit les revendications d'un message JSON.
+     *
+     * @throws IllegalArgumentException JSON invalide, type inattendu, date mal formée, {@code sub} non pseudonyme
+     */
+    public static AccessTokenClaims parse(byte[] message) {
+        JsonObject o = StrictJson.object(message, MAX_BYTES);
+        return new AccessTokenClaims(
+                StrictJson.string(o, "iss"),
+                StrictJson.string(o, "sub"),
+                audiences(o.get("aud")),
+                instant(StrictJson.string(o, "iat")),
+                optionalInstant(StrictJson.optionalString(o, "nbf")),
+                instant(StrictJson.string(o, "exp")),
+                StrictJson.string(o, "jti"),
+                StrictJson.stringList(o, "roles"),
+                optionalInstant(StrictJson.optionalString(o, "auth_time")),
+                StrictJson.stringList(o, "amr"),
+                StrictJson.optionalString(o, "fph"),
+                StrictJson.optionalString(o, "etab"));
+    }
+
+    /** Message JSON compact (émission par iam, tests). Les dates sont tronquées à la seconde. */
+    public byte[] toJson() {
+        JsonObjectBuilder b = Json.createObjectBuilder()
+                .add("iss", iss)
+                .add("sub", sub)
+                .add("aud", array(aud))
+                .add("iat", format(iat))
+                .add("exp", format(exp))
+                .add("jti", jti)
+                .add("roles", array(roles))
+                .add("amr", array(amr));
+        if (nbf != null) {
+            b.add("nbf", format(nbf));
+        }
+        if (authTime != null) {
+            b.add("auth_time", format(authTime));
+        }
+        if (fph != null) {
+            b.add("fph", fph);
+        }
+        if (etab != null) {
+            b.add("etab", etab);
+        }
+        return b.build().toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static List<String> audiences(JsonValue v) {
+        if (v instanceof JsonString s) {
+            return List.of(s.getString());
+        }
+        if (v != null && v.getValueType() == JsonValue.ValueType.ARRAY) {
+            return StrictJson.stringList(Json.createObjectBuilder().add("aud", v).build(), "aud");
+        }
+        throw new IllegalArgumentException("aud invalide");
+    }
+
+    private static Instant instant(String text) {
+        try {
+            return OffsetDateTime.parse(text, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Date invalide");
+        }
+    }
+
+    private static Instant optionalInstant(String text) {
+        return text == null ? null : instant(text);
+    }
+
+    private static String format(Instant instant) {
+        return instant.truncatedTo(ChronoUnit.SECONDS).toString();
+    }
+
+    private static JsonArrayBuilder array(List<String> values) {
+        JsonArrayBuilder b = Json.createArrayBuilder();
+        values.forEach(b::add);
+        return b;
+    }
+}

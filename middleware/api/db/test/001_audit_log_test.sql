@@ -124,6 +124,9 @@ SELECT pg_temp.expect_fail('app_role',
   $q$INSERT INTO audit_log SELECT * FROM pg_temp.mk_actor(repeat('a', 65))$q$,
   '23514', 'acteur de 65 caractères');
 SELECT pg_temp.expect_fail('app_role',
+  $q$INSERT INTO audit_log SELECT * FROM pg_temp.mk_actor('dr.martin@chu.example')$q$,
+  '23514', 'acteur avec @ (adresse, refusée comme dans core)');
+SELECT pg_temp.expect_fail('app_role',
   $q$INSERT INTO audit_log SELECT * FROM pg_temp.mk_actor('Jean Dupont')$q$,
   '23514', 'acteur avec espace (nom saisi, pas un identifiant opaque)');
 

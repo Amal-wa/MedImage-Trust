@@ -9,4 +9,10 @@ useDefault = true
 description = "Faux positifs connus"
 paths = [
   '''^docs/MedImage-Trust_v2\.6_complet\.pdf$''',
+  # Vecteurs de test officiels PASETO v4, copie exacte, non modifiée :
+  #   source  : https://github.com/paseto-standard/test-vectors/blob/master/v4.json
+  #   SHA-256 : 0b72948b65d1f73f574c9ad2aa3481ec27bf8c632f5f6e1596cd41f5b9703387
+  # Clés publiques et secrètes de test, publiées par le standard : aucune n'est une clé du projet.
+  # Si le fichier change, recalculer la SHA-256 et la comparer à la source avant de garder cette exception.
+  '''^middleware/core/src/test/resources/vectors/v4\.json$''',
 ]

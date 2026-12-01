@@ -76,7 +76,7 @@ for (RoniProfile cand : RoniDetector.candidates(suspect, bEffDuRegistre)) {
 
 Les refus sont des constantes d'`enum` stables, à journaliser telles quelles via `medimage-audit` :
 `e.auditCode()` vaut par exemple `TOO_FEW_RONI_BLOCKS` ou `FINAL_CHECK_FAILED:ROI_MODIFIED` (format
-`[A-Za-z0-9._:@-]{1,64}`). Les messages sont des textes fixes **sans aucun chiffre** (ni dimension, ni valeur de pixel).
+`[A-Za-z0-9._:-]{1,64}`, alphabet de la ressource du journal). Les messages sont des textes fixes **sans aucun chiffre** (ni dimension, ni valeur de pixel).
 
 | `Reason` | Quand |
 |---|---|

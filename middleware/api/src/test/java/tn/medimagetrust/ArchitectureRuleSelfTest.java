@@ -6,6 +6,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.api.rest.HealthResource;
 import tn.medimagetrust.archfixture.Dcm4cheOutsideDicom;
+import tn.medimagetrust.archfixture.JulOutsideLog;
+import tn.medimagetrust.archfixture.SystemLoggerOutsideLog;
 import tn.medimagetrust.archfixture.UnsecuredResource;
 import tn.medimagetrust.dicom.ArchFixtureDicomToCrypto;
 import tn.medimagetrust.stego.ArchFixtureStegoToWatermark;
@@ -13,7 +15,7 @@ import tn.medimagetrust.stego.ArchFixtureStegoToWatermark;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Test du test : les règles 1, 10, 11 et 12 de {@link ArchitectureTest} détectent bien une violation. */
+/** Test du test : les règles 1, 10, 11, 12 et 13 de {@link ArchitectureTest} détectent bien une violation. */
 class ArchitectureRuleSelfTest {
 
     @Test
@@ -50,5 +52,26 @@ class ArchitectureRuleSelfTest {
     void dcm4cheOutsideDicomIsDetected() {
         JavaClasses fixture = new ClassFileImporter().importClasses(Dcm4cheOutsideDicom.class);
         assertThrows(AssertionError.class, () -> ArchitectureTest.R12_DCM4CHE_DANS_DICOM.check(fixture));
+    }
+
+    @Test
+    @DisplayName("Règle 13 : java.util.logging utilisé hors de common.log est détecté")
+    void julOutsideLogIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(JulOutsideLog.class);
+        assertThrows(AssertionError.class, () -> ArchitectureTest.R13_JOURNAL_PAR_SAFELOG.check(fixture));
+    }
+
+    @Test
+    @DisplayName("Règle 13 : System.getLogger utilisé hors de common.log est détecté")
+    void systemLoggerOutsideLogIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(SystemLoggerOutsideLog.class);
+        assertThrows(AssertionError.class, () -> ArchitectureTest.R13_JOURNAL_PAR_SAFELOG.check(fixture));
+    }
+
+    @Test
+    @DisplayName("Règle 13 : une classe hors de common.log qui journalise par SafeLog est acceptée")
+    void safeLogAccepted() {
+        ArchitectureTest.R13_JOURNAL_PAR_SAFELOG.check(new ClassFileImporter()
+                .importClasses(tn.medimagetrust.common.error.ThrowableMapper.class));
     }
 }
