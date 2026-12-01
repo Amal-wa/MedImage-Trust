@@ -22,17 +22,21 @@ import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 
 import java.lang.annotation.Annotation;
+import java.security.SecureRandom;
 import java.util.List;
+import java.util.Random;
 
+import static com.tngtech.archunit.base.DescribedPredicate.not;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS;
 
 /**
  * Tests d'architecture du module iam : règles 1 (refus par défaut), 6 (rien ne dépend de iam ; iam ne dépend que de
- * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard) et 13 (journal par SafeLog seulement) de
- * {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut pas dépendre des tests d'un autre
- * WAR.
+ * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard), 8 (pas de {@code java.util.Random}) et 13
+ * (journal par SafeLog seulement) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut
+ * pas dépendre des tests d'un autre WAR.
  */
 @AnalyzeClasses(packages = "tn.medimagetrust", importOptions = ImportOption.DoNotIncludeTests.class)
 class IamArchitectureTest {
@@ -85,11 +89,6 @@ class IamArchitectureTest {
                     "tn.medimagetrust.audit..", "tn.medimagetrust.api..")
             .because("ce que iam partage avec api va dans core, jamais copié ni importé d'un autre WAR");
 
-    /** Règle 7 — ni System.out, ni System.err, ni printStackTrace() en production. */
-    @ArchTest
-    static final ArchRule R7_PAS_DE_SORTIE_STANDARD = NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS
-            .because("aucune sortie standard ni trace de pile en production : journalisation contrôlée (SEC07)");
-
     /** Règle 6 — le code commun (core) ne dépend ni d'api ni d'iam : seulement de lui-même dans tn.medimagetrust. */
     @ArchTest
     static final ArchRule R6_COMMUN_ISOLE = noClasses().that().resideInAPackage("tn.medimagetrust.common..")
@@ -101,6 +100,17 @@ class IamArchitectureTest {
                 }
             })
             .because("core est partagé par api et iam : il ne dépend ni d'api ni d'iam");
+
+    /** Règle 7 — ni System.out, ni System.err, ni printStackTrace() en production. */
+    @ArchTest
+    static final ArchRule R7_PAS_DE_SORTIE_STANDARD = NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS
+            .because("aucune sortie standard ni trace de pile en production : journalisation contrôlée (SEC07)");
+
+    /** Règle 8 — java.util.Random interdit dans tout le code de production : seul SecureRandom est accepté. */
+    @ArchTest
+    static final ArchRule R8_PAS_DE_RANDOM = noClasses().that().resideInAPackage("tn.medimagetrust..")
+            .should().dependOnClassesThat(assignableTo(Random.class).and(not(assignableTo(SecureRandom.class))))
+            .because("seul SecureRandom est accepté pour l'aléa des clés, nonces, jetons et marques");
 
     /** Règle 13 — seul common.log (SafeLog) écrit dans les journaux. */
     @ArchTest

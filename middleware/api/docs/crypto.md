@@ -86,7 +86,7 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 
 ## Tests
 
-`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.crypto.**'` : 67 tests, dont
+`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.crypto.**'` : 74 tests, dont
 
 - les vecteurs officiels déjà présents (RFC 4231 pour HMAC, RFC 5869 pour HKDF) ;
 - RFC 8032 §7.1 TEST 1 : clé publique et signature du message vide identiques au vecteur (`Ed25519SeedTest`) ;
@@ -107,4 +107,7 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
   `KeyProvider`.
 - Gestion du kid actif et de la rotation (registre SEC06) : qui crée le kid suivant, et quand il devient actif.
 - Registre des clés publiques des autres établissements (`publicKey(kid)` à publier ; SEC-K05).
+- Révocation : crypto ne connaît que la rotation par kid. La révocation d'une clé de signature est décidée par le
+  registre des clés publiques, côté watermark : une clé révoquée refuse toutes les copies, même antérieures (écart au
+  dossier v2.6, voir [`watermark.md`](watermark.md)).
 - Le module `medimage-audit` dispose de `CryptoLogKeyProvider` ; `InMemoryLogKeyProvider` reste réservé aux tests.

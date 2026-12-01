@@ -1,0 +1,78 @@
+# Schéma PostgreSQL du journal d'audit (prompt 14)
+
+Fichier : [`../db/001_audit_log.sql`](../db/001_audit_log.sql) — tests : [`../db/test/`](../db/test/)
+(`db/test/run.sh`, base jetable). Exigences : SEC07, SEC09, SEC-R04. Complète [`audit.md`](audit.md).
+
+## Idée
+
+Le journal est une **table en ajout seul**. La protection est faite en couches, pour qu'aucune ne soit seule :
+
+| Couche | Ce qu'elle empêche | Contre qui |
+|---|---|---|
+| Droits : `app_role` = `INSERT`, `SELECT` seulement | modifier ou effacer une ligne | l'application compromise (injection SQL) |
+| Triggers `UPDATE` et `TRUNCATE` : refus pour tout rôle | modifier ou vider la table | toute session, superutilisateur compris, **par erreur** ; pas un superutilisateur malveillant (voir « Limites ») |
+| Trigger `DELETE` : accepté seulement si le drapeau de transaction `medimage.audit_purge` est posé **et** si `current_user` est le propriétaire de `audit_purge_through()` (`audit_owner`, `NOLOGIN`), c'est-à-dire depuis cette fonction | effacer une ligne hors purge | toute session qui pose le drapeau par `SET LOCAL` (contournement corrigé, voir ci-dessous) ; la purge ne supprime qu'un **préfixe** et **jamais la tête** |
+| Trigger `INSERT` : `seq = tête + 1`, `prev_hash = hash de la tête`, `entry_hash` **recalculé** par la base | insérer une ligne hors chaîne ou avec un faux hash | l'application compromise |
+| Ancrage quotidien signé Ed25519 (`AnchorService`, hors base) | réécrire toute la chaîne | quelqu'un qui contrôle la base **mais pas** K_log ni les volumes d'ancrage |
+
+Le hash est calculé dans la base avec la même formule que `AuditChain.java`
+(`SHA-256("MIT-LOG-v1" ‖ 0x00 ‖ prev_hash ‖ JCS({actor,corr,digest,resource,result,seq,ts,type}))`).
+Égalité gardée par un vecteur commun : [`../db/test/audit_hash_vectors.tsv`](../db/test/audit_hash_vectors.tsv) (entrées
+fixes → `entry_hash` attendu) est recalculé par `AuditHashVectorsTest` (Java, `mvn verify`) et inséré par
+`001_audit_log_test.sql` (PostgreSQL, le trigger refuse tout hash différent). Un changement d'un seul côté fait échouer
+l'un des deux tests.
+
+**Garde-fou `DELETE` (revue de cohérence, constat 1).** L'ancienne version ne testait que le drapeau
+`medimage.audit_purge` : un `SET LOCAL medimage.audit_purge = 'on'` suffisait au propriétaire de la table ou au
+superutilisateur pour effacer la tête, ou tout le journal. Le trigger exige maintenant aussi
+`current_user = propriétaire de audit_purge_through()`. Ce propriétaire est `audit_owner`, rôle `NOLOGIN` créé par le
+script, qui reçoit la table et les quatre fonctions en fin d'installation : aucun compte ne se connecte en propriétaire,
+et un `DELETE` direct est refusé même drapeau posé (testé : tête, journal entier, rôle ayant le droit `DELETE`).
+
+## Rôles
+
+| Rôle | Droits | Utilisé par |
+|---|---|---|
+| `app_role` | `SELECT`, `INSERT` sur `audit_log` | WAR `api` (`AuditStore`) |
+| `audit_maint_role` | `SELECT` + `EXECUTE audit_purge_through` (aucun `DELETE`) | service d'audit mensuel (`AuditPurgeStore`) |
+| `audit_owner` (`NOLOGIN`) | propriétaire de `audit_log` et des fonctions ; `current_user` dans `audit_purge_through()` (`SECURITY DEFINER`) | personne ne s'y connecte |
+
+Les rôles sont créés `NOLOGIN` sans mot de passe : les comptes de connexion sont créés à l'installation
+(`CREATE USER ... IN ROLE app_role`), jamais dans le dépôt. Le script s'exécute en superutilisateur ; aucun compte de
+connexion ne doit être membre de `audit_owner` (un membre pourrait faire `SET ROLE audit_owner` et purger hors
+fonction).
+
+## Pour l'implémentation Java (prompt 14)
+
+* `PostgresAuditStore.append` : un seul `INSERT`. SQLState **23505** → `AuditConflictException` (écriture concurrente
+  ou tête déjà avancée : relire la tête et réessayer). SQLState 23514 (hash ou valeur refusée) → `AuditException`
+  (c'est un bogue ou une attaque, pas un conflit).
+* `head()` = `ORDER BY seq DESC LIMIT 1`, `first()` = `ORDER BY seq ASC LIMIT 1`, `range()` = `WHERE seq BETWEEN ? AND ?`.
+* `PostgresAuditStore.purgeThrough(seq)` : `SELECT audit_purge_through(?)`, avec la connexion du compte `audit_maint_role`.
+* Deux sources de données (`app_role` et `audit_maint_role`) dans WildFly ; mots de passe dans le coffre Elytron.
+
+## Tests
+
+* SQL (`db/test/001_audit_log_test.sql`, lancé par `db/test/run.sh`) : 35 contrôles (lignes `ok`). Vecteurs communs
+  Java / PostgreSQL ; chemin nominal ; trou de séquence, rejeu, mauvais `prev_hash`, faux `entry_hash`, champ modifié ;
+  listes blanches (type libre, condensat invalide, CRLF, 65 caractères, espace) ; `UPDATE`, `DELETE`, `TRUNCATE` par
+  chaque rôle, superutilisateur compris ; drapeau de purge posé à la main puis `DELETE` (tête, journal entier, rôle
+  ayant le droit `DELETE`, rôle de maintenance) refusé, journal intact ; propriété à `audit_owner` (`NOLOGIN`) ; purge de
+  la tête refusée ; chaîne qui continue après une purge. Le cas « superutilisateur devenu `audit_owner` » est exécuté
+  puis annulé, pour que la limite reste visible. Retirer un trigger fait échouer les tests (testé).
+* CI : job `audit-schema` de `ci.yml` (service PostgreSQL 18, `db/test/run.sh`) ; pas encore un check requis.
+* Java (`AuditSchemaSyncTest`) : les `CHECK` SQL sont identiques à `EventType` et `Result` ; `app_role` ne reçoit jamais
+  `UPDATE`/`DELETE`/`TRUNCATE`. `AuditHashVectorsTest` : vecteurs communs. Tournent dans `mvn verify`.
+* Concurrence : `AuditLogTest` (Java, magasin en mémoire `InMemoryAuditStore`) : 8 écrivains × 25 ajouts → 200 lignes,
+  200 `seq` distincts, aucun maillon cassé. Aucune écriture concurrente n'est testée contre PostgreSQL : le verrou
+  consultatif du trigger d'insertion n'est vérifié que par lecture du code.
+
+## Limites assumées
+
+* **Les triggers ne protègent pas contre un superutilisateur.** Il peut prendre le rôle `audit_owner` (`SET ROLE`), poser
+  le drapeau et effacer ; désactiver ou supprimer les triggers (`ALTER TABLE ... DISABLE TRIGGER`, `DROP TRIGGER`) ;
+  réécrire la table. Les triggers arrêtent les erreurs et les rôles non privilégiés, pas un administrateur de la base
+  malveillant. Ce cas est couvert par l'ancrage quotidien signé Ed25519 hors base (`AnchorService`), qui détecte toute
+  réécriture de la chaîne déjà ancrée.
+* Suppression des dernières lignes après le dernier ancrage : fenêtre d'un jour (voir `audit.md`).
+* PostgreSQL ≥ 14 (fonction `sha256()` native).

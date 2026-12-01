@@ -1,24 +1,29 @@
 package tn.medimagetrust.watermark;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import tn.medimagetrust.crypto.CryptoService;
+import tn.medimagetrust.crypto.Ed25519;
+import tn.medimagetrust.embedding.Digests;
+import tn.medimagetrust.embedding.LsbChannel;
+import tn.medimagetrust.embedding.Partitions;
+import tn.medimagetrust.embedding.PixelImage;
+import tn.medimagetrust.embedding.RoniDetector;
+import tn.medimagetrust.embedding.RoniProfile;
 
 /**
  * Service métier de génération et vérification de la preuve signée W (208 octets).
  * Conforme aux exigences SEC-D03, SEC-K03, SEC-K05 et SEC-A04.
+ *
+ * <p>Les condensats viennent de {@link Digests} et le {@code fCommit} de {@code FingerprintService.prepare} :
+ * aucun de ces calculs n'est réécrit ici. La vérification utilise la clé publique du registre, jamais la KEK.</p>
  */
 public final class WatermarkService {
-
-    private static final byte[] ROI_LABEL = "MIT-ROI-v1".getBytes(StandardCharsets.UTF_8);
-    private static final byte[] MASK_LABEL = "MIT-MASK-v1".getBytes(StandardCharsets.UTF_8);
-    private static final byte[] FC_LABEL = "MIT-FC-v1".getBytes(StandardCharsets.UTF_8);
 
     private final CryptoService cryptoService;
     private final PublicKeyStatusRegistry keyRegistry;
@@ -26,52 +31,6 @@ public final class WatermarkService {
     public WatermarkService(CryptoService cryptoService, PublicKeyStatusRegistry keyRegistry) {
         this.cryptoService = Objects.requireNonNull(cryptoService, "cryptoService requis");
         this.keyRegistry = Objects.requireNonNull(keyRegistry, "keyRegistry requis");
-    }
-
-    /** Calcule roiDigest = SHA-256("MIT-ROI-v1" || rows || cols || bits || roiPixelsRaster). */
-    public byte[] computeRoiDigest(int rows, int cols, int bitsAllocated, byte[] roiPixelsRaster) {
-        Objects.requireNonNull(roiPixelsRaster, "roiPixelsRaster requis");
-        ByteBuffer buf = ByteBuffer.allocate(ROI_LABEL.length + 12 + roiPixelsRaster.length)
-                .order(ByteOrder.BIG_ENDIAN);
-        buf.put(ROI_LABEL);
-        buf.putInt(rows);
-        buf.putInt(cols);
-        buf.putInt(bitsAllocated);
-        buf.put(roiPixelsRaster);
-        return cryptoService.digest(buf.array());
-    }
-
-    /** Calcule maskDigest = SHA-256("MIT-MASK-v1" || rows || cols || binaryRoniMask). */
-    public byte[] computeMaskDigest(int rows, int cols, byte[] binaryRoniMask) {
-        Objects.requireNonNull(binaryRoniMask, "binaryRoniMask requis");
-        ByteBuffer buf = ByteBuffer.allocate(MASK_LABEL.length + 8 + binaryRoniMask.length)
-                .order(ByteOrder.BIG_ENDIAN);
-        buf.put(MASK_LABEL);
-        buf.putInt(rows);
-        buf.putInt(cols);
-        buf.put(binaryRoniMask);
-        return cryptoService.digest(buf.array());
-    }
-
-    /** Calcule sDigest = SHA-256(64 octets de la partition S). */
-    public byte[] computePartitionSDigest(byte[] partitionS64) {
-        if (partitionS64 == null || partitionS64.length != 64) {
-            throw new IllegalArgumentException("La partition S doit faire exactement 64 octets");
-        }
-        return cryptoService.digest(partitionS64);
-    }
-
-    /** Calcule l'engagement fCommit sur 128 bits : HMAC(K_F, "MIT-FC-v1" || emissionId || recipientId). */
-    public byte[] computeFCommit(int kid, UUID emissionId, UUID recipientId) {
-        Objects.requireNonNull(emissionId, "emissionId requis");
-        Objects.requireNonNull(recipientId, "recipientId requis");
-        ByteBuffer msg = ByteBuffer.allocate(FC_LABEL.length + 32).order(ByteOrder.BIG_ENDIAN);
-        msg.put(FC_LABEL);
-        msg.putLong(emissionId.getMostSignificantBits());
-        msg.putLong(emissionId.getLeastSignificantBits());
-        msg.putLong(recipientId.getMostSignificantBits());
-        msg.putLong(recipientId.getLeastSignificantBits());
-        return cryptoService.computeFCommit(kid, msg.array());
     }
 
     /** Génère et signe la partition W complète (208 octets). */
@@ -121,17 +80,22 @@ public final class WatermarkService {
             return VerificationResult.rejected(VerificationReason.CLE_INCONNUE);
         }
         PublicKeyStatusRegistry.KeyMetadata keyMeta = keyMetaOpt.get();
-        if (keyMeta.institutionId() != payload.issuerId() || !keyMeta.isValidAt(payload.issuedAt())) {
+        // Kid absent, sans clé publique, ou appartenant à un autre émetteur : la paire (kid, émetteur) est inconnue
+        // du registre. Ce n'est ni une expiration ni une révocation.
+        if (keyMeta.publicKey() == null || keyMeta.institutionId() != payload.issuerId()) {
+            return VerificationResult.rejected(VerificationReason.CLE_INCONNUE);
+        }
+        if (!keyMeta.isValidAt(payload.issuedAt())) {
             return VerificationResult.rejected(VerificationReason.CLE_EXPIREE_OU_REVOQUEE);
         }
 
-        // V5. Vérification de la signature Ed25519
+        // V5. Vérification de la signature Ed25519 avec la clé publique du registre (aucune KEK)
         byte[] raw = payload.toBytes();
-        byte[] header144 = java.util.Arrays.copyOfRange(raw, 0, WatermarkPayload.HEADER_SIZE);
+        byte[] header144 = Arrays.copyOfRange(raw, 0, WatermarkPayload.HEADER_SIZE);
         byte[] signedInput = WatermarkPayload.buildSignedInput(header144);
         boolean sigOk;
         try {
-            sigOk = cryptoService.verifyBytes(kid, signedInput, payload.signature());
+            sigOk = Ed25519.verify(keyMeta.publicKey(), signedInput, payload.signature());
         } catch (RuntimeException e) {
             return VerificationResult.rejected(VerificationReason.SIGNATURE_INVALIDE);
         }
@@ -151,5 +115,68 @@ public final class WatermarkService {
         }
 
         return VerificationResult.accepted(payload);
+    }
+
+    /**
+     * Vérifie une copie : essaie chaque masque candidat de {@link RoniDetector#candidates(PixelImage, int)}, lit W et S
+     * dedans, recalcule les condensats avec {@link Digests} et garde le premier candidat dont W se vérifie.
+     *
+     * <p>{@code effectiveBits} (B_eff) est fourni par l'appelant (le registre) et n'est jamais calculé sur la copie.
+     * Échec fermé : sans candidat valide, la copie est refusée avec le motif du candidat le plus avancé.</p>
+     */
+    public VerificationResult verifyCopy(PixelImage copy, int effectiveBits) {
+        if (copy == null) {
+            return VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
+        }
+        final List<RoniProfile> candidats;
+        try {
+            candidats = RoniDetector.candidates(copy, effectiveBits);
+        } catch (RuntimeException e) {
+            return VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
+        }
+        VerificationResult meilleur = VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
+        for (RoniProfile candidat : candidats) {
+            VerificationResult r = verifierCandidat(copy, candidat);
+            if (r.valid()) {
+                return r;
+            }
+            if (profondeur(r.reason()) > profondeur(meilleur.reason())) {
+                meilleur = r;
+            }
+        }
+        return meilleur;
+    }
+
+    private VerificationResult verifierCandidat(PixelImage copy, RoniProfile candidat) {
+        try {
+            Partitions partitions = Partitions.of(candidat);
+            LsbChannel canal = LsbChannel.reader(copy, partitions);
+            byte[] w = canal.readW();
+            byte[] s = canal.readS();
+            // Filtre peu coûteux : un mauvais masque donne presque toujours un W illisible, sans condensat à calculer.
+            try {
+                WatermarkPayload.fromBytes(w);
+            } catch (IllegalArgumentException e) {
+                return VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
+            }
+            return verifyWatermark(w, Digests.roiDigest(copy, candidat), Digests.maskDigest(candidat),
+                    Digests.sDigest(s));
+        } catch (RuntimeException e) {
+            return VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
+        }
+    }
+
+    /** Avancement d'un refus dans les contrôles V3 à V6 : plus il est grand, plus le candidat est allé loin. */
+    private static int profondeur(VerificationReason reason) {
+        return switch (reason) {
+            case PREUVE_ABSENTE -> 0;
+            case CLE_INCONNUE -> 1;
+            case CLE_EXPIREE_OU_REVOQUEE -> 2;
+            case SIGNATURE_INVALIDE -> 3;
+            case MASQUE_MODIFIE -> 4;
+            case ROI_MODIFIEE -> 5;
+            case PARTITION_S_MODIFIEE -> 6;
+            case CONFORME -> 7;
+        };
     }
 }

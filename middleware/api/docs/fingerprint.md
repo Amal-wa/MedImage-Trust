@@ -14,7 +14,7 @@ Dépendances : `medimage-crypto` (clé K_F, engagement `fCommit`) et `medimage-e
 | Fichier | Rôle |
 |---|---|
 | `FingerprintParams` | constantes : 1 024 symboles, 1 répétition, 64 destinataires, t = 1/600, étiquettes `MIT-*` ; bits par bloc, blocs utilisés, classe F minimale et Δ repris de `EmbeddingProfile` |
-| `Prf`, `CryptoPrf`, `HmacSha256Prf` | port HMAC sous K_F ; adaptateur vers `CryptoService` (production) ; version JCA pour tests unitaires |
+| `Prf`, `CryptoPrf`, `HmacSha256Prf` | port HMAC sous K_F ; adaptateur vers `CryptoService` (production) ; version JCA sur clé brute, dans les sources de test seulement (absente du WAR) |
 | `Messages`, `HmacStream` | messages HMAC non ambigus ; flux HMAC en mode compteur |
 | `PositionPermutation` | 128 blocs secrets de la classe F (Fisher-Yates piloté par HMAC, graine = masque) |
 | `TardosMath` | loi des biais à coupure, terme de score symétrique |

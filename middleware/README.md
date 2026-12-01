@@ -81,7 +81,7 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 5 | `fingerprint` et `watermark` ne dépendent que de `crypto` et d'`embedding`, pas l'un de l'autre | api |
 | 6 | Seul `api.rest` peut dépendre de tous les packages ; rien ne dépend de `api.rest` ni de `iam` ; `common` (core) ne dépend ni d'api ni d'iam ; `iam` ne dépend pas d'api | api, iam |
 | 7 | Aucun `System.out`, `System.err` ni `printStackTrace()` en production | api, iam |
-| 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans `crypto`, `fingerprint`, `watermark`, `stego` et `common` | api |
+| 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans tout le code de production (`tn.medimagetrust..`, core et donc `common` compris) | api, iam |
 | 9 | Aucun cycle entre les packages `tn.medimagetrust.*` | api |
 | 10 | `dicom` ne dépend que d'`embedding` | api |
 | 11 | `stego` ne dépend que de `crypto` et d'`embedding` (ni `watermark`, ni `fingerprint` : le kid et la version du jeton S sont fournis par l'appelant) | api |
@@ -239,8 +239,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 
 | Sujet | État actuel | Attendu par la v2.4 | Suite |
 |---|---|---|---|
-| Watermark ↔ embedding | `roiDigest` de watermark incompatible avec `Digests` d'embedding ; lecture W par `LsbChannel` et boucle sur `RoniDetector.candidates()` pas encore branchées | condensats uniques (§8.3), vérification V2-V3 (§8.4) | Nour (voir [`api/docs/watermark.md`](api/docs/watermark.md)) |
-| Watermark ↔ fingerprint | `fCommit` calculé différemment dans les deux packages | une seule source pour `fCommit` (§8.2) | Nour, Nourhen |
+| Watermark ↔ registre | B_eff, clé publique du kid et version du jeton S sont fournis par l'appelant ; le registre réel n'est pas encore branché | lecture du registre à l'étape d'intégration (prompt 14) | Nour, Amel |
 | Vérification de W | clé dérivée de la KEK locale, pas le registre des clés publiques | registre des clés publiques (§4.2, SEC-K05) | Nour |
 | Production des clés | `ElytronKeyProvider` (credential store WildFly) pas encore écrit | KEK seule dans Elytron (§8.2, §8.6) | api, côté REST |
 | Découverte de `NoStoreFilter` | vérifiée sans serveur (`NoStoreFilterPackagingTest`) ; contrôlée sur serveur par le test de fumée de `scripts/deploy.sh` (job CD dev), **pas encore exécuté** | en-tête `Cache-Control: no-store` sur `/api/health` et `/iam/health` | premier passage du job CD dev |
@@ -266,6 +265,7 @@ pas QIM proportionnel à la profondeur Δ(B) et copie en entier signé 16 bits s
 |---|---|---|
 | Insertion | DCT/QIM pour F, puis LSB pour S et W (implémenté dans `embedding`) | v2.4 §4.1 |
 | AAD du jeton S | `MIT-S-v1 ‖ version ‖ emissionId ‖ issuerId ‖ kid` (`CryptoService.sealTokenS`, format 2 : S sans octet en clair, voir `api/docs/stego.md`) | v2.4 §8.2, écart à reporter dans la v2.7 |
+| Révocation d'une clé de signature | refus de toutes les copies signées par un kid révoqué, même antérieures à la révocation : la date de W est écrite par le signataire et une clé révoquée est présumée compromise ; acceptation des copies antérieures (date d'émission du registre) et émission de `KEY_REGISTRY_CHANGE` au prompt 14 (voir `api/docs/watermark.md`) | v2.6 §8.4 (V4), écart à reporter dans la v2.7 |
 | Format de W | charge binaire fixe `MIT-W-v1` de 208 octets, signature Ed25519 sur `MIT-W-v1 ‖ 0x00 ‖ octets 0 à 143` | v2.4 §8.3 |
 | Rôles dans `ATTRIBUTION.md` | Nour watermarking, Nourhen fingerprinting, Amel stéganographie | v2.4 §10.1 |
 | Structure Maven | trois modules : core, api, iam ; frontières entre packages gardées par ArchUnit | décision d'architecture |
