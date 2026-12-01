@@ -34,7 +34,7 @@ ancrage     = "MIT-LOG-v1" ‖ 0x00 ‖ 0x01 ‖ kid(2) ‖ jour(4) ‖ lastSeq(
 
 ## À implémenter côté infrastructure
 
-* `AuditStore` / `AuditPurgeStore` sur PostgreSQL. Squelette conseillé :
+* `AuditStore` / `AuditPurgeStore` sur PostgreSQL. **Schéma prêt et testé : [`audit-schema.md`](audit-schema.md)** (`db/001_audit_log.sql`). Squelette initial, conservé pour mémoire :
 
 ```sql
 CREATE TABLE audit_log (
