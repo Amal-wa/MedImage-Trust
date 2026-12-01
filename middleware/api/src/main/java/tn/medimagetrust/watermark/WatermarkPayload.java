@@ -44,11 +44,11 @@ public final class WatermarkPayload {
             byte[] fCommit,
             byte[] signature) {
         if (version != VERSION_1) {
-            throw new IllegalArgumentException("Version de watermark non supportée: " + version);
-        }
+            throw new WatermarkFormatException(WatermarkFormatException.Code.VERSION_NON_SUPPORTEE);
+                    }
         if (kid < 0 || kid > 0xFFFF) {
-            throw new IllegalArgumentException("kid hors plage uint16: " + kid);
-        }
+            throw new WatermarkFormatException(WatermarkFormatException.Code.KID_HORS_PLAGE);
+                    }
         this.version = version;
         this.kid = kid;
         this.issuerId = issuerId;
@@ -116,13 +116,13 @@ public final class WatermarkPayload {
     /** Désérialise 208 octets bruts en WatermarkPayload. */
     public static WatermarkPayload fromBytes(byte[] raw) {
         if (raw == null || raw.length != TOTAL_SIZE) {
-            throw new IllegalArgumentException("Longueur de partition W invalide (attendu 208 octets)");
-        }
+            throw new WatermarkFormatException(WatermarkFormatException.Code.LONGUEUR_INVALIDE);
+                    }
         ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN);
         byte version = buf.get();
         if (version != VERSION_1) {
-            throw new IllegalArgumentException("Version de watermark inconnue: " + version);
-        }
+            throw new WatermarkFormatException(WatermarkFormatException.Code.VERSION_NON_SUPPORTEE);
+                    }
         int kid = Short.toUnsignedInt(buf.getShort());
         int issuerId = buf.getInt();
         long msb = buf.getLong();
@@ -149,8 +149,8 @@ public final class WatermarkPayload {
 
     private static byte[] requireLength(byte[] arr, int expected, String name) {
         if (arr == null || arr.length != expected) {
-            throw new IllegalArgumentException(name + " doit faire exactement " + expected + " octets");
-        }
+            throw new WatermarkFormatException(WatermarkFormatException.Code.LONGUEUR_INVALIDE);
+                    }
         return Arrays.copyOf(arr, arr.length);
     }
 

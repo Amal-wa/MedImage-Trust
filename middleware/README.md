@@ -152,8 +152,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 
 | Sujet | État actuel | Attendu par la v2.4 | Suite |
 |---|---|---|---|
-| Watermark ↔ embedding | `roiDigest` de watermark incompatible avec `Digests` d'embedding ; lecture W par `LsbChannel` et boucle sur `RoniDetector.candidates()` pas encore branchées | condensats uniques (§8.3), vérification V2-V3 (§8.4) | Nour (voir [`api/docs/watermark.md`](api/docs/watermark.md)) |
-| Watermark ↔ fingerprint | `fCommit` calculé différemment dans les deux packages | une seule source pour `fCommit` (§8.2) | Nour, Nourhen |
+| Watermark ↔ registre | B_eff, clé publique du kid et version du jeton S sont fournis par l'appelant ; le registre réel n'est pas encore branché | lecture du registre à l'étape d'intégration (prompt 14) | Nour, Amel |
 | Vérification de W | clé dérivée de la KEK locale, pas le registre des clés publiques | registre des clés publiques (§4.2, SEC-K05) | Nour |
 | Production des clés | `ElytronKeyProvider` (credential store WildFly) pas encore écrit | KEK seule dans Elytron (§8.2, §8.6) | api, côté REST |
 | Découverte de `NoStoreFilter` | vérifiée sans serveur (`NoStoreFilterPackagingTest`) ; contrôlée sur serveur par le test de fumée de `scripts/deploy.sh` (job CD dev), **pas encore exécuté** | en-tête `Cache-Control: no-store` sur `/api/health` et `/iam/health` | premier passage du job CD dev |
