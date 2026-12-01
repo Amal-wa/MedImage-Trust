@@ -102,12 +102,18 @@ class AuthenticationFilterTest {
     }
 
     @Test
-    @DisplayName("Sans en-tête Authorization : la requête passe sans principal (@PermitAll accessible)")
+    @DisplayName("Sans en-tête Authorization : la requête passe avec un contexte anonyme (@PermitAll accessible)")
     void absent() {
         FakeRequest r = new FakeRequest();
         filter().filter(r.context());
         assertNull(r.aborted);
-        assertSame(FakeRequest.ANONYMOUS, r.securityContext);
+        assertNull(r.securityContext.getUserPrincipal(), "aucun principal");
+        for (String role : new String[] {Roles.CLINICIEN, Roles.SPECIALISTE, Roles.ADMINISTRATEUR}) {
+            assertFalse(r.securityContext.isUserInRole(role), role);
+        }
+        assertNull(r.securityContext.getAuthenticationScheme());
+        assertTrue(r.securityContext.isSecure(), "HTTPS du conteneur conservé");
+        assertTrue(audit.events().isEmpty());
     }
 
     @Test

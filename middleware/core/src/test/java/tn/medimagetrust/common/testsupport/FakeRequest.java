@@ -1,7 +1,9 @@
 package tn.medimagetrust.common.testsupport;
 
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.AbstractMultivaluedMap;
 import jakarta.ws.rs.core.Cookie;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -9,19 +11,29 @@ import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.core.UriInfo;
 
 import java.lang.reflect.Proxy;
+import java.net.URI;
 import java.security.Principal;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /** {@link ContainerRequestContext} simulé (mandataire dynamique), sans serveur. */
 public final class FakeRequest {
 
-    public final MultivaluedMap<String, String> headers = new MultivaluedHashMap<>();
+    /** En-têtes insensibles à la casse, comme ceux d'un vrai conteneur (RFC 9110 §5.1). */
+    public final MultivaluedMap<String, String> headers =
+            new AbstractMultivaluedMap<>(new TreeMap<>(String.CASE_INSENSITIVE_ORDER)) { };
     public final Map<String, Cookie> cookies = new HashMap<>();
     public final MultivaluedMap<String, String> pathParameters = new MultivaluedHashMap<>();
     public final Map<String, Object> properties = new HashMap<>();
     public SecurityContext securityContext = ANONYMOUS;
     public Response aborted;
+    /** Chemin brut de la requête (tel que reçu, non normalisé). */
+    public String path = "/api/whoami";
+    /** Méthodes de {@link UriInfo} appelées par le code testé. */
+    public final List<String> uriInfoCalls = new ArrayList<>();
 
     /** Contexte initial du conteneur : pas de principal, connexion HTTPS. */
     public static final SecurityContext ANONYMOUS = new SecurityContext() {
@@ -51,8 +63,15 @@ public final class FakeRequest {
         return this;
     }
 
+    /** Cookie analysé par le conteneur, et l'en-tête {@code Cookie} brut correspondant. */
     public FakeRequest cookie(String name, String value) {
         cookies.put(name, new Cookie.Builder(name).value(value).build());
+        headers.add(HttpHeaders.COOKIE, name + "=" + value);
+        return this;
+    }
+
+    public FakeRequest path(String rawPath) {
+        this.path = rawPath;
         return this;
     }
 
@@ -63,9 +82,14 @@ public final class FakeRequest {
 
     public ContainerRequestContext context() {
         UriInfo uriInfo = (UriInfo) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {UriInfo.class},
-                (p, m, a) -> switch (m.getName()) {
-                    case "getPathParameters" -> pathParameters;
-                    default -> throw new UnsupportedOperationException(m.getName());
+                (p, m, a) -> {
+                    uriInfoCalls.add(m.getName());
+                    return switch (m.getName()) {
+                        case "getPathParameters" -> pathParameters;
+                        case "getPath" -> path;
+                        case "getRequestUri", "getAbsolutePath" -> URI.create("https://api.medimage.localhost" + path);
+                        default -> throw new UnsupportedOperationException(m.getName());
+                    };
                 });
         return (ContainerRequestContext) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[] {ContainerRequestContext.class}, (p, m, a) -> switch (m.getName()) {

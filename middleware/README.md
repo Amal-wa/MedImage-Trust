@@ -14,7 +14,7 @@ middleware/
 │   │   ├── token/       PASETO v4.public, PAE, PASERK k4.public/k4.pid, pied {"kid"}, JWK Ed25519, vérification des jetons
 │   │   ├── security/    filtre d'authentification, principal, rôles, ABAC, ré-authentification, révocation, empreinte anti-vol
 │   │   ├── error/       Problem Details RFC 9457, ExceptionMappers, no-store sur les erreurs
-│   │   ├── log/         SafeLog (anti-CRLF, troncature, masquage), identifiant de corrélation
+│   │   ├── log/         SafeLog (anti-CRLF, contrôles et bidi échappés, troncature, masquage), corrélation
 │   │   └── audit/       événements d'audit, AuditSink (interface ; l'écriture chaînée reste dans api)
 │   ├── src/main/resources/META-INF/beans.xml           archive CDI « annotated »
 │   └── src/test/        tests sans serveur ; resources/vectors/ : vecteurs officiels PASETO et PASERK
@@ -107,7 +107,7 @@ dans `WEB-INF/lib`, et `web.xml` (api et iam) active le filtre de rôles de REST
 | Ordre (priorité) | Composant | Effet |
 |---|---|---|
 | avant correspondance, `AUTHENTICATION − 100` | `log.CorrelationIdFilter` | reprend `X-Correlation-ID` s'il vérifie `^[A-Za-z0-9-]{8,64}$`, sinon UUID ; propriété de requête, fil courant, en-tête de réponse |
-| `AUTHENTICATION` | `security.AuthenticationFilter` | `Authorization: Bearer v4.public.…` → `MedImagePrincipal` ; sans en-tête : anonyme ; échec : 401 `Bearer error="invalid_token"` + audit `AUTH_TOKEN_REJECTED` |
+| `AUTHENTICATION` | `security.AuthenticationFilter` | `Authorization: Bearer v4.public.…` → `MedImagePrincipal` ; sans en-tête : contexte anonyme imposé (celui du conteneur est remplacé) ; échec : 401 `Bearer error="invalid_token"` + audit `AUTH_TOKEN_REJECTED`. Décision explicite, refus par défaut ; jamais sur le chemin ni l'URI (`AuthenticationBypassTest`) |
 | `AUTHORIZATION` | filtre de rôles RESTEasy | `@RolesAllowed` / `@PermitAll` / `@DenyAll` ; un refus sans principal devient 401 (`WebApplicationExceptionMapper`) |
 | `AUTHORIZATION + 10` | `security.AttributeAuthorizationFilter` | `@RequireAttribute` : `etab` = paramètre de chemin, sinon **404** uniforme ; `amr` contient `otp`, sinon **403** ; audit `ACCESS_DENIED` |
 | `AUTHORIZATION + 20` | `security.RecentAuthenticationFilter` | `@RequireRecentAuth(maxAgeSeconds = 300)` : `auth_time` trop ancien → 401 `Bearer error="insufficient_user_authentication", max_age=300` (RFC 9470) ; audit `REAUTH_REQUIRED` |
@@ -128,6 +128,8 @@ Dans cet ordre, la moindre erreur donnant `InvalidTokenException` (message uniqu
 
 Puis le filtre compare en temps constant `SHA-256(cookie __Secure-Fgp)` à la revendication `fph` (empreinte
 anti-vol ; `FingerprintCookie` fournit à iam la génération et le cookie `HttpOnly; Secure; SameSite=Strict; Path=/`).
+Le cookie est lu dans les en-têtes `Cookie` bruts et doit y figurer **une seule fois** : deux valeurs (même identiques,
+séparées par `;` ou `,`, ou dans deux en-têtes) donnent 401, le client ne choisit pas celle que le serveur compare.
 Le JSON du message et du pied est lu strictement : UTF-8 valide, clé en double refusée, rien après l'objet. `sub` doit
 être un identifiant pseudonyme (`[A-Za-z0-9._:-]{1,64}`, jamais un nom ni une adresse).
 
