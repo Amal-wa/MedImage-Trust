@@ -116,7 +116,7 @@ public final class PasetoV4Public {
     }
 
     /**
-     * Pied d'un jeton <b>non vérifié</b>, lu seulement pour choisir la clé (kid). L'en-tête et le format sont contrôlés
+     * Pied d'un jeton <b>non vérifié</b>, lu seulement pour choisir la clé (paserkId). L'en-tête et le format sont contrôlés
      * comme pour {@link #verify}.
      *
      * @throws InvalidTokenException jeton mal formé

@@ -14,7 +14,8 @@ import java.util.function.Predicate;
  *
  * <ol>
  *   <li>format : en-tête {@code v4.public.} (avant tout décodage), découpage, base64url canonique ;</li>
- *   <li>{@code kid} : lu dans le pied non vérifié, il doit désigner une clé connue (sinon refus) ;</li>
+ *   <li>identifiant de clé PASERK (champ {@code kid} du pied) : lu dans le pied non vérifié, il doit désigner une
+ *       clé connue (sinon refus) ;</li>
  *   <li>signature Ed25519 sur {@code PAE(h, m, f, i)} ;</li>
  *   <li>{@code iss} égal à l'émetteur configuré ;</li>
  *   <li>{@code aud} contient l'audience configurée ;</li>
@@ -46,7 +47,7 @@ public final class AccessTokenVerifier {
     /**
      * @param issuer   émetteur attendu
      * @param audience audience attendue
-     * @param keys     recherche d'une clé publique par kid (vide : clé inconnue)
+     * @param keys     recherche d'une clé publique par identifiant PASERK (vide : clé inconnue)
      * @param revoked  vrai si le {@code jti} est révoqué
      * @param clock    horloge (injectable pour les tests)
      */
@@ -71,9 +72,9 @@ public final class AccessTokenVerifier {
         try {
             // 1. Format (en-tête contrôlé avant tout décodage).
             byte[] footerBytes = PasetoV4Public.unverifiedFooter(token);
-            // 2. kid : uniquement pour choisir la clé, parmi les clés connues.
+            // 2. Identifiant de clé PASERK (champ kid du pied) : seulement pour choisir une clé connue.
             Footer footer = Footer.parse(footerBytes);
-            Optional<PublicKey> key = keys.apply(footer.kid());
+            Optional<PublicKey> key = keys.apply(footer.paserkId());
             if (key == null || key.isEmpty()) {
                 throw new InvalidTokenException();
             }

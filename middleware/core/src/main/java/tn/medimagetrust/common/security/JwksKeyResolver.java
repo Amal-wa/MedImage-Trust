@@ -23,8 +23,8 @@ import java.util.Optional;
  * <ul>
  *   <li>HTTPS obligatoire, délai de 3 s (connexion et réponse), aucune redirection suivie, corps limité à 64 Kio.</li>
  *   <li>Cache de <b>5 min</b> ; à son expiration, rechargement à la requête suivante.</li>
- *   <li>Sur un {@code kid} inconnu : rechargement, mais <b>au plus une tentative toutes les 30 s</b> (un attaquant
- *       qui envoie des kid aléatoires ne peut pas faire marteler iam).</li>
+ *   <li>Sur un identifiant de clé ({@code paserkId}) inconnu : rechargement, mais <b>au plus une tentative toutes
+ *       les 30 s</b> (un attaquant qui envoie des identifiants aléatoires ne peut pas faire marteler iam).</li>
  *   <li>Si iam est injoignable : l'ancien jeu reste utilisé jusqu'à <b>1 h</b> après son expiration ; au-delà, ou si
  *       aucun jeu n'a jamais été lu, toute clé est introuvable et les jetons sont refusés.</li>
  * </ul>
@@ -84,17 +84,17 @@ public final class JwksKeyResolver implements PublicKeyResolver {
     }
 
     @Override
-    public synchronized Optional<PublicKey> resolve(String kid) {
+    public synchronized Optional<PublicKey> resolve(String paserkId) {
         Instant now = clock.instant();
         boolean expired = keys == null || !now.isBefore(fetchedAt.plus(CACHE_TTL));
-        boolean unknown = keys == null || keys.find(kid).isEmpty();
+        boolean unknown = keys == null || keys.find(paserkId).isEmpty();
         if ((expired || unknown) && mayAttempt(now)) {
             refresh(now);
         }
         if (keys == null || now.isAfter(fetchedAt.plus(CACHE_TTL).plus(STALE_GRACE))) {
             return Optional.empty();
         }
-        return keys.find(kid);
+        return keys.find(paserkId);
     }
 
     private boolean mayAttempt(Instant now) {

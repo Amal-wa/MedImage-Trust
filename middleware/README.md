@@ -49,7 +49,8 @@ Responsables d'après la répartition du dossier (§10.1 : stéganographie et co
 
 Si iam a besoin plus tard de code d'api (par exemple crypto ou audit), ce code est **déplacé dans core** à ce
 moment-là, parce qu'un WAR ne peut pas dépendre d'un autre WAR. On ne le copie jamais. Les règles ArchUnit d'iam
-(`IamArchitectureTest`) refusent toute dépendance d'iam vers les packages d'api.
+(`IamArchitectureTest`) refusent toute dépendance d'iam vers le code d'api : tout `tn.medimagetrust..` hors de `common` et
+d'`iam`, donc aussi un package d'api créé plus tard (prouvé par `IamArchitectureRuleSelfTest`).
 
 ## Dépendances entre packages (gardées par ArchUnit)
 
@@ -79,7 +80,7 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 3 | `crypto` ne dépend d'aucun autre package du projet | api |
 | 4 | `audit` ne dépend que de `crypto` | api |
 | 5 | `fingerprint` et `watermark` ne dépendent que de `crypto` et d'`embedding`, pas l'un de l'autre | api |
-| 6 | Seul `api.rest` peut dépendre de tous les packages ; rien ne dépend de `api.rest` ni de `iam` ; `common` (core) ne dépend ni d'api ni d'iam ; `iam` ne dépend pas d'api | api, iam |
+| 6 | Seul `api.rest` peut dépendre de tous les packages ; rien ne dépend de `api.rest` ni de `iam` ; `common` (core) ne dépend ni d'api ni d'iam ; `iam` ne dépend que de `common` (tout le reste de `tn.medimagetrust..` est refusé, futur package compris) | api, iam |
 | 7 | Aucun `System.out`, `System.err` ni `printStackTrace()` en production | api, iam |
 | 8 | `java.util.Random` (et ses sous-classes autres que `SecureRandom`) interdit dans tout le code de production (`tn.medimagetrust..`, core et donc `common` compris) | api, iam |
 | 9 | Aucun cycle entre les packages `tn.medimagetrust.*` | api |
@@ -89,7 +90,8 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 13 | Seul `common.log` utilise `System.Logger` (y compris `System.getLogger`), `java.util.logging` ou `org.jboss.logging` : tout le reste écrit ses journaux par `SafeLog` | api, iam |
 
 Les règles 1, 10, 11, 12 et 13 sont aussi vérifiées sur des classes de test qui les violent volontairement
-(`ArchitectureRuleSelfTest`).
+(`ArchitectureRuleSelfTest`) ; la règle 6 d'iam aussi, sur des classes factices de stego, de dicom et d'un package futur
+(`IamArchitectureRuleSelfTest`).
 
 Le simulateur de collusions (`CollusionSimulator`, `SimulationReport`, `SimulationMain`) est dans les **sources de
 test** d'api : outil de CI, absent du WAR, ce qui garde les règles 7 et 8 sans exception.
@@ -117,7 +119,8 @@ dans `WEB-INF/lib`, et `web.xml` (api et iam) active le filtre de rôles de REST
 Dans cet ordre, la moindre erreur donnant `InvalidTokenException` (message unique, sans cause ni trace) :
 1. format : en-tête `v4.public.` contrôlé **avant** tout décodage (tout autre en-tête, `v4.local.`, `v3.`… est refusé :
    confusion d'algorithme), base64url canonique, 8 Kio au plus (4 Kio au plus dans l'en-tête HTTP) ;
-2. `kid` : pied `{"kid":"k4.pid.…"}` lu avant la signature, seulement pour choisir une clé **connue** du jeu d'iam ;
+2. identifiant de clé PASERK (`paserkId`) : pied `{"kid":"k4.pid.…"}` lu avant la signature, seulement pour choisir une
+   clé **connue** du jeu d'iam (voir « Deux identifiants de clé » plus bas) ;
 3. signature Ed25519 (JCA) sur `PAE("v4.public.", m, f, i)`, assertion implicite vide ;
 4. `iss` égal à `medimage.iam.issuer` ; 5. `aud` contient `medimage.token.audience` ;
 6. `nbf` ≤ maintenant + 30 s et `exp` > maintenant − 30 s ; 7. `exp − iat` ≤ 5 min ;
@@ -135,7 +138,7 @@ Le JSON du message et du pied est lu strictement : UTF-8 valide, clé en double 
 | propriété `medimage.iam.jwks-url`, `medimage.iam.issuer` ou `medimage.token.audience` absente (ou URL non https) | signalé **une fois** au démarrage ; toute requête authentifiée refusée (401) ; `@PermitAll` accessible |
 | aucune implémentation de `TokenRevocationList` (`Instance` non résolue) | toute requête authentifiée refusée ; health accessible |
 | aucun `AuditSink`, ou écriture d'audit impossible | requête authentifiée refusée ; événement DICOM → fichier rejeté |
-| iam injoignable | jeu de clés en cache 5 min, servi jusqu'à 1 h après expiration, puis refus ; relecture sur kid inconnu au plus toutes les 30 s |
+| iam injoignable | jeu de clés en cache 5 min, servi jusqu'à 1 h après expiration, puis refus ; relecture sur identifiant de clé PASERK inconnu au plus toutes les 30 s |
 | erreur interne dans un filtre | refus |
 
 ### Configuration (propriétés système)
@@ -231,6 +234,17 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 - `CryptoPrf` (package fingerprint) adapte `CryptoService` : `hmac` → `kfHmac(kid)` ; `commit128` →
   `computeFCommit(kid, ...)`. L'engagement `fCommit` n'a donc qu'une implémentation, celle de crypto.
 - Le kid est un entier sur 16 bits (`tn.medimagetrust.crypto.Kid`), le même que dans W, S et les ancrages du journal.
+
+### Deux identifiants de clé, deux noms
+
+| Nom dans le code | Valeur | Où | Format inchangé |
+|---|---|---|---|
+| `kid` (`crypto.Kid`, `int`) | entier de 16 bits, version de la KEK et des clés dérivées | api : charge W, jeton S (AAD), ancrages du journal, registre des clés publiques | octets 1 et 2 de W, gros-boutiste |
+| `paserkId` (`String`) | identifiant PASERK `k4.pid.…` de la clé publique Ed25519 qui signe les jetons d'accès | core : `Footer`, `JwkSet`, `PublicKeyResolver`, `JwksKeyResolver` | champ JSON `kid` du pied PASETO et du JWK |
+
+Les deux ne se convertissent pas l'un dans l'autre et ne désignent pas les mêmes clés : `kid` désigne une version de la
+KEK d'un établissement, `paserkId` une clé de signature des jetons d'iam. Le nom JSON `kid` reste imposé par PASETO et
+JWK ; seul le code Java porte un nom distinct.
 - `FingerprintService.forKid(crypto, kid)` crée un service lié à un kid. Le kid de l'émission doit être enregistré
   avec l'émission (registre SEC06) : pour analyser une ancienne copie après rotation, il faut recréer le service avec
   ce kid.
@@ -247,7 +261,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 | Liste de révocation | interface `TokenRevocationList` seule, **aucune implémentation** : toute requête authentifiée est refusée (échec fermé) ; `/whoami` ne peut donc répondre que 401 | révocation par `jti` en base jusqu'à expiration | prompt 13 (PostgreSQL) |
 | Émission des jetons | iam n'émet encore aucun jeton ni ne publie `/.well-known/jwks.json` ; `FingerprintCookie`, `Paserk`, `JwkSet` et `AccessTokenClaims.toJson()` sont prêts pour lui | OAuth 2.1 + PKCE, PASETO v4.public de 5 min, cookie `__Secure-Fgp` | prompt 13 |
 | Journal d'audit | `AuditChainSink` écrit dans la chaîne du package `audit`, **en mémoire** (`InMemoryAuditStore`) ; alertes dans `InMemoryAlertSink` | chaîne persistante, alertes livrées | prompt 14 |
-| Schéma de la chaîne | `audit.EventType` est fermé et sans champ « motif » : `DOWNLOAD` et `EMISSION` → `COPY_ISSUED`, `TOKEN_REVOKED` → `AUTH_SUCCESS`, refus → `ACCESS_DENIED` ; le type exact et le motif (ou la ressource, qui l'emporte) sont gardés dans `resource` (`TYPE:motif`) | types dédiés dans la chaîne | prompt 14 |
+| Schéma de la chaîne | `audit.EventType` est la seule liste des types de la chaîne (recopiée dans le `CHECK` SQL) ; chaque type commun y a une image testée (`AuditAdaptersTest`) : `TOKEN_REVOKED` → `LOGOUT`, `DOWNLOAD` → `COPY_DOWNLOADED`, `EMISSION` → `COPY_ISSUED`. Seuls regroupements, figés par le test : `LOGIN_FAILURE` et `MFA_FAILURE` → `AUTH_FAILURE` (alertes A1, A1B), refus → `ACCESS_DENIED`. Pas de champ « motif » : le type exact et le motif (ou la ressource) sont gardés dans `resource` (`TYPE:motif`) | chaîne persistante | prompt 14 |
 | TLS du jeu de clés en dev | `JwksKeyResolver` exige https et utilise le magasin de confiance de la JVM : le certificat autosigné `*.medimage.localhost` doit y être ajouté, sinon api refuse tous les jetons | lecture du jeu de clés d'iam | installation dev |
 | Découverte des fournisseurs de core | filtres, mappers et beans CDI de core vérifiés sans serveur ; leur découverte réelle par WildFly (comme `NoStoreFilter`) n'est **pas encore exécutée** sur serveur | 401 sur `/api/whoami`, `X-Correlation-ID` sur toutes les réponses | premier passage du job CD dev |
 | iam | squelette : sonde `/iam/health` ; les filtres de core y sont actifs (aucune ressource protégée) | authentification, autorisation (SEC03) | prompt 13 |

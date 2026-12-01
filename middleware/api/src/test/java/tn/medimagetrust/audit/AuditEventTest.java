@@ -61,6 +61,18 @@ class AuditEventTest {
     }
 
     @Test
+    void arobaseRefuseeDansActeurEtRessourceEtPonctuationDansCorrelation() {
+        // Listes de core (constat 15) : jamais une adresse comme acteur, corrélation [A-Za-z0-9-] seulement.
+        assertThrows(IllegalArgumentException.class, () -> withActor("dr.martin@chu.example"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new AuditEvent(T, EventType.AUTH_FAILURE, "u", "a@b", Result.FAILURE, "c"));
+        for (String bad : new String[] {"req_7", "req:7", "req.7", "req@7"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new AuditEvent(T, EventType.AUTH_FAILURE, "u", "r", Result.FAILURE, bad));
+        }
+    }
+
+    @Test
     void messageDErreurNeReproduitPasLaValeurRefusee() {
         String secret = "Dupont^Jean";
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> withActor(secret));

@@ -44,22 +44,23 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- Table. Les CHECK reprennent exactement les listes blanches de AuditEvent.java
--- (identifiants opaques [A-Za-z0-9._:@-]{1,64}, condensat hex minuscule) et
+-- (acteur et ressource [A-Za-z0-9._:-]{1,64}, corrélation [A-Za-z0-9-]{1,64}, les
+-- mêmes que core ; condensat hex minuscule ; AuditIdentifiersSyncTest) et
 -- les énumérations EventType / Result : la base refuse ce que Java refuse.
 -- ---------------------------------------------------------------------------
 CREATE TABLE audit_log (
   seq        BIGINT PRIMARY KEY CHECK (seq >= 1),          -- l'unicité fait échouer les écritures concurrentes
   ts_ms      BIGINT NOT NULL   CHECK (ts_ms >= 0),         -- millisecondes UTC depuis 1970
   type       TEXT   NOT NULL   CHECK (type IN (
-               'AUTH_SUCCESS','AUTH_FAILURE','ACCESS_DENIED','FILE_IMPORTED','FILE_REJECTED',
-               'ROI_VALIDATED','ROI_REFUSED','COPY_ISSUED','COPY_ISSUED_DEGRADED',
+               'AUTH_SUCCESS','AUTH_FAILURE','LOGOUT','ACCESS_DENIED','FILE_IMPORTED','FILE_REJECTED',
+               'ROI_VALIDATED','ROI_REFUSED','COPY_ISSUED','COPY_ISSUED_DEGRADED','COPY_DOWNLOADED',
                'EXTRACTION_PERFORMED','EXTRACTION_DENIED','VERIFICATION_PERFORMED','COPY_ANALYZED',
                'RESEARCH_EXPORT','RESEARCH_EXPORT_REFUSED','ROLE_CHANGE','KEY_REGISTRY_CHANGE',
                'ORIGINAL_HASH_MISMATCH','ALERT_RAISED')),
-  actor      TEXT   NOT NULL   CHECK (actor    ~ '^[A-Za-z0-9._:@-]{1,64}$'),
-  resource   TEXT   NOT NULL   CHECK (resource ~ '^[A-Za-z0-9._:@-]{1,64}$'),
+  actor      TEXT   NOT NULL   CHECK (actor    ~ '^[A-Za-z0-9._:-]{1,64}$'),
+  resource   TEXT   NOT NULL   CHECK (resource ~ '^[A-Za-z0-9._:-]{1,64}$'),
   result     TEXT   NOT NULL   CHECK (result IN ('SUCCESS','FAILURE','DENIED')),
-  corr       TEXT   NOT NULL   CHECK (corr     ~ '^[A-Za-z0-9._:@-]{1,64}$'),
+  corr       TEXT   NOT NULL   CHECK (corr     ~ '^[A-Za-z0-9-]{1,64}$'),
   digest     TEXT   NOT NULL   DEFAULT '' CHECK (digest = '' OR digest ~ '^[0-9a-f]{64}$'),
   prev_hash  BYTEA  NOT NULL   CHECK (length(prev_hash)  = 32),
   entry_hash BYTEA  NOT NULL   CHECK (length(entry_hash) = 32)
@@ -100,7 +101,7 @@ BEGIN
   END IF;
 
   -- Forme canonique JCS : clés triées, entiers sans zéro de tête, valeurs déjà limitées
-  -- par les CHECK à [A-Za-z0-9._:@-] (aucun caractère à échapper).
+  -- par les CHECK à [A-Za-z0-9._:-] (aucun caractère à échapper).
   canon := '{"actor":"'    || NEW.actor    || '"'
         || ',"corr":"'     || NEW.corr     || '"'
         || ',"digest":"'   || NEW.digest   || '"'

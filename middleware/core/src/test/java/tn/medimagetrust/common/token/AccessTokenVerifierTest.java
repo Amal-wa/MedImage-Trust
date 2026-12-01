@@ -87,7 +87,7 @@ class AccessTokenVerifierTest {
     @DisplayName("kid connu mais jeton signé par une autre clé : refus (le kid ne choisit qu'une clé connue)")
     void knownKidOtherKey() {
         TestTokens other = new TestTokens();
-        String forged = PasetoV4Public.sign(TestTokens.claims().build().toJson(), new Footer(tokens.kid).toBytes(),
+        String forged = PasetoV4Public.sign(TestTokens.claims().build().toJson(), new Footer(tokens.paserkId).toBytes(),
                 AccessTokenVerifier.IMPLICIT_ASSERTION, other.keys.getPrivate());
         assertRejected(forged);
     }
@@ -98,9 +98,9 @@ class AccessTokenVerifierTest {
         TestTokens.Claims c = TestTokens.claims();
         assertRejected(tokens.signWithFooter(c, "arbitrary-string-that-isn't-json".getBytes(StandardCharsets.UTF_8)));
         assertRejected(tokens.signWithFooter(c, "{}".getBytes(StandardCharsets.UTF_8)));
-        assertRejected(tokens.signWithFooter(c, ("{\"kid\":\"" + tokens.kid + "\",\"wpk\":\"x\"}")
+        assertRejected(tokens.signWithFooter(c, ("{\"kid\":\"" + tokens.paserkId + "\",\"wpk\":\"x\"}")
                 .getBytes(StandardCharsets.UTF_8)));
-        assertRejected(tokens.signWithFooter(c, ("{\"kid\":\"" + tokens.kid + "\",\"kid\":\"" + tokens.kid + "\"}")
+        assertRejected(tokens.signWithFooter(c, ("{\"kid\":\"" + tokens.paserkId + "\",\"kid\":\"" + tokens.paserkId + "\"}")
                 .getBytes(StandardCharsets.UTF_8)));
         assertRejected(tokens.signWithFooter(c, null));
     }
@@ -210,8 +210,8 @@ class AccessTokenVerifierTest {
     @Test
     @DisplayName("Pied : forme exacte {\"kid\":\"k4.pid.…\"}")
     void footerFormat() {
-        Footer f = new Footer(tokens.kid);
-        assertEquals("{\"kid\":\"" + tokens.kid + "\"}", new String(f.toBytes(), StandardCharsets.UTF_8));
+        Footer f = new Footer(tokens.paserkId);
+        assertEquals("{\"kid\":\"" + tokens.paserkId + "\"}", new String(f.toBytes(), StandardCharsets.UTF_8));
         assertEquals(f, Footer.parse(f.toBytes()));
         assertThrows(IllegalArgumentException.class, () -> new Footer("zVhMiPBP9fRf2snEcT7gFTioeA9COcNy9DfgL1W60haN"));
     }

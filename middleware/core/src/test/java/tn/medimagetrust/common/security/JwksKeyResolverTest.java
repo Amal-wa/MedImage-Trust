@@ -44,7 +44,7 @@ class JwksKeyResolverTest {
         return KeyPairGenerator.getInstance("Ed25519").generateKeyPair().getPublic();
     }
 
-    private static String kid(PublicKey key) {
+    private static String paserkId(PublicKey key) {
         return tn.medimagetrust.common.token.Paserk.k4Pid(key);
     }
 
@@ -88,13 +88,13 @@ class JwksKeyResolverTest {
         PublicKey k = newKey();
         publish(k);
         JwksKeyResolver r = resolver();
-        assertTrue(r.resolve(kid(k)).isPresent());
-        assertTrue(r.resolve(kid(k)).isPresent());
+        assertTrue(r.resolve(paserkId(k)).isPresent());
+        assertTrue(r.resolve(paserkId(k)).isPresent());
         clock.advance(Duration.ofMinutes(4).plusSeconds(59));
-        assertTrue(r.resolve(kid(k)).isPresent());
+        assertTrue(r.resolve(paserkId(k)).isPresent());
         assertEquals(1, hits.get());
         clock.advance(Duration.ofSeconds(1));
-        assertTrue(r.resolve(kid(k)).isPresent());
+        assertTrue(r.resolve(paserkId(k)).isPresent());
         assertEquals(2, hits.get());
     }
 
@@ -104,20 +104,20 @@ class JwksKeyResolverTest {
         PublicKey k = newKey();
         publish(k);
         JwksKeyResolver r = resolver();
-        assertTrue(r.resolve(kid(k)).isPresent());
+        assertTrue(r.resolve(paserkId(k)).isPresent());
         assertEquals(1, hits.get());
         clock.advance(Duration.ofSeconds(31));
         PublicKey rotated = newKey();
         for (int i = 0; i < 50; i++) {
             assertFalse(r.resolve("k4.pid.inconnu-" + i).isPresent());
         }
-        assertEquals(2, hits.get(), "50 kid inconnus : une seule lecture");
+        assertEquals(2, hits.get(), "50 identifiants inconnus : une seule lecture");
         publish(rotated);
         clock.advance(Duration.ofSeconds(29));
-        assertFalse(r.resolve(kid(rotated)).isPresent(), "moins de 30 s : pas de nouvelle lecture");
+        assertFalse(r.resolve(paserkId(rotated)).isPresent(), "moins de 30 s : pas de nouvelle lecture");
         assertEquals(2, hits.get());
         clock.advance(Duration.ofSeconds(1));
-        assertTrue(r.resolve(kid(rotated)).isPresent(), "30 s plus tard : relecture, clé trouvée");
+        assertTrue(r.resolve(paserkId(rotated)).isPresent(), "30 s plus tard : relecture, clé trouvée");
         assertEquals(3, hits.get());
     }
 
@@ -128,7 +128,7 @@ class JwksKeyResolverTest {
         publish(k);
         server.stop(0);
         JwksKeyResolver r = resolver();
-        assertTrue(r.resolve(kid(k)).isEmpty());
+        assertTrue(r.resolve(paserkId(k)).isEmpty());
     }
 
     @Test
@@ -137,12 +137,12 @@ class JwksKeyResolverTest {
         PublicKey k = newKey();
         publish(k);
         JwksKeyResolver r = resolver();
-        assertTrue(r.resolve(kid(k)).isPresent());
+        assertTrue(r.resolve(paserkId(k)).isPresent());
         server.stop(0);
         clock.advance(Duration.ofMinutes(5).plus(Duration.ofMinutes(59)));
-        assertTrue(r.resolve(kid(k)).isPresent(), "expiré depuis 59 min : encore servi");
+        assertTrue(r.resolve(paserkId(k)).isPresent(), "expiré depuis 59 min : encore servi");
         clock.advance(Duration.ofMinutes(1).plusSeconds(1));
-        assertTrue(r.resolve(kid(k)).isEmpty(), "expiré depuis plus de 1 h : refus");
+        assertTrue(r.resolve(paserkId(k)).isEmpty(), "expiré depuis plus de 1 h : refus");
     }
 
     @Test
@@ -151,7 +151,7 @@ class JwksKeyResolverTest {
         PublicKey k = newKey();
         publish(k);
         status = 500;
-        assertTrue(resolver().resolve(kid(k)).isEmpty());
+        assertTrue(resolver().resolve(paserkId(k)).isEmpty());
     }
 
     @Test

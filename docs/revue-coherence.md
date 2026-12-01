@@ -1,11 +1,4 @@
-# Revue de cohérence (branche `fix/revue-coherence`)
-
-Revue en lecture seule de `main` (1219326, après les fusions #23 et #24) et, en lecture seule par `git show`, de la
-branche non fusionnée `origin/feat/core-security` (bb733b3). Aucun fichier n'a été modifié en phase 1, sauf ce rapport. Phase 2 : corrections 1 et 4 à 14 validées, appliquées
-(voir § 5) ; 2, 3, 15 et 16 reportés sur `feat/core-security`.
-
-## 1. Ligne de base
-
+Corrigé sur `feat/core-security` : l'identifiant PASERK s'appelle `paserkId` dans le code (`Footer`, `JwkSet.find`/`paserkIds`, `PublicKeyResolver`, `JwksKeyResolver`, `AccessTokenVerifier`) ; champ JSON `kid` inchangé ; tableau « Deux identifiants de clé » dans `middleware/README.md`
 | Contrôle | Résultat |
 |---|---|
 | `mvn -B -f middleware/pom.xml clean verify` (JDK 25.0.5, Maven 3.9.13) | succès ; core : 0 test, api : 498 tests, iam : 7 tests ; 0 échec, 0 ignoré |
@@ -51,6 +44,7 @@ Aucun constat bloquant.
 | 14 | Faible | `middleware/api/src/test/java/tn/medimagetrust/embedding/VerifierPerformanceTest.java` 72-73 | `corpusFiles` passe vide (`return`) sans `MEDIMAGE_CORPUS_DIR`, alors que les autres tests corpus utilisent `Assumptions.assumeTrue` et apparaissent comme ignorés. | Lecture du code. Test du groupe `perf`, exclu par défaut. | `Assumptions.assumeTrue(...)` comme ailleurs. | Nul. | Corrigé (`Assumptions.assumeTrue`) |
 | 15 | Faible | Branche : `core/.../common/audit/AuditEvent.java` ; `api/.../audit/AuditEvent.java` | Listes blanches différentes pour les mêmes champs : acteur core `[A-Za-z0-9._:-]{1,64}` contre api `[A-Za-z0-9._:@-]{1,64}` ; corrélation core `[A-Za-z0-9-]{1,64}` contre api `[A-Za-z0-9._:@-]{1,64}` ; ressource core `{1,40}` préfixée du type (≤ 19 + 1 + 40 = 60 ≤ 64). Core est plus strict, donc aucune valeur acceptée par core n'est refusée par api : pas de rejet, mais deux sources. | `git show origin/feat/core-security:…` des deux classes. | Après fusion : une constante unique dans core, réutilisée par api, ou un test qui vérifie l'inclusion. | Faible. | Reporté sur `feat/core-security` |
 | 16 | Faible | Branche : `middleware/README.md` 233 ; `core/.../common/token/Footer.java`, `JwkSet.java` | Deux notions de « kid » : `crypto.Kid` (entier 16 bits : W, S, ancrages) et le kid des jetons d'accès (chaîne `k4.pid.…`, PASERK). Le README affirme « Le kid est un entier sur 16 bits » sans préciser que cela exclut les jetons d'accès. | `git show` des fichiers cités. | Une phrase dans le README : les deux kid, leur portée, et qu'ils ne se convertissent pas l'un dans l'autre. | Nul. | Reporté sur `feat/core-security` |
+| 17 | Moyen | `middleware/iam/src/test/java/tn/medimagetrust/iam/IamArchitectureTest.java`, règle `R6_IAM_NE_DEPEND_PAS_DE_API` | Trouvé pendant la fusion de `main` dans `feat/core-security`. La règle énumérait les packages d'api interdits à iam (crypto, embedding, fingerprint, watermark, audit, api) et oubliait `stego` et `dicom` ; un package d'api ajouté plus tard n'aurait pas été couvert non plus. | `IamArchitectureRuleSelfTest`, écrit avant la correction : avec l'ancienne liste, les trois cas (stego, dicom, package futur `reporting`) passent sans violation (3 échecs sur 4 tests). | Interdire par complément : tout `tn.medimagetrust..` hors de `common` et `iam`. | Faible : iam ne dépend aujourd'hui que de core (test positif sur les classes de production). | Corrigé sur `feat/core-security` : règle par complément ; `IamArchitectureRuleSelfTest` (classes factices de stego, dicom et d'un package futur importées par `ClassFileImporter`) : 4 tests verts |
 
 Corrections recommandées tout de suite (sur cette branche, sans fusion préalable) : **1, 4, 5, 6, 7, 8, 9, 11**.
 Ensuite, à faible risque : 12, 13, 14. Après décision sur le constat 3 : 2, 15, 16. Le constat 10 demande une lecture
@@ -122,3 +116,26 @@ correction, les quatre cas sont refusés (42501) et le journal reste intact.
   `PublicKeyStatusRegistry`).
 - Le test SQL crée le rôle `audit_test_deleter` (`NOLOGIN`) et le supprime à la fin ; si le test échoue entre les deux,
   le rôle reste dans la grappe (sans effet sur une base jetable, mais à savoir hors CI).
+
+## 6. Suite sur `feat/core-security` : constats 2, 15, 16 et 17
+
+Après la fusion de `main` dans `feat/core-security` (4f3fb28, constat 3). Ni commit ni push.
+
+| N° | Ce qui a changé | Test qui le prouve |
+|---|---|---|
+| 2 | `EventType` : `LOGOUT`, `COPY_DOWNLOADED` (et dans le `CHECK` SQL). `AuditChainSink` : `TOKEN_REVOKED` → `LOGOUT`, `DOWNLOAD` → `COPY_DOWNLOADED`, `EMISSION` → `COPY_ISSUED` seul. | `AuditAdaptersTest.everyTypeMapsToItsExpectedChainType` (image de chaque type commun, en succès et en échec, type exact gardé dans `resource`) ; `noUnjustifiedGrouping` (seuls `AUTH_FAILURE` et `ACCESS_DENIED` regroupent, tout nouveau regroupement échoue) ; `AuditSchemaSyncTest` (liste SQL = `EventType`) ; vecteurs communs 4 et 5 (`LOGOUT`, `COPY_DOWNLOADED`) acceptés par PostgreSQL avec le même `entry_hash` qu'en Java |
+| 15 | Listes blanches alignées sur la plus stricte (core) : acteur et ressource `[A-Za-z0-9._:-]`, corrélation `[A-Za-z0-9-]`, dans core, dans `AuditEvent` (api) et dans les `CHECK`. Aucun producteur de production n'utilisait `@` ni `._:` en corrélation (la chaîne n'est alimentée que par core et par les alertes). Vecteur 2 régénéré (`dr.martin.7f3a`, `req-7-a-b`). | `AuditIdentifiersSyncTest` (égalité des expressions core / api / SQL, préfixe `TYPE:` dans les 64 caractères, mêmes décisions sur des valeurs limites) ; `AuditEventTest.arobaseRefuseeDansActeurEtRessourceEtPonctuationDansCorrelation` ; test SQL « acteur avec @ » refusé |
+| 16 | Dans core, l'identifiant PASERK `k4.pid` s'appelle `paserkId` : `Footer(paserkId)`, `JwkSet.find(paserkId)` et `paserkIds()`, `PublicKeyResolver.resolve(paserkId)`, `JwksKeyResolver`, `AccessTokenVerifier`. Champ JSON `kid` du pied et du JWK inchangé ; le `kid` 16 bits de crypto inchangé. Tableau « Deux identifiants de clé » dans `middleware/README.md`. | `AccessTokenVerifierTest` (pied `{"kid":"k4.pid.…"}` octet pour octet), `PaserkVectorsTest`, `JwkSetTest`, `JwksKeyResolverTest` : tous verts, donc aucun format changé |
+| 17 | `R6_IAM_NE_DEPEND_PAS_DE_API` : interdiction par complément de tout `tn.medimagetrust..` hors de `common` et `iam`. | `IamArchitectureRuleSelfTest` : écrit avant la correction, 3 échecs sur 4 avec l'ancienne liste (stego, dicom, package futur non détectés) ; 4 verts après |
+
+Note de déploiement : le schéma SQL n'est installé sur aucune base (persistance au prompt 14) ; une base déjà créée
+demanderait `ALTER TABLE audit_log DROP CONSTRAINT … ADD CONSTRAINT …` pour les nouveaux types et les listes resserrées.
+
+### 6.1 Vérifications
+
+| Contrôle | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : core 132, api 518, iam 15 tests (665), 0 échec, 0 ignoré |
+| Test mémoire (`-Dgroups=memory -DargLine=-Xmx300m`) | succès (`MemoryBudgetTest`) |
+| Tests corpus (`-Dgroups=corpus`, 26 fichiers) | succès : 49 tests, 0 échec |
+| `db/test/run.sh` (PostgreSQL 18.2 local) | succès : 36 contrôles, 5 vecteurs communs |

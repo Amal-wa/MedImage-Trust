@@ -1,0 +1,56 @@
+package tn.medimagetrust.iam;
+
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import tn.medimagetrust.dicom.IamArchFixtureDicom;
+import tn.medimagetrust.iam.archfixture.IamToDicom;
+import tn.medimagetrust.iam.archfixture.IamToFuturePackage;
+import tn.medimagetrust.iam.archfixture.IamToStego;
+import tn.medimagetrust.reporting.IamArchFixtureFuturePackage;
+import tn.medimagetrust.stego.IamArchFixtureStego;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Test du test : la règle 6 d'iam ({@link IamArchitectureTest#R6_IAM_NE_DEPEND_PAS_DE_API}) refuse toute dépendance
+ * vers le code d'api, y compris les packages absents de l'ancienne liste (stego, dicom) et un package futur. Les classes
+ * d'api sont absentes du classpath d'iam : des classes factices des sources de test en tiennent lieu.
+ */
+class IamArchitectureRuleSelfTest {
+
+    private static void assertDetected(Class<?> iamClass, Class<?> apiClass) {
+        JavaClasses fixture = new ClassFileImporter().importClasses(iamClass, apiClass);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> IamArchitectureTest.R6_IAM_NE_DEPEND_PAS_DE_API.check(fixture));
+        assertTrue(e.getMessage().contains(apiClass.getName()), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("Règle 6 : une classe d'iam qui dépend de stego est détectée")
+    void iamDependingOnStegoIsDetected() {
+        assertDetected(IamToStego.class, IamArchFixtureStego.class);
+    }
+
+    @Test
+    @DisplayName("Règle 6 : une classe d'iam qui dépend de dicom est détectée")
+    void iamDependingOnDicomIsDetected() {
+        assertDetected(IamToDicom.class, IamArchFixtureDicom.class);
+    }
+
+    @Test
+    @DisplayName("Règle 6 : une classe d'iam qui dépend d'un futur package d'api est détectée sans modifier la règle")
+    void iamDependingOnFuturePackageIsDetected() {
+        assertDetected(IamToFuturePackage.class, IamArchFixtureFuturePackage.class);
+    }
+
+    @Test
+    @DisplayName("Règle 6 : les classes de production d'iam, qui ne dépendent que de core, sont acceptées")
+    void iamProductionClassesAccepted() {
+        IamArchitectureTest.R6_IAM_NE_DEPEND_PAS_DE_API.check(new ClassFileImporter()
+                .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .importPackages("tn.medimagetrust"));
+    }
+}

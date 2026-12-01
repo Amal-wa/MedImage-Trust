@@ -38,7 +38,7 @@ class JwkSetTest {
         assertTrue(json.contains("\"use\":\"sig\""));
         assertTrue(json.contains("\"key_ops\":[\"verify\"]"));
         JwkSet back = JwkSet.parse(json);
-        assertEquals(set.kids(), back.kids());
+        assertEquals(set.paserkIds(), back.paserkIds());
         assertArrayEquals(Ed25519Keys.raw(a), Ed25519Keys.raw(back.find(Paserk.k4Pid(a)).orElseThrow()));
     }
 
@@ -55,9 +55,9 @@ class JwkSetTest {
                 + jwk("OKP", "Ed25519", k, pid, ",\"use\":\"enc\"") + ","
                 + jwk("OKP", "Ed25519", k, pid, ",\"key_ops\":[\"sign\"]") + ","
                 + "\"pas un objet\"]}";
-        assertTrue(JwkSet.parse(doc).kids().isEmpty());
+        assertTrue(JwkSet.parse(doc).paserkIds().isEmpty());
         String good = "{\"keys\":[" + jwk("OKP", "Ed25519", k, pid, "") + "]}";
-        assertEquals(1, JwkSet.parse(good).kids().size());
+        assertEquals(1, JwkSet.parse(good).paserkIds().size());
     }
 
     @Test

@@ -24,7 +24,7 @@ public final class TestTokens {
     public static final Instant NOW = Instant.parse("2026-11-30T10:00:00Z");
 
     public final KeyPair keys;
-    public final String kid;
+    public final String paserkId;
 
     public TestTokens() {
         try {
@@ -32,12 +32,12 @@ public final class TestTokens {
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException(e);
         }
-        kid = Paserk.k4Pid(keys.getPublic());
+        paserkId = Paserk.k4Pid(keys.getPublic());
     }
 
     /** Recherche de clé qui ne connaît que la clé de ce générateur. */
     public Optional<PublicKey> lookup(String requestedKid) {
-        return kid.equals(requestedKid) ? Optional.of(keys.getPublic()) : Optional.empty();
+        return paserkId.equals(requestedKid) ? Optional.of(keys.getPublic()) : Optional.empty();
     }
 
     /** Revendications modifiables, valides par défaut à {@link #NOW}. */
@@ -71,7 +71,7 @@ public final class TestTokens {
 
     /** Jeton signé d'un message quelconque, avec le pied {@code {"kid":…}}. */
     public String sign(byte[] message) {
-        return PasetoV4Public.sign(message, new Footer(kid).toBytes(), AccessTokenVerifier.IMPLICIT_ASSERTION,
+        return PasetoV4Public.sign(message, new Footer(paserkId).toBytes(), AccessTokenVerifier.IMPLICIT_ASSERTION,
                 keys.getPrivate());
     }
 

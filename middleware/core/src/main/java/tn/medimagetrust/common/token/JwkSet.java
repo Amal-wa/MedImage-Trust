@@ -25,7 +25,7 @@ import java.util.Set;
  * <p>À la lecture, une clé est <b>ignorée</b> (jamais acceptée par défaut) si : {@code kty} n'est pas {@code OKP},
  * {@code crv} n'est pas {@code Ed25519}, {@code x} ne décode pas en 32 octets, la clé contient une partie privée
  * ({@code d}), {@code use} est présent et différent de {@code sig}, {@code key_ops} est présent sans {@code verify},
- * ou {@code kid} n'est pas l'identifiant {@code k4.pid} recalculé depuis {@code x} (un kid ne peut pas désigner une
+ * ou {@code kid} n'est pas l'identifiant {@code k4.pid} recalculé depuis {@code x} (un identifiant ne peut pas désigner une
  * autre clé que la sienne).</p>
  */
 public final class JwkSet {
@@ -39,7 +39,7 @@ public final class JwkSet {
         this.keys = Map.copyOf(keys);
     }
 
-    /** Jeu formé des clés données ; le kid de chacune est son {@code k4.pid}. */
+    /** Jeu formé des clés données ; l'identifiant de chacune ({@code paserkId}, champ JSON {@code kid}) est son k4.pid. */
     public static JwkSet of(Collection<PublicKey> publicKeys) {
         Map<String, PublicKey> map = new LinkedHashMap<>();
         for (PublicKey key : publicKeys) {
@@ -48,24 +48,24 @@ public final class JwkSet {
         return new JwkSet(map);
     }
 
-    /** Clé d'identifiant {@code kid}, si elle est dans le jeu. */
-    public Optional<PublicKey> find(String kid) {
-        return kid == null ? Optional.empty() : Optional.ofNullable(keys.get(kid));
+    /** Clé d'identifiant PASERK {@code paserkId}, si elle est dans le jeu. */
+    public Optional<PublicKey> find(String paserkId) {
+        return paserkId == null ? Optional.empty() : Optional.ofNullable(keys.get(paserkId));
     }
 
-    /** Identifiants des clés du jeu. */
-    public Set<String> kids() {
+    /** Identifiants PASERK des clés du jeu. */
+    public Set<String> paserkIds() {
         return keys.keySet();
     }
 
-    /** Sérialisation JWK, clés triées par kid. */
+    /** Sérialisation JWK, clés triées par identifiant PASERK. */
     public String toJson() {
         JsonArrayBuilder array = Json.createArrayBuilder();
-        keys.keySet().stream().sorted().forEach(kid -> array.add(Json.createObjectBuilder()
+        keys.keySet().stream().sorted().forEach(paserkId -> array.add(Json.createObjectBuilder()
                 .add("kty", "OKP")
                 .add("crv", "Ed25519")
-                .add("x", Base64Url.encode(Ed25519Keys.raw(keys.get(kid))))
-                .add("kid", kid)
+                .add("x", Base64Url.encode(Ed25519Keys.raw(keys.get(paserkId))))
+                .add("kid", paserkId)
                 .add("use", "sig")
                 .add("key_ops", Json.createArrayBuilder().add("verify"))));
         return Json.createObjectBuilder().add("keys", array).build().toString();
@@ -115,11 +115,11 @@ public final class JwkSet {
             }
             byte[] raw = Base64Url.decode(StrictJson.string(jwk, "x"));
             PublicKey key = Ed25519Keys.publicKey(raw);
-            String kid = Paserk.k4Pid(key);
-            if (!kid.equals(StrictJson.string(jwk, "kid"))) {
+            String paserkId = Paserk.k4Pid(key);
+            if (!paserkId.equals(StrictJson.string(jwk, "kid"))) {
                 return Optional.empty();
             }
-            return Optional.of(Map.entry(kid, key));
+            return Optional.of(Map.entry(paserkId, key));
         } catch (RuntimeException e) {
             return Optional.empty();
         }

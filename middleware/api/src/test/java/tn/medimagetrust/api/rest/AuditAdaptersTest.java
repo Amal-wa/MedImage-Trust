@@ -24,8 +24,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,6 +64,71 @@ class AuditAdaptersTest {
         assertEquals("anonymous", entry.event().actor());
         assertEquals("AUTH_TOKEN_REJECTED:invalid_token", entry.event().resource());
         assertEquals("none", entry.event().correlationId());
+    }
+
+    /** Image attendue de chaque type commun dans la chaîne, pour un succès et pour un échec. */
+    private static final Map<AuditEventType, EventType[]> EXPECTED = new EnumMap<>(Map.ofEntries(
+            Map.entry(AuditEventType.LOGIN_SUCCESS, new EventType[] {EventType.AUTH_SUCCESS, EventType.AUTH_SUCCESS}),
+            Map.entry(AuditEventType.LOGIN_FAILURE, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
+            Map.entry(AuditEventType.MFA_FAILURE, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
+            Map.entry(AuditEventType.TOKEN_REVOKED, new EventType[] {EventType.LOGOUT, EventType.LOGOUT}),
+            Map.entry(AuditEventType.PRIVILEGE_CHANGE, new EventType[] {EventType.ROLE_CHANGE, EventType.ROLE_CHANGE}),
+            Map.entry(AuditEventType.EMISSION, new EventType[] {EventType.COPY_ISSUED, EventType.COPY_ISSUED}),
+            Map.entry(AuditEventType.DOWNLOAD, new EventType[] {EventType.COPY_DOWNLOADED, EventType.COPY_DOWNLOADED}),
+            Map.entry(AuditEventType.VERIFICATION,
+                    new EventType[] {EventType.VERIFICATION_PERFORMED, EventType.VERIFICATION_PERFORMED}),
+            Map.entry(AuditEventType.ACCESS_DENIED, new EventType[] {EventType.ACCESS_DENIED, EventType.ACCESS_DENIED}),
+            Map.entry(AuditEventType.AUTH_TOKEN_REJECTED,
+                    new EventType[] {EventType.ACCESS_DENIED, EventType.ACCESS_DENIED}),
+            Map.entry(AuditEventType.REAUTH_REQUIRED, new EventType[] {EventType.ACCESS_DENIED, EventType.ACCESS_DENIED}),
+            Map.entry(AuditEventType.SUSPICIOUS_FILE,
+                    new EventType[] {EventType.FILE_IMPORTED, EventType.FILE_REJECTED})));
+
+    /**
+     * Seuls regroupements admis (plusieurs types communs → un type de la chaîne) : variantes d'un même fait, comptées
+     * ensemble par les alertes. Tout autre regroupement est une perte d'information et fait échouer le test.
+     */
+    private static final Map<EventType, Set<AuditEventType>> ALLOWED_GROUPS = Map.of(
+            EventType.AUTH_FAILURE, EnumSet.of(AuditEventType.LOGIN_FAILURE, AuditEventType.MFA_FAILURE),
+            EventType.ACCESS_DENIED, EnumSet.of(AuditEventType.ACCESS_DENIED, AuditEventType.AUTH_TOKEN_REJECTED,
+                    AuditEventType.REAUTH_REQUIRED));
+
+    @Test
+    @DisplayName("Chaque type commun a son image attendue : TOKEN_REVOKED → LOGOUT, DOWNLOAD → COPY_DOWNLOADED, etc.")
+    void everyTypeMapsToItsExpectedChainType() {
+        assertEquals(EnumSet.allOf(AuditEventType.class), EXPECTED.keySet(), "table de correspondance incomplète");
+        AuditLog log = new AuditLog(new InMemoryAuditStore(), null, null);
+        AuditChainSink sink = new AuditChainSink(log);
+        for (AuditEventType type : AuditEventType.values()) {
+            AuditOutcome[] outcomes = {AuditOutcome.SUCCESS, AuditOutcome.FAILURE};
+            for (int i = 0; i < outcomes.length; i++) {
+                sink.record(AuditEvent.of(type, "u-7f3a9c", null, outcomes[i], "test", CLOCK));
+                tn.medimagetrust.audit.AuditEvent written = log.head().orElseThrow().event();
+                assertEquals(EXPECTED.get(type)[i], written.type(), type + " / " + outcomes[i]);
+                assertEquals(type.name() + ":test", written.resource(), "type commun exact gardé : " + type);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Aucune perte d'information : seuls les regroupements justifiés (échec d'authentification, accès refusé)")
+    void noUnjustifiedGrouping() {
+        Map<EventType, Set<AuditEventType>> preimages = new EnumMap<>(EventType.class);
+        for (AuditEventType type : AuditEventType.values()) {
+            for (AuditOutcome outcome : AuditOutcome.values()) {
+                EventType image = AuditChainSink.type(AuditEvent.of(type, null, null, outcome, "test", CLOCK));
+                preimages.computeIfAbsent(image, k -> EnumSet.noneOf(AuditEventType.class)).add(type);
+            }
+        }
+        preimages.forEach((image, types) -> {
+            if (types.size() > 1) {
+                assertEquals(ALLOWED_GROUPS.get(image), types, "regroupement non justifié vers " + image);
+            }
+        });
+        assertEquals(EventType.LOGOUT, AuditChainSink.type(AuditEvent.of(AuditEventType.TOKEN_REVOKED, "u-1", null,
+                AuditOutcome.SUCCESS, "logout", CLOCK)));
+        assertEquals(EventType.COPY_DOWNLOADED, AuditChainSink.type(AuditEvent.of(AuditEventType.DOWNLOAD, "u-1",
+                "copy-1", AuditOutcome.SUCCESS, "download", CLOCK)));
     }
 
     @Test

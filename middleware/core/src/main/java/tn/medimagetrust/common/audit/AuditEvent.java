@@ -30,10 +30,24 @@ public record AuditEvent(
     /** Acteur d'un événement sans compte authentifié. */
     public static final String ANONYMOUS = "anonymous";
 
-    private static final Pattern CORRELATION = Pattern.compile("[A-Za-z0-9-]{1,64}");
-    private static final Pattern ACTOR = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
-    private static final Pattern RESOURCE = Pattern.compile("[A-Za-z0-9._:-]{1,40}");
-    private static final Pattern REASON = Pattern.compile("[a-z0-9_]{1,32}");
+    /*
+     * Listes blanches. Corrélation et acteur : identiques à celles de la chaîne (api, tn.medimagetrust.audit.AuditEvent)
+     * et du CHECK SQL ; ressource : même alphabet, 40 caractères pour laisser la place au préfixe TYPE: de la chaîne ;
+     * motif : sous-ensemble de cet alphabet. Égalité prouvée par AuditIdentifiersSyncTest (api).
+     */
+    /** Identifiant de corrélation. */
+    public static final String CORRELATION_REGEX = "[A-Za-z0-9-]{1,64}";
+    /** Acteur : {@code sub} pseudonyme (ni espace, ni {@code @} : jamais une adresse). */
+    public static final String ACTOR_REGEX = "[A-Za-z0-9._:-]{1,64}";
+    /** Ressource : identifiant opaque. */
+    public static final String RESOURCE_REGEX = "[A-Za-z0-9._:-]{1,40}";
+    /** Motif : code court fixé par le code. */
+    public static final String REASON_REGEX = "[a-z0-9_]{1,32}";
+
+    private static final Pattern CORRELATION = Pattern.compile(CORRELATION_REGEX);
+    private static final Pattern ACTOR = Pattern.compile(ACTOR_REGEX);
+    private static final Pattern RESOURCE = Pattern.compile(RESOURCE_REGEX);
+    private static final Pattern REASON = Pattern.compile(REASON_REGEX);
 
     public AuditEvent {
         Objects.requireNonNull(type, "type");

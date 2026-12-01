@@ -28,6 +28,8 @@ import java.util.Random;
 
 import static com.tngtech.archunit.base.DescribedPredicate.not;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS;
@@ -81,12 +83,16 @@ class IamArchitectureTest {
             .should().dependOnClassesThat().resideInAPackage("tn.medimagetrust.iam..")
             .because("iam est en haut du graphe : rien ne dépend de lui");
 
-    /** Règle 6 — iam ne dépend que de core : jamais du code de api (un WAR ne dépend pas d'un autre WAR). */
+    /**
+     * Règle 6 — iam ne dépend que de core : jamais du code d'api (un WAR ne dépend pas d'un autre WAR). Interdiction
+     * par complément : tout {@code tn.medimagetrust..} hors de {@code common} (core) et d'{@code iam} est du code d'api,
+     * donc refusé, y compris un package d'api créé plus tard (l'ancienne liste oubliait stego et dicom). Prouvée par
+     * {@code IamArchitectureRuleSelfTest}.
+     */
     @ArchTest
     static final ArchRule R6_IAM_NE_DEPEND_PAS_DE_API = noClasses().that().resideInAPackage("tn.medimagetrust.iam..")
-            .should().dependOnClassesThat().resideInAnyPackage("tn.medimagetrust.crypto..",
-                    "tn.medimagetrust.embedding..", "tn.medimagetrust.fingerprint..", "tn.medimagetrust.watermark..",
-                    "tn.medimagetrust.audit..", "tn.medimagetrust.api..")
+            .should().dependOnClassesThat(resideInAPackage("tn.medimagetrust..")
+                    .and(not(resideInAnyPackage("tn.medimagetrust.common..", "tn.medimagetrust.iam.."))))
             .because("ce que iam partage avec api va dans core, jamais copié ni importé d'un autre WAR");
 
     /** Règle 6 — le code commun (core) ne dépend ni d'api ni d'iam : seulement de lui-même dans tn.medimagetrust. */

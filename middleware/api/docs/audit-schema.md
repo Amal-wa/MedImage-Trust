@@ -53,16 +53,18 @@ fonction).
 
 ## Tests
 
-* SQL (`db/test/001_audit_log_test.sql`, lancé par `db/test/run.sh`) : 35 contrôles (lignes `ok`). Vecteurs communs
-  Java / PostgreSQL ; chemin nominal ; trou de séquence, rejeu, mauvais `prev_hash`, faux `entry_hash`, champ modifié ;
-  listes blanches (type libre, condensat invalide, CRLF, 65 caractères, espace) ; `UPDATE`, `DELETE`, `TRUNCATE` par
+* SQL (`db/test/001_audit_log_test.sql`, lancé par `db/test/run.sh`) : 36 contrôles (lignes `ok`). Vecteurs communs
+  Java / PostgreSQL (5 entrées, dont `LOGOUT` et `COPY_DOWNLOADED`) ; chemin nominal ; trou de séquence, rejeu, mauvais `prev_hash`, faux `entry_hash`, champ modifié ;
+  listes blanches (type libre, condensat invalide, CRLF, 65 caractères, espace, `@` dans l'acteur) ; `UPDATE`, `DELETE`, `TRUNCATE` par
   chaque rôle, superutilisateur compris ; drapeau de purge posé à la main puis `DELETE` (tête, journal entier, rôle
   ayant le droit `DELETE`, rôle de maintenance) refusé, journal intact ; propriété à `audit_owner` (`NOLOGIN`) ; purge de
   la tête refusée ; chaîne qui continue après une purge. Le cas « superutilisateur devenu `audit_owner` » est exécuté
   puis annulé, pour que la limite reste visible. Retirer un trigger fait échouer les tests (testé).
 * CI : job `audit-schema` de `ci.yml` (service PostgreSQL 18, `db/test/run.sh`) ; pas encore un check requis.
 * Java (`AuditSchemaSyncTest`) : les `CHECK` SQL sont identiques à `EventType` et `Result` ; `app_role` ne reçoit jamais
-  `UPDATE`/`DELETE`/`TRUNCATE`. `AuditHashVectorsTest` : vecteurs communs. Tournent dans `mvn verify`.
+  `UPDATE`/`DELETE`/`TRUNCATE`. `AuditHashVectorsTest` : vecteurs communs. `AuditIdentifiersSyncTest` : listes blanches
+  d'acteur, de ressource et de corrélation identiques dans core, dans `AuditEvent` (api) et dans les `CHECK`. Tournent
+  dans `mvn verify`.
 * Concurrence : `AuditLogTest` (Java, magasin en mémoire `InMemoryAuditStore`) : 8 écrivains × 25 ajouts → 200 lignes,
   200 `seq` distincts, aucun maillon cassé. Aucune écriture concurrente n'est testée contre PostgreSQL : le verrou
   consultatif du trigger d'insertion n'est vérifié que par lecture du code.
