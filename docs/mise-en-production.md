@@ -149,9 +149,9 @@ Accès Azure juste-à-temps (application, identité fédérée, rôle limité) :
 
 ```powershell
 gh secret set PROD_HOST        --env prod --body "<IP>"
-gh secret set PROD_USER        --env prod --body "deploy"
 Get-Content "$env:USERPROFILE\.ssh\medimage_deploy_prod" -Raw | gh secret set PROD_SSH_KEY --env prod
 Get-Content "$env:TEMP\prod_host.txt" -Raw | gh secret set PROD_KNOWN_HOSTS --env prod
+gh variable set PROD_USER             --env prod --body "deploy"
 gh variable set MIT_DOMAIN            --env prod --body "medimage-trust.dev"
 gh variable set AZURE_CLIENT_ID       --env prod --body "<appId>"
 gh variable set AZURE_TENANT_ID       --env prod --body "<tenant>"
@@ -160,7 +160,9 @@ gh variable set AZURE_RESOURCE_GROUP  --env prod --body "<rg>"
 gh variable set AZURE_NSG_NAME        --env prod --body "<nom du NSG>"
 ```
 
-`PROD_HOST` doit être écrit exactement comme le premier champ de `PROD_KNOWN_HOSTS`. Ensuite :
+`PROD_HOST` doit être écrit exactement comme le premier champ de `PROD_KNOWN_HOSTS`. `PROD_USER` est une
+**variable** (un secret `deploy` serait masqué partout dans les journaux) : si un ancien secret du même nom existe,
+le supprimer (`gh secret delete PROD_USER --env prod`). Ensuite :
 
 - supprimer le secret `CERTBOT_DNS01_MEDIMAGE_TRUST_PROD` de l'environnement `production` : le jeton Cloudflare ne
   sert que sur le serveur, et `deploy-prod` ne le lit pas ;

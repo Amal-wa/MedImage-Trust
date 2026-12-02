@@ -204,7 +204,8 @@ jobs:
         id: config
         env:
           PROD_HOST: ${{ secrets.PROD_HOST }}
-          PROD_USER: ${{ secrets.PROD_USER }}
+          # Nom d'utilisateur : variable, pas secret (un secret « deploy » serait masqué partout, deploy.sh compris).
+          PROD_USER: ${{ vars.PROD_USER }}
           PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
           PROD_KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -278,7 +279,7 @@ jobs:
         if: steps.config.outputs.configured == 'true'
         env:
           PROD_HOST: ${{ secrets.PROD_HOST }}
-          PROD_USER: ${{ secrets.PROD_USER }}
+          PROD_USER: ${{ vars.PROD_USER }}
           PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
           PROD_KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
         run: |

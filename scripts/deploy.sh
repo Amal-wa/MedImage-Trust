@@ -205,24 +205,23 @@ check_redirect() {
 }
 
 # Poignée de main TLS 1.3 brute, avant tout curl : si elle échoue, les erreurs de curl (35 « unexpected eof ») ne
-# disent rien de la cause. Attendus : « Protocol : TLSv1.3 », une suite négociée et un sujet de certificat qui
-# contient le domaine. openssl écrit « Protocol: TLSv1.3 » même quand la poignée de main échoue : la ligne
-# « New, TLSv1.3, Cipher is TLS_… » et le sujet sont donc exigés aussi.
+# disent rien de la cause. Aucun contrôle ne lit l'affichage de s_client, qui change d'une version d'OpenSSL à
+# l'autre (3.0 sur le serveur Ubuntu 24.04 : ni « Protocol: TLSv1.3 » ni bloc SSL-Session quand l'entrée est fermée
+# juste après une poignée de main TLS 1.3 ; 3.5 sur le runner) :
+#  - protocole, chaîne et nom : code de sortie de s_client -tls1_3 -verify_return_error -verify_hostname
+#    (lib/prod-checks.sh, pc_check_tls13) ; autorités : certificat autosigné en dev, magasin système en prod ;
+#  - SAN <domaine> et *.<domaine> : openssl x509 -ext subjectAltName (pc_check_san).
 # En dev, connexion à 127.0.0.1:443 avec l'indication SNI api.<domaine> (aucune résolution DNS requise).
 check_handshake() {
-    local target="api.${DOMAIN}:443" out
-    [[ "$ENV_NAME" == "dev" ]] && target="127.0.0.1:443"
-    out="$(openssl s_client -connect "$target" -servername "api.${DOMAIN}" -tls1_3 </dev/null 2>&1 || true)"
-    # Points du domaine pris littéralement dans l'expression régulière ([.]).
-    if ! grep -Eq 'Protocol *: *TLSv1\.3' <<<"$out" \
-        || ! grep -Eq '^New, TLSv1\.3, Cipher is TLS_' <<<"$out" \
-        || ! grep -Eq "^subject=.*${DOMAIN//./[.]}" <<<"$out"; then
-        printf '%s\n' "----- sortie de openssl s_client -connect $target -servername api.${DOMAIN} -tls1_3 -----" >&2
-        printf '%s\n' "$out" >&2
-        printf '%s\n' "-----" >&2
-        fail "poignée de main TLS 1.3 impossible sur $target (attendu : Protocol : TLSv1.3 et un sujet contenant ${DOMAIN})"
+    local host="api.${DOMAIN}" target="api.${DOMAIN}:443" ca="$PC_CA_FILE" detail
+    if [[ "$ENV_NAME" == "dev" ]]; then
+        target="127.0.0.1:443"
+        ca="${MIT_TLS_DIR}/medimage-dev.crt"
     fi
-    log "OK : poignée de main TLS 1.3 sur $target ($(grep -m1 '^subject=' <<<"$out"))"
+    detail="$(pc_check_tls13 "$host" "$target" "$ca")" || fail "$detail"
+    log "OK : $detail"
+    detail="$(pc_check_san "$DOMAIN" "$host" "$target")" || fail "$detail"
+    log "OK : $detail"
 }
 
 check_tls() {
@@ -236,8 +235,9 @@ check_tls() {
     if openssl s_client -connect "$target" -servername "api.${DOMAIN}" -tls1_2 </dev/null >/dev/null 2>&1; then
         fail "TLS 1.2 est accepté (openssl s_client -tls1_2)"
     fi
-    openssl s_client -connect "$target" -servername "api.${DOMAIN}" -tls1_3 </dev/null 2>/dev/null \
-        | grep -q 'TLSv1.3' || fail "TLS 1.3 n'est pas négocié"
+    # Code de sortie seulement (pas l'affichage) : -tls1_3 n'offre que TLS 1.3.
+    openssl s_client -connect "$target" -servername "api.${DOMAIN}" -tls1_3 </dev/null >/dev/null 2>&1 \
+        || fail "TLS 1.3 n'est pas négocié"
     log "OK : TLS 1.2 refusé, TLS 1.3 négocié"
 }
 

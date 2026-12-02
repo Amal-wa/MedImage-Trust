@@ -123,12 +123,6 @@ sc_redirect() {
     echo "HTTP → HTTPS ($code)"
 }
 
-sc_tls13() {
-    local out
-    out="$(openssl s_client -connect "api.${DOMAIN}:443" -servername "api.${DOMAIN}" -tls1_3 </dev/null 2>&1 || true)"
-    grep -Eq '^New, TLSv1\.3, Cipher is TLS_' <<<"$out" || { echo "TLS 1.3 non négocié"; return 1; }
-    grep -m1 '^New, TLSv1.3' <<<"$out"
-}
 
 sc_tls12_refused() {
     if openssl s_client -connect "api.${DOMAIN}:443" -servername "api.${DOMAIN}" -tls1_2 </dev/null >/dev/null 2>&1; then
@@ -151,7 +145,8 @@ main() {
     run_check "hôtes api et iam distincts" sc_host_isolation
     run_check "HSTS" sc_hsts
     run_check "HTTP vers HTTPS" sc_redirect
-    run_check "TLS 1.3 négocié" sc_tls13
+    run_check "TLS 1.3 négocié ${API_HOST}" pc_check_tls13 "$API_HOST"
+    run_check "TLS 1.3 négocié ${IAM_HOST}" pc_check_tls13 "$IAM_HOST"
     run_check "TLS 1.2 refusé" sc_tls12_refused
     run_check "chaîne ${API_HOST}" pc_check_chain "$API_HOST"
     run_check "chaîne ${IAM_HOST}" pc_check_chain "$IAM_HOST"
