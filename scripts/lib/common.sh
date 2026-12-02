@@ -30,15 +30,20 @@ die() {
     exit 1
 }
 
-# Vérifie l'environnement demandé (dev ou prod) ; en prod, MIT_DOMAIN doit être un nom deSEC en *.dedyn.io.
+# Nom de domaine valide : étiquettes en minuscules, chiffres et tirets, au moins deux étiquettes.
+is_domain_name() {
+    [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]
+}
+
+# Vérifie l'environnement demandé (dev ou prod) ; en prod, MIT_DOMAIN est le domaine public (zone gérée par
+# Cloudflare, par exemple medimage-trust.dev ; voir docs/mise-en-production.md).
 check_env() {
     local env="$1"
     case "$env" in
         dev) ;;
         prod)
-            [[ -n "${MIT_DOMAIN:-}" ]] || die "MIT_DOMAIN est obligatoire en prod (nom deSEC en *.dedyn.io)"
-            [[ "$MIT_DOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.dedyn\.io$ ]] \
-                || die "MIT_DOMAIN doit être un nom deSEC de la forme <nom>.dedyn.io"
+            [[ -n "${MIT_DOMAIN:-}" ]] || die "MIT_DOMAIN est obligatoire en prod (domaine public, par exemple medimage-trust.dev)"
+            is_domain_name "$MIT_DOMAIN" || die "MIT_DOMAIN n'est pas un nom de domaine valide : « $MIT_DOMAIN »"
             ;;
         *) die "environnement inconnu : « $env » (attendu : dev ou prod)" ;;
     esac
@@ -122,6 +127,30 @@ reload_wildfly() {
     wait_running "$home"
 }
 
+# Service systemd de prod (créé par scripts/prod/bootstrap-server.sh). L'utilisateur de déploiement n'a pas de sudo
+# général : la règle /etc/sudoers.d/medimage-deploy ne lui permet que ces trois commandes exactes.
+MIT_SERVICE="medimage-wildfly.service"
+
+# Vrai si le service systemd de prod est installé sur cette machine.
+systemd_unit_present() {
+    command -v systemctl >/dev/null 2>&1 && systemctl cat "$MIT_SERVICE" >/dev/null 2>&1
+}
+
+# Prod : confie l'instance active ($MIT_BASE/wildfly) au service systemd, pour qu'elle redémarre seule après un
+# redémarrage de la machine. L'instance $1, lancée par nohup pendant l'installation, est d'abord arrêtée proprement.
+# Échec fermé : sans service, ou s'il ne démarre pas, arrêt avec un message.
+handover_to_systemd() {
+    local home="$1"
+    systemd_unit_present || die "service $MIT_SERVICE absent : lancer d'abord scripts/prod/bootstrap-server.sh (en root)"
+    stop_wildfly "$home"
+    log "démarrage de WildFly par systemd ($MIT_SERVICE)"
+    sudo -n /usr/bin/systemctl start "$MIT_SERVICE" \
+        || die "impossible de démarrer $MIT_SERVICE (règle sudoers de bootstrap-server.sh absente ?)"
+    wait_running "${MIT_BASE}/wildfly"
+    systemctl is-active --quiet "$MIT_SERVICE" || die "$MIT_SERVICE n'est pas actif après le démarrage"
+    log "WildFly tourne sous systemd ($MIT_SERVICE)"
+}
+
 # Télécharge l'archive $1 dans $2 et vérifie sa somme SHA-256 $3 ; arrêt si elle ne correspond pas.
 download_verified() {
     local url="$1" dest="$2" sha256="$3"
@@ -155,9 +184,9 @@ install_version() {
 }
 
 # Applique toute la configuration jboss-cli (Infrastructure as Code) à l'instance démarrée $1, pour l'environnement $2.
-# Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), add-api.cli (hôte des applications : api à la
-# racine ; iam s'y rattache sous /iam par son jboss-web.xml), api-properties.cli, iam-datasources.cli, iam-keys.cli,
-# iam-properties.cli, puis rechargement.
+# Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), hsts.cli (valeur HSTS de l'environnement),
+# add-api.cli (hôte des applications : api à la racine ; iam s'y rattache sous /iam par son jboss-web.xml),
+# api-properties.cli, iam-datasources.cli, iam-keys.cli, iam-properties.cli, puis rechargement.
 configure_wildfly() {
     local home="$1" env="$2" props tmpdir secret
     tmpdir="$(mktemp -d)"
@@ -176,7 +205,7 @@ configure_wildfly() {
     } >> "$props"
 
     local step
-    for step in tls.cli limits.cli default-host.cli add-host.cli; do
+    for step in tls.cli limits.cli default-host.cli add-host.cli hsts.cli; do
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
@@ -194,8 +223,8 @@ configure_wildfly() {
 }
 
 # Ajoute à bin/standalone.conf de l'instance $1 les options JVM du projet (une seule fois).
-# - jdk.tls.server.enableStatusRequestExtension=true : OCSP stapling ;
 # - jboss.http.port=80, jboss.https.port=443 : les prédicats des .cli testent %p = 80 ou 443.
+#   (Plus d'agrafage OCSP : Let's Encrypt a arrêté son service OCSP en 2025, voir docs/ci-cd.md.)
 #   MIT_HTTP_PORT et MIT_HTTPS_PORT ne servent qu'aux essais sur un poste où 80 ou 443 est déjà pris : sur un autre
 #   port, les prédicats %p ne s'appliquent plus (pas de redirection HTTP → HTTPS, ou pas de HSTS).
 tune_standalone_conf() {
@@ -208,7 +237,6 @@ tune_standalone_conf() {
         {
             echo
             echo '# >>> MedImage-Trust (scripts/install-wildfly.sh)'
-            echo 'JAVA_OPTS="$JAVA_OPTS -Djdk.tls.server.enableStatusRequestExtension=true"'
             printf 'JAVA_OPTS="$JAVA_OPTS -Djboss.http.port=%s -Djboss.https.port=%s"\n' "$http_port" "$https_port"
             # Mot de passe du magasin de clés d'iam (variable MEDIMAGE_IAM_KEYSTORE_PASSWORD), fichier 600 hors dépôt.
             printf 'if [ -r "%s" ]; then . "%s"; fi\n' "${MIT_IAM_DIR}/iam.env" "${MIT_IAM_DIR}/iam.env"

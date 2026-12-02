@@ -1,0 +1,11 @@
+# Valeur de l'en-tête Strict-Transport-Security de l'environnement (propriété hsts.value de <env>.properties).
+# Le filtre hsts-header est créé par default-host.cli (copie du script fourni, valeur fixe) ; ce script ne fait que
+# remplacer sa valeur, sans toucher aux scripts fournis ni à nos copies. Prod : max-age=31536000;includeSubDomains
+# (un an, pas encore preload) ; dev : valeur du script fourni.
+# Comme dans les scripts fournis, la valeur passe par « set …=`:resolve-expression(…)` », puis est mise entre
+# guillemets (même procédé que « set escaped=\"$corsRegex\" ») : elle contient des points-virgules. Les valeurs des
+# .properties sont écrites sans espace après « ; » (forme équivalente, RFC 6797 §6.1) : le traitement d'une valeur
+# avec espaces par « set » n'a pas été vérifié.
+set hsts=`:resolve-expression(expression="${hsts.value}")`
+set hstsQuoted=\"$hsts\"
+/subsystem=undertow/configuration=filter/response-header=hsts-header:write-attribute(name=header-value,value=$hstsQuoted)

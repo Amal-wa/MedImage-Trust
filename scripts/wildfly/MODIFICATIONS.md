@@ -74,6 +74,7 @@ Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que la cor
 |---|---|
 | `tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron en TLSv1.3 seulement, sur l'écouteur HTTPS |
 | `limits.cli` | `max-post-size` et `read-timeout` de l'écouteur HTTPS ; `managed-executor-service` `medimage-imaging` |
+| `hsts.cli` | remplace la valeur du filtre `hsts-header` (créé par `default-host.cli`, valeur fixe du script fourni) par `hsts.value` de l'environnement ; `default-host.cli` reste inchangé |
 | `api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |
 | `dev.properties`, `prod.properties` | toutes les propriétés lues par les `.cli` |
 | `versions.properties` | version de WildFly épinglée et sa somme SHA-256 |

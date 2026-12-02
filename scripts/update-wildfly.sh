@@ -9,6 +9,9 @@
 # 3. si tout passe : bascule du lien symbolique $MIT_BASE/wildfly ; sinon : arrêt de la nouvelle instance et
 #    redémarrage de l'ancienne.
 # Tout est journalisé dans $MIT_BASE/logs/update-wildfly.log.
+# En prod, lancer depuis la version active (/opt/medimage/current/scripts) : l'instance active, servie par le service
+# systemd medimage-wildfly, est arrêtée par jboss-cli (:shutdown, sortie propre : systemd ne la relance pas), puis la
+# nouvelle instance (ou l'ancienne en cas d'échec) repasse sous systemd.
 #
 # Somme de contrôle : le projet WildFly ne publie qu'une somme SHA-1 (.sha1) à côté de l'archive ; elle est vérifiée,
 # puis la somme SHA-256 est calculée et journalisée pour être reportée dans scripts/wildfly/versions.properties.
@@ -53,6 +56,10 @@ rollback() {
     log "échec : retour à WildFly ${OLD_VERSION}"
     stop_wildfly "$new_home"
     start_wildfly "$OLD_HOME"
+    # Prod : l'ancienne instance (lien inchangé) repasse sous systemd.
+    if [[ "$ENV_NAME" == "prod" ]]; then
+        handover_to_systemd "$OLD_HOME"
+    fi
     die "mise à jour annulée ; WildFly ${OLD_VERSION} est de nouveau actif ($OLD_HOME)"
 }
 
@@ -96,6 +103,10 @@ main() {
     rm -f "$archive"
 
     ln -sfn "$new_home" "$CURRENT_LINK"
+    # Prod : la nouvelle instance, lancée par nohup, passe sous systemd (le service suit le lien).
+    if [[ "$ENV_NAME" == "prod" ]]; then
+        handover_to_systemd "$new_home"
+    fi
     log "bascule réussie : ${CURRENT_LINK} → ${new_home} (WildFly ${new_version})"
     log "l'ancienne installation reste disponible pour un retour manuel : $OLD_HOME"
 }

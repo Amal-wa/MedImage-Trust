@@ -11,7 +11,9 @@ WildFly 42 sert lui-même la PWA et les deux WAR par des hôtes virtuels Underto
 api et iam partagent un hôte (prompt 13) : émetteur `https://<domaine>/iam`, et les cookies `__Secure-Fgp` et
 `__Host-mit-refresh` n'ont pas d'attribut `Domain`. Écart avec le dossier v2.6 (§7.1), qui prévoit un hôte `iam`.
 
-`MIT_DOMAIN` est un nom deSEC en `*.dedyn.io` (deSEC gère les enregistrements CAA et le défi DNS-01).
+`MIT_DOMAIN` est le domaine de prod, `medimage-trust.dev`, dont la zone DNS est gérée par Cloudflare (enregistrements,
+CAA, DNSSEC, défi DNS-01). Il n'y a pas d'hôte `iam.` en prod : iam est servi sous `/iam` sur l'hôte d'api.
+Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-en-production.md).
 
 ## Fichiers
 
@@ -20,6 +22,7 @@ api et iam partagent un hôte (prompt 13) : émetteur `https://<domaine>/iam`, e
 | `wildfly/fournis/*.cli` | les trois scripts de base fournis, **jamais modifiés** (sommes figées dans `wildfly/fournis.sha256`) |
 | `wildfly/default-host.cli`, `add-host.cli`, `add-api.cli` | nos copies, avec une seule correction (CORS avec cookies) : voir [`wildfly/MODIFICATIONS.md`](wildfly/MODIFICATIONS.md) |
 | `wildfly/tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron, **TLSv1.3 seulement**, sur l'écouteur HTTPS |
+| `wildfly/hsts.cli` | valeur de `Strict-Transport-Security` de l'environnement (`hsts.value` : prod `max-age=31536000;includeSubDomains`, dev valeur des scripts fournis) |
 | `wildfly/limits.cli` | `max-post-size` (81 Mio) et `read-timeout` (120 s) de l'écouteur HTTPS ; pool `medimage-imaging` (4 fils, file de 20, délai de 30 s) |
 | `wildfly/api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |
 | `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises (prompt 13) |
@@ -30,7 +33,12 @@ api et iam partagent un hôte (prompt 13) : émetteur `https://<domaine>/iam`, e
 | `dev/iam-keys.sh`, `dev/iam-keys.ps1` | magasin de clés d'iam de **développement** dans `.dev/iam/` (ignoré par git, vérifié avant d'écrire) |
 | `wildfly/dev.properties`, `prod.properties` | toutes les propriétés des `.cli` ; en prod, `@MIT_DOMAIN@` est remplacé à l'exécution |
 | `wildfly/versions.properties` | version de WildFly épinglée (42.0.0.Final) et sa somme SHA-256 |
-| `lib/common.sh` | fonctions communes (journal, jboss-cli, démarrage, configuration, téléchargement vérifié) |
+| `lib/common.sh` | fonctions communes (journal, jboss-cli, démarrage, configuration, téléchargement vérifié, passage au service systemd en prod) |
+| `lib/prod-checks.sh` | contrôles de prod communs au serveur et au runner : chaîne, SAN, expiration, CAA, DNSSEC |
+| `prod/bootstrap-server.sh` | préparation d'un serveur Ubuntu 24.04 neuf (root, une fois, idempotent) : voir [`docs/mise-en-production.md`](../docs/mise-en-production.md) |
+| `prod/activate.sh <sha>` | sur le serveur : bascule `current` vers `releases/<sha>`, `deploy.sh prod`, garde 3 versions |
+| `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec, avec son test de fumée |
+| `prod/smoke-public.sh <domaine>` | test de fumée de prod par internet (runner ou poste), tableau markdown des résultats |
 | `install-wildfly.sh <env>` | installation et configuration complète |
 | `deploy.sh <env>` | déploiement des WAR et de la PWA, rechargement, test de fumée |
 | `update-wildfly.sh <env>` | mise à jour automatique de WildFly, avec retour arrière |
@@ -54,15 +62,17 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
 2. dev : génère un certificat autosigné EC P-256 pour `*.medimage.localhost` avec `keytool` (le rôle que tient mkcert
    sur un poste), et exporte `tls/medimage-dev.crt` (curl) et `tls/truststore.p12` (Java) ; prod : convertit le
    certificat Let's Encrypt en PKCS#12 ;
-3. ajoute à `bin/standalone.conf` : `-Djdk.tls.server.enableStatusRequestExtension=true` (OCSP stapling),
-   `-Djboss.http.port=80` et `-Djboss.https.port=443` ;
+3. ajoute à `bin/standalone.conf` : `-Djboss.http.port=80` et `-Djboss.https.port=443` (plus d'agrafage OCSP : fin
+   d'OCSP chez Let's Encrypt, voir `docs/ci-cd.md`) ;
 4. prépare iam dans `$MIT_BASE/iam` (700, fichiers 600, hors dépôt) : mot de passe du magasin de clés, mots de passe
    des comptes de base (aléatoires en dev ; `MEDIMAGE_DB_API_PASSWORD` et `MEDIMAGE_DB_IAM_PASSWORD` en prod), `iam.env`
    lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
    `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ;
-5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin),
+5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin), `hsts.cli`,
    `add-api.cli` (hôte des applications), `api-properties.cli`, `iam-datasources.cli`, `iam-keys.cli`,
-   `iam-properties.cli`, et recharge.
+   `iam-properties.cli`, et recharge ;
+6. prod : arrête l'instance lancée par `nohup` et confie WildFly au service systemd `medimage-wildfly` (créé par
+   `prod/bootstrap-server.sh`), qui le redémarre après un redémarrage de la machine.
 
 `deploy.sh` déploie `api-1.0.war` et `iam-1.0.war` (`deploy --force`), copie `frontend/dist/` dans le site www (ou
 publie une page de remplacement signalée comme telle), recharge, puis vérifie et **échoue au premier écart** :
@@ -72,11 +82,14 @@ publie une page de remplacement signalée comme telle), recharge, puis vérifie 
 | poignée de main brute, avant tout curl : `openssl s_client -connect 127.0.0.1:443 -servername api.<domaine> -tls1_3` (prod : `api.<domaine>:443`) | `Protocol : TLSv1.3`, `New, TLSv1.3, Cipher is TLS_…` et un sujet de certificat contenant le domaine ; sinon la sortie d'openssl est affichée et le déploiement s'arrête |
 | `https://api.<domaine>/api/health`, `https://<domaine>/api/health`, `https://<domaine>/iam/health` | `{"status":"UP"}` (api et iam sur le même hôte) |
 | `https://<domaine>/iam/.well-known/jwks.json` | `200`, au moins une clé Ed25519 dont le `kid` est un identifiant `k4.pid`, aucun champ `d`, `Cache-Control: public, max-age=300` |
-| en-têtes | `Strict-Transport-Security` (api, www) ; `Cache-Control: no-store` (`/api/health`, `/iam/health`) ; sur api, iam, www et admin : `X-Content-Type-Options: nosniff`, ni `X-Powered-By` ni `Server` (durcissements, voir `wildfly/MODIFICATIONS.md`) |
+| en-têtes | `Strict-Transport-Security` **exactement** égal à `hsts.value` de `<env>.properties` (api, domaine nu, www, admin) ; `Cache-Control: no-store` (`/api/health`, `/iam/health`) ; sur api, iam, www et admin : `X-Content-Type-Options: nosniff`, ni `X-Powered-By` ni `Server` (durcissements, voir `wildfly/MODIFICATIONS.md`) |
 | `http://api.<domaine>/…` | redirection vers `https://` |
 | TLS | 1.2 refusé (curl et `openssl s_client -tls1_2`), 1.3 négocié |
 | `GET https://api.<domaine>/api/whoami` sans jeton | `401` en `application/problem+json`, sans trace d'appel ; un `404` (endpoint du prompt 12 pas encore livré) donne seulement l'avertissement « endpoint whoami absent (prompt 12) », toute autre réponse échoue (`TODO(prompt-12)` : rendre le contrôle strict) |
-| prod seulement | `dig CAA <domaine>` contient `letsencrypt.org` ; `openssl s_client -status` montre `OCSP Response Status: successful` |
+| prod seulement (`lib/prod-checks.sh`) | chaîne vérifiée contre le magasin système (`openssl s_client -verify_return_error -verify_hostname`, api et domaine nu) ; SAN `<domaine>` et `*.<domaine>` ; expiration à plus de 14 jours ; CAA : toutes les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` ; DNSSEC validé (drapeau `ad` de 1.1.1.1). Remplace le contrôle OCSP (fin d'OCSP chez Let's Encrypt, voir `docs/ci-cd.md`) |
+
+En prod, `scripts/prod/smoke-public.sh` refait depuis le runner, par internet, les contrôles visibles d'un client
+(santé, jeu de clés, HSTS, TLS, redirection, chaîne, SAN, expiration, CAA, DNSSEC) ; voir `docs/ci-cd.md`.
 
 `update-wildfly.sh` lit la dernière version publiée sur l'API GitHub de `wildfly/wildfly`. Si elle est plus récente :
 téléchargement, contrôle de la somme SHA-1 publiée par le projet (seule somme publiée) et calcul de la SHA-256 à
@@ -129,8 +142,10 @@ sudo setcap 'cap_net_bind_service=+ep' "$JAVA_HOME/bin/java"
 echo "$JAVA_HOME/lib" | sudo tee /etc/ld.so.conf.d/medimage-java.conf && sudo ldconfig
 ```
 
-En prod, un service systemd avec `AmbientCapabilities=CAP_NET_BIND_SERVICE` donne le même résultat sans toucher au
-binaire.
+En prod, `prod/bootstrap-server.sh` fait les deux : `setcap` (comme ici, pour le premier lancement par
+`install-wildfly.sh`, et reposé par un crochet APT après chaque mise à jour du JDK) et, dans le service systemd
+`medimage-wildfly`, `AmbientCapabilities=CAP_NET_BIND_SERVICE` avec `CapabilityBoundingSet` réduit à cette seule
+capacité (valable même sous `NoNewPrivileges=yes`).
 
 Sur un poste où 80 ou 443 est déjà pris (par exemple par `http.sys` sous Windows), `MIT_HTTP_PORT` et
 `MIT_HTTPS_PORT` (défaut 80 et 443), lus par `install-wildfly.sh`, décalent les ports pour un essai local. Les
@@ -154,35 +169,11 @@ navigateur pour éviter l'avertissement.
 
 ## Ce qui reste manuel en prod
 
-1. **Domaine deSEC** : créer `<nom>.dedyn.io` sur https://desec.io, puis les enregistrements `www`, `api`, `iam`,
-   `admin` (A/AAAA vers l'adresse du serveur). Créer un jeton d'API deSEC limité à ce domaine ; il sert uniquement au
-   défi DNS-01, fourni par le secret `DESEC_TOKEN`, **jamais écrit dans le dépôt**.
-2. **CAA** (seule Let's Encrypt peut émettre pour le domaine), trois enregistrements sur le domaine :
-
-   ```
-   <domaine>.  CAA  0 issue     "letsencrypt.org"
-   <domaine>.  CAA  0 issuewild "letsencrypt.org"
-   <domaine>.  CAA  0 iodef     "mailto:<adresse de l'équipe>"
-   ```
-
-   Vérification : `dig CAA <domaine> +short` doit afficher les trois lignes (le test de fumée de prod vérifie
-   `letsencrypt.org`).
-3. **Certificat Let's Encrypt wildcard avec `--must-staple`**, par le défi DNS-01 de deSEC (certbot et le greffon
-   `certbot-dns-desec`, à installer sur le serveur) :
-
-   ```
-   umask 077
-   printf 'dns_desec_token = %s\n' "$DESEC_TOKEN" > /root/.secrets/desec.ini   # fichier 600, hors dépôt
-   certbot certonly --authenticator dns-desec --dns-desec-credentials /root/.secrets/desec.ini \
-       -d "*.${MIT_DOMAIN}" -d "${MIT_DOMAIN}" --must-staple --key-type ecdsa \
-       --agree-tos -m "<adresse de l'équipe>" --non-interactive
-   ```
-
-   Le certificat est écrit dans `/etc/letsencrypt/live/${MIT_DOMAIN}/` ; `install-wildfly.sh prod` le convertit en
-   PKCS#12. Au renouvellement (crochet `--deploy-hook` de certbot), relancer la conversion puis `:reload`.
-   **Non vérifié ici** : le nom exact des options du greffon deSEC dépend de sa version ; vérifier `certbot plugins`.
-4. **Premier lancement** sur le serveur : `MIT_DOMAIN=<nom>.dedyn.io scripts/install-wildfly.sh prod`, puis le job
-   `deploy-prod` de `cd.yml` (approbation manuelle) pour les livraisons.
+Toute la procédure, dans l'ordre, est dans [`docs/mise-en-production.md`](../docs/mise-en-production.md) :
+enregistrements DNS, CAA et DNSSEC chez Cloudflare ; clé SSH de déploiement ; `prod/bootstrap-server.sh` (mises à
+jour, JDK 25, utilisateur `deploy`, SSH durci, `fail2ban`, certificat Let's Encrypt par DNS-01 Cloudflare en ECDSA
+P-256 sans `--must-staple`, crochet de renouvellement sans coupure, service systemd) ; vérification hors bande de la
+clé d'hôte ; secrets et variables GitHub ; premier `install-wildfly.sh prod` ; premier `deploy-prod`.
 
 ## Limites connues
 
@@ -190,4 +181,4 @@ navigateur pour éviter l'avertissement.
   écrit en clair dans `standalone.xml` par la référence d'identifiant Elytron. Amélioration possible : un credential
   store Elytron, comme pour la KEK.
 - `default-host.cli` (script fourni) n'est pas idempotent : `install-wildfly.sh` part toujours d'une installation neuve.
-- WildFly est lancé par `nohup` (runner, poste de dev) ; en prod, préférer un service systemd.
+- WildFly est lancé par `nohup` (runner, poste de dev) ; en prod, par le service systemd `medimage-wildfly`.
