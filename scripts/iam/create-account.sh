@@ -18,7 +18,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WAR="${IAM_WAR:-$ROOT/middleware/iam/target/iam-1.0.war}"
 : "${PG_JDBC_JAR:?PG_JDBC_JAR requis (pilote JDBC PostgreSQL)}"
-: "${IAM_KEYSTORE:?IAM_KEYSTORE requis (magasin PKCS#12 d'iam)}"
+: "${IAM_KEYSTORE:?IAM_KEYSTORE requis (magasin PKCS#12 du module iam)}"
 : "${MEDIMAGE_IAM_KEYSTORE_PASSWORD:?MEDIMAGE_IAM_KEYSTORE_PASSWORD requis}"
 JAVA="java"
 JAR="jar"

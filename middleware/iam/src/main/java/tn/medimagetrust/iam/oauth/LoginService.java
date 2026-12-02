@@ -47,6 +47,17 @@ import java.util.regex.Pattern;
  * condensat de l'identifiant). Seul le ralentissement par IP a une réponse propre (429), qui ne dit rien d'un
  * compte.</p>
  *
+ * <p><b>Décision à refus par défaut.</b> {@code decide} part d'un refus. Le compte est toujours cherché (un
+ * identifiant absent ou mal formé cherche une valeur qu'aucun compte ne peut porter), Argon2id est toujours calculé
+ * une fois (sur le condensat du compte, ou sur une entrée factice), et seul le chemin où la requête OAuth est
+ * recevable, le compte n'est pas en attente, le mot de passe et le second facteur sont justes, passe à l'accord.
+ * Aucun retour anticipé ne saute une vérification. Seuls deux refus précèdent tout calcul, parce qu'ils ne dépendent
+ * que de la requête et protègent contre le déni de service : adresse IP ralentie (429), longueur hors de 12 à 128.</p>
+ *
+ * <p><b>Requête non recevable</b> (client, {@code redirect_uri} ou PKCE invalides, décidé par l'appelant) : même
+ * calcul, refus générique, aucun second facteur consommé, aucun compteur du compte modifié ; échec pour l'adresse
+ * IP.</p>
+ *
  * <p><b>Second facteur obligatoire pour tous les rôles</b> (dossier v2.6, SEC02 : « mot de passe et second facteur
  * TOTP pour tous les rôles ») : un compte sans TOTP est refusé. Le TOTP est créé avec le compte ; la première
  * connexion le confirme par un premier code juste.</p>
@@ -78,6 +89,8 @@ public final class LoginService {
     public static final List<String> AMR_RECOVERY = List.of("pwd", "mfa");
 
     private static final Pattern LOGIN = Pattern.compile("[a-z0-9][a-z0-9._-]{2,63}");
+    /** Identifiant cherché quand la saisie est absente ou mal formée : aucun compte ne peut le porter (CHECK SQL). */
+    private static final String NO_LOGIN = "";
 
     private final IamStore store;
     private final PasswordHasher hasher;
@@ -100,6 +113,15 @@ public final class LoginService {
     }
 
     /**
+     * Connexion par identifiant, pour une requête recevable.
+     *
+     * @see #login(String, String, String, String, String, boolean)
+     */
+    public Result login(String login, String password, String totp, String recoveryCode, String clientIp) {
+        return login(login, password, totp, recoveryCode, clientIp, true);
+    }
+
+    /**
      * Connexion par identifiant.
      *
      * @param login          identifiant de connexion
@@ -107,24 +129,24 @@ public final class LoginService {
      * @param totp           code TOTP à 6 chiffres, ou null
      * @param recoveryCode   code de secours, ou null (utilisé si {@code totp} est absent)
      * @param clientIp       adresse du client ({@code iam.throttle.ClientAddress})
+     * @param admissible     vrai si la requête OAuth qui porte la connexion est valide (client, {@code redirect_uri},
+     *                       PKCE) ; faux : même calcul, puis refus
      */
-    public Result login(String login, String password, String totp, String recoveryCode, String clientIp) {
+    public Result login(String login, String password, String totp, String recoveryCode, String clientIp,
+                        boolean admissible) {
         Instant now = clock.instant();
         Optional<Duration> ipWait = ipThrottle.waitRemaining(clientIp, now);
         if (ipWait.isPresent()) {
-            return new Result.IpThrottled(ipWait.get());
+            return new Result.IpThrottled(ipWait.get()); // avant tout calcul : protection contre le déni de service
         }
         byte[] input = PasswordPolicy.hashInput(password);
         if (input == null) {
-            return badLength(clientIp, now);
+            return badLength(clientIp, now); // ne dépend que de la saisie : refus sans Argon2id (décision documentée)
         }
         try {
-            Optional<Account> account = login != null && LOGIN.matcher(login).matches()
-                    ? store.findAccountByLogin(login) : Optional.empty();
-            if (account.isEmpty()) {
-                return unknown(login, clientIp, now);
-            }
-            return verify(account.get(), input, totp, recoveryCode, clientIp, now);
+            String wellFormed = login != null && LOGIN.matcher(login).matches() ? login : NO_LOGIN;
+            Optional<Account> account = store.findAccountByLogin(wellFormed); // toujours cherché
+            return decide(account, String.valueOf(login), input, totp, recoveryCode, clientIp, now, admissible);
         } finally {
             Arrays.fill(input, (byte) 0);
         }
@@ -144,10 +166,7 @@ public final class LoginService {
         }
         try {
             Optional<Account> account = store.findAccount(accountId);
-            if (account.isEmpty()) {
-                return unknown(accountId.toString(), clientIp, now);
-            }
-            return verify(account.get(), input, totp, recoveryCode, clientIp, now);
+            return decide(account, accountId.toString(), input, totp, recoveryCode, clientIp, now, true);
         } finally {
             Arrays.fill(input, (byte) 0);
         }
@@ -160,46 +179,56 @@ public final class LoginService {
         return new Result.Refused();
     }
 
-    private Result unknown(String login, String clientIp, Instant now) {
-        hasher.dummyVerify();
-        String key = loginKey(login);
-        if (unknownThrottle.waitRemaining(key, now).isEmpty()) {
-            unknownThrottle.failure(key, now);
-        }
-        ipThrottle.failure(clientIp, now);
-        record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
-        return new Result.Refused();
-    }
+    /**
+     * Décision unique, à refus par défaut. Toutes les vérifications sont faites (Argon2id une fois, sur le compte ou
+     * sur une entrée factice) ; seul le chemin où tout est valide passe à l'accord.
+     */
+    private Result decide(Optional<Account> found, String login, byte[] input, String totp, String recoveryCode,
+                          String clientIp, Instant now, boolean admissible) {
+        Account account = found.orElse(null);
+        // Un seul Argon2id : PHC du compte, ou PHC nul (compte inconnu) qui calcule l'entrée factice au même coût.
+        PasswordHasher.Verification v = hasher.verify(input, account == null ? null : account.passwordPhc());
+        boolean waiting = account != null && ThrottlePolicy.waitRemaining(account.throttle(), now).isPresent();
+        boolean passwordOk = account != null && v.matches();
+        boolean eligible = admissible && passwordOk && !waiting;
+        // Second facteur seulement pour une requête recevable avec le bon mot de passe : rien n'est consommé sinon.
+        List<String> amr = eligible ? secondFactor(account, totp, recoveryCode, now) : null;
+        boolean granted = eligible && amr != null;
 
-    private Result verify(Account account, byte[] input, String totp, String recoveryCode, String clientIp,
-                          Instant now) {
-        boolean waiting = ThrottlePolicy.waitRemaining(account.throttle(), now).isPresent();
-        PasswordHasher.Verification v = hasher.verify(input, account.passwordPhc());
-        if (waiting) {
+        Result decision = new Result.Refused(); // par défaut : refus
+        if (granted) {
+            if (v.needsRehash()) {
+                // Paramètres stockés plus faibles que les paramètres courants : condensat recalculé (seul moment où
+                // le serveur dispose du mot de passe).
+                store.updatePassword(account.id(), hasher.hash(input));
+            }
+            store.saveThrottle(account.id(), ThrottlePolicy.onSuccess());
+            ipThrottle.success(clientIp);
+            boolean written = record(AuditEventType.LOGIN_SUCCESS, account.id().toString(), AuditOutcome.SUCCESS,
+                    "amr_" + String.join("_", amr));
+            decision = written ? new Result.Success(account, now, amr) : new Result.Unavailable();
+        } else {
             ipThrottle.failure(clientIp, now);
-            record(AuditEventType.LOGIN_FAILURE, account.id().toString(), AuditOutcome.FAILURE, "throttled");
-            return new Result.Refused();
+            String actor = account == null ? null : account.id().toString();
+            if (!admissible) {
+                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "invalid_request");
+            } else if (account == null) {
+                String key = loginKey(login);
+                if (unknownThrottle.waitRemaining(key, now).isEmpty()) {
+                    unknownThrottle.failure(key, now);
+                }
+                record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
+            } else if (waiting) {
+                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "throttled");
+            } else if (!passwordOk) {
+                store.saveThrottle(account.id(), ThrottlePolicy.onFailure(account.throttle(), now));
+                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "bad_credentials");
+            } else {
+                store.saveThrottle(account.id(), ThrottlePolicy.onFailure(account.throttle(), now));
+                record(AuditEventType.MFA_FAILURE, actor, AuditOutcome.FAILURE, "mfa_refused");
+            }
         }
-        if (!v.matches()) {
-            return failure(account, clientIp, now, AuditEventType.LOGIN_FAILURE, "bad_credentials");
-        }
-        List<String> amr = secondFactor(account, totp, recoveryCode, now);
-        if (amr == null) {
-            return failure(account, clientIp, now, AuditEventType.MFA_FAILURE, "mfa_refused");
-        }
-        if (v.needsRehash()) {
-            // Paramètres stockés plus faibles que les paramètres courants : condensat recalculé (seul moment où le
-            // serveur dispose du mot de passe).
-            store.updatePassword(account.id(), hasher.hash(input));
-        }
-        store.saveThrottle(account.id(), ThrottlePolicy.onSuccess());
-        ipThrottle.success(clientIp);
-        boolean written = record(AuditEventType.LOGIN_SUCCESS, account.id().toString(), AuditOutcome.SUCCESS,
-                "amr_" + String.join("_", amr));
-        if (!written) {
-            return new Result.Unavailable();
-        }
-        return new Result.Success(account, now, amr);
+        return decision;
     }
 
     /** Second facteur : TOTP (avec anti-rejeu atomique) ou code de secours (usage unique) ; null si refusé. */
@@ -235,13 +264,6 @@ public final class LoginService {
             }
         }
         return matched >= 0 && store.useRecoveryCode(matched, now) ? AMR_RECOVERY : null;
-    }
-
-    private Result failure(Account account, String clientIp, Instant now, AuditEventType type, String reason) {
-        store.saveThrottle(account.id(), ThrottlePolicy.onFailure(account.throttle(), now));
-        ipThrottle.failure(clientIp, now);
-        record(type, account.id().toString(), AuditOutcome.FAILURE, reason);
-        return new Result.Refused();
     }
 
     private boolean record(AuditEventType type, String actor, AuditOutcome outcome, String reason) {

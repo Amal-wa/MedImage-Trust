@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
@@ -61,12 +62,47 @@ public final class PostgresSupport implements AutoCloseable {
              Statement st = c.createStatement()) {
             st.execute(read(Path.of("..", "api", "db", "001_audit_log.sql")));
             st.execute(read(Path.of("db", "001_iam.sql")));
-            for (String[] role : new String[][] {{"iam", "iam_app, app_role"}, {"api", "revocation_reader"},
-                {"admin", "iam_admin"}, {"aucun", null}}) {
-                String name = role[0] + "_it_" + suffix;
-                st.execute("CREATE ROLE " + name + " LOGIN PASSWORD '" + rolePassword + "'"
-                        + (role[1] == null ? "" : " IN ROLE " + role[1]));
+            String[] prefixes = {"iam", "api", "admin", "aucun"};
+            String[][] memberOf = {{"iam_app", "app_role"}, {"revocation_reader"}, {"iam_admin"}, {}};
+            for (int i = 0; i < prefixes.length; i++) {
+                String name = prefixes[i] + "_it_" + suffix;
+                createRole(c, name, rolePassword);
+                for (String member : memberOf[i]) {
+                    grantRole(c, member, name);
+                }
             }
+        }
+    }
+
+    /**
+     * {@code CREATE ROLE} sans concaténation : nom et mot de passe passent en paramètres de requête préparée
+     * ({@code set_config}), puis le serveur les cite lui-même ({@code format} avec {@code %I} et {@code %L}).
+     */
+    private static void createRole(Connection c, String name, String password) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT set_config('medimage_it.role', ?, false), set_config('medimage_it.secret', ?, false)")) {
+            ps.setString(1, name);
+            ps.setString(2, password);
+            ps.execute();
+        }
+        try (Statement st = c.createStatement()) {
+            st.execute("DO $$ BEGIN EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', "
+                    + "current_setting('medimage_it.role'), current_setting('medimage_it.secret')); END $$");
+            st.execute("SELECT set_config('medimage_it.secret', '', false)");
+        }
+    }
+
+    /** {@code GRANT membre TO rôle}, mêmes règles que {@link #createRole}. */
+    private static void grantRole(Connection c, String member, String role) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT set_config('medimage_it.member', ?, false), set_config('medimage_it.role', ?, false)")) {
+            ps.setString(1, member);
+            ps.setString(2, role);
+            ps.execute();
+        }
+        try (Statement st = c.createStatement()) {
+            st.execute("DO $$ BEGIN EXECUTE format('GRANT %I TO %I', current_setting('medimage_it.member'), "
+                    + "current_setting('medimage_it.role')); END $$");
         }
     }
 

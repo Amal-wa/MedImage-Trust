@@ -130,6 +130,13 @@ mêmes compteurs (en mémoire, par condensat). Pendant l'attente, tout essai re�
   sans Domain), rotation à chaque usage ; famille fermée après 15 min d'inactivité et 8 h au plus.
 - Code d'autorisation réutilisé : refus et révocation de ce qu'il a émis ; jeton de rafraîchissement réutilisé :
   révocation de toute la famille et des jetons d'accès qu'elle a émis (RFC 9700).
+- Décision à refus par défaut (`LoginService.decide`, `OAuthService` : `CodeDecision`, `TokenDecision`) : tous les
+  contrôles sont faits, sans retour anticipé qui en saute un ; le code ou les jetons ne sont émis qu'après un accord.
+  À `/oauth/authorize`, la connexion est vérifiée même si le client, la `redirect_uri` ou PKCE sont invalides
+  (Argon2id une fois, second facteur non consommé, refus `invalid_request`) ; la redirection part de la
+  `redirect_uri` de la configuration. À `/oauth/token`, un code ou un jeton de rafraîchissement bien formé est
+  toujours consommé : un essai faux le rend inutilisable ; un jeton de rafraîchissement présenté avec un autre
+  client (ou sans client) révoque sa famille.
 
 ## Clés (Elytron)
 
@@ -166,6 +173,7 @@ requête : une source absente fait refuser les opérations, sans bloquer le dép
 | `ThrottleTest` | 1, 2, 4, 8, 15 min ; fenêtre de 5 min ; IP isolée ; adresse de la connexion |
 | `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe |
 | `EndToEndTest` | chaîne complète et tous les refus génériques ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
+| `BypassAttemptsTest` | une méthode par alerte CodeQL `java/user-controlled-bypass` de la PR #27 : paramètres absents, vides, en double, autre casse, compte inconnu ou en attente, second facteur absent, code, verifier, `redirect_uri`, client et cookie modifiés : aucun code ni jeton ; TOTP non consommé par une requête invalide ; code et jeton consommés par un essai faux |
 | `JdbcPostgresTest` (groupe `postgres`) | PostgreSQL 18 réel : droits, anti-rejeu concurrent, codes, familles, révocation, audit chaîné |
 | `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13 d'iam |
 

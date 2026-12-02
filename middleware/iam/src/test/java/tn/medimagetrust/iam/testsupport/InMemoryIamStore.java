@@ -103,6 +103,16 @@ public final class InMemoryIamStore implements IamStore {
         return true;
     }
 
+    /** Nombre de codes d'autorisation émis (tests de contournement : aucun code sans connexion complète). */
+    public synchronized int authCodeCount() {
+        return codes.size();
+    }
+
+    /** Nombre de jetons de rafraîchissement émis (tests de contournement : aucun jeton sans échange valide). */
+    public synchronized int refreshTokenCount() {
+        return refresh.size();
+    }
+
     @Override
     public synchronized void insertAuthCode(AuthCode code) {
         codes.put(key(code.codeHash()), code);
