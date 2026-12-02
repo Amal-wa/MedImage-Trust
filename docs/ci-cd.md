@@ -24,8 +24,8 @@ flowchart LR
 
     subgraph CD["cd.yml"]
         dev["deploy-dev (runner)<br/>install-wildfly.sh dev<br/>deploy.sh dev + test de fumée<br/>banc de charge, ZAP baseline"]
-        prod["deploy-prod<br/>environnement prod : approbation<br/>SSH puis deploy.sh prod"]
-        dev -- "lancement manuel prod" --> prod
+        prod["deploy-prod<br/>environnement prod : approbation<br/>NSG ouvert juste à temps, SSH<br/>releases/&lt;sha&gt;, deploy.sh prod,<br/>test de fumée public, retour arrière"]
+        dev -- "WAR testés (artefact wars)<br/>en attente d'approbation" --> prod
     end
 ```
 
@@ -53,7 +53,8 @@ flowchart LR
 | Objectif SRE : p95 < 2 s (SEC-R02), aucune requête suspendue > 10 s | `deploy-dev` : `LoadBench` (500 + 200 requêtes à 20 en parallèle, rafale de 200), tas du serveur avant et après | oui |
 | Scan dynamique | `deploy-dev` : ZAP baseline sur api et www (`.zap/rules.tsv`) | règles `FAIL` seulement |
 | Journaux en cas d'échec | `deploy-dev` : artefact `journaux-wildfly` | — |
-| Mise en production contrôlée | `deploy-prod` : environnement `prod` avec relecteurs obligatoires, SSH à hôte vérifié | oui |
+| Mise en production contrôlée | `deploy-prod` : environnement `prod` avec relecteurs obligatoires (branche `main`), mêmes WAR que dev (sommes SHA-256), SSH ouvert juste à temps dans le NSG Azure, clé d'hôte vérifiée, version dans `/opt/medimage/releases/<sha>/` | oui |
+| Test de fumée de prod (serveur et internet) | `deploy.sh prod` sur le serveur, puis `scripts/prod/smoke-public.sh` depuis le runner : santé, jeu de clés d'iam, HSTS exact, TLS 1.3, TLS 1.2 refusé, chaîne, SAN, expiration > 14 jours, CAA, DNSSEC | oui ; échec → retour arrière automatique (`scripts/prod/rollback.sh`), job en échec |
 | Mise à jour de WildFly sans perte de configuration | `scripts/update-wildfly.sh` (manuel ou tâche planifiée sur le serveur) | — |
 
 Commandes locales équivalentes :
@@ -96,7 +97,7 @@ exige avant de lire `skip`), et seul api le réactive.
 Maven Central limite le débit des clients (réponses `429 Too Many Requests`). Les mesures suivantes réduisent le
 nombre de requêtes sans affaiblir l'intégrité des artefacts.
 
-- **Cache** : chaque job qui lance Maven (`build`, `sbom`, `attack-bench`, `corpus`, `deploy-dev`, `deploy-prod`) utilise
+- **Cache** : chaque job qui lance Maven (`build`, `sbom`, `attack-bench`, `corpus`, `deploy-dev`) utilise
   `actions/setup-java` avec `cache: maven`. La clé est le condensat de tous les `pom.xml` (comportement par défaut de
   setup-java) ; le cache est restauré au début du job et enregistré à la fin s'il n'existait pas.
 - **Un seul enregistrement par clé** : setup-java n'enregistre le cache que pour le premier job terminé avec cette clé.
@@ -280,12 +281,155 @@ Settings › Environments :
 
 | Nom | Type | Contenu |
 |---|---|---|
-| `PROD_HOST` | secret | nom ou adresse du serveur |
-| `PROD_USER` | secret | utilisateur de déploiement (non root, propriétaire de `/opt/medimage`) |
-| `PROD_SSH_KEY` | secret | clé privée ed25519 dédiée au déploiement, sans phrase de passe, autorisée seulement pour cet utilisateur |
-| `PROD_KNOWN_HOSTS` | secret | sortie de `ssh-keyscan -t ed25519 <serveur>`, vérifiée hors bande (empreinte) |
-| `MIT_DOMAIN` | variable | domaine deSEC, par exemple `medimage.dedyn.io` (pas un secret) |
+| `PROD_HOST` | secret | adresse IP publique du serveur (ou son nom), exactement celle de `PROD_KNOWN_HOSTS` |
+| `PROD_USER` | secret | `deploy` (non root, sans sudo général, propriétaire de `/opt/medimage`) |
+| `PROD_SSH_KEY` | secret | clé privée ed25519 dédiée au déploiement, sans phrase de passe, jamais réutilisée ailleurs |
+| `PROD_KNOWN_HOSTS` | secret | ligne `<PROD_HOST> ssh-ed25519 <clé>` affichée par `bootstrap-server.sh`, empreinte vérifiée hors bande |
+| `MIT_DOMAIN` | variable | `medimage-trust.dev` (pas un secret ; seul endroit qui fixe le domaine de prod) |
+| `AZURE_CLIENT_ID` | variable | identifiant de l'application Entra ID de déploiement (pas un secret) |
+| `AZURE_TENANT_ID` | variable | locataire Entra ID |
+| `AZURE_SUBSCRIPTION_ID` | variable | abonnement Azure |
+| `AZURE_RESOURCE_GROUP` | variable | groupe de ressources de la VM |
+| `AZURE_NSG_NAME` | variable | nom du groupe de sécurité réseau (NSG) de la VM |
 
 Tant qu'une de ces valeurs manque, `deploy-prod` s'arrête proprement avec l'annonce « prod non configurée », sans
-échec. Le jeton deSEC (`DESEC_TOKEN`) ne sert qu'au défi DNS-01 de certbot **sur le serveur** : il n'est ni dans le
-dépôt ni dans GitHub (voir `scripts/README.md`, « Ce qui reste manuel en prod »).
+échec. Une valeur présente mais mal formée (domaine, utilisateur, hôte, ligne d'hôte connu) fait échouer le job.
+
+**Jeton Cloudflare.** Il ne sert qu'au défi DNS-01 de certbot, **sur le serveur** (`/root/.secrets/cloudflare.ini`,
+600, créé à la main). `deploy-prod` ne le lit pas. Une fois le jeton posé sur le serveur, supprimer le secret GitHub
+`CERTBOT_DNS01_MEDIMAGE_TRUST_PROD` de l'environnement `production` (Settings › Environments › production › Environment
+secrets) : il n'a plus d'usage, et un secret inutile reste un secret à protéger.
+
+## Déploiement de prod (`deploy-prod`)
+
+**Déclenchement.** Après chaque `deploy-dev` réussi d'un push sur `main`, le job `deploy-prod` est créé et **attend
+l'approbation** d'un relecteur de l'environnement `prod` (rien ne part sans elle ; sans réponse, GitHub annule l'attente
+après 30 jours). Aussi à la demande : Actions › CD › Run workflow, branche `main`, `environment=prod` (dev d'abord, puis
+prod après approbation). Groupe de concurrence `deploy-prod` : un seul déploiement à la fois, et un job en attente plus
+récent remplace le précédent en attente. `deploy-dev` a son propre groupe : une approbation en attente ne bloque pas dev.
+
+**Livraison par version.** Les WAR ne sont pas reconstruits : `deploy-dev` publie ceux qu'il a testés (artefact
+`wars`, avec `wars.sha256`) ; `deploy-prod` vérifie leurs sommes sur le runner puis sur le serveur. Chaque version va
+dans `/opt/medimage/releases/<sha>/` (scripts et WAR) ; `scripts/prod/activate.sh` fait pointer `previous` vers la
+version active, bascule `current` (lien remplacé de façon atomique), lance `deploy.sh prod`, puis ne garde que les 3
+versions les plus récentes (jamais `current` ni `previous`).
+
+**Retour arrière automatique.** Si le test de fumée échoue, sur le serveur (`deploy.sh prod`) ou depuis le runner
+(`smoke-public.sh`), le job lance `scripts/prod/rollback.sh <sha>` : `current` revient à `previous`, la version
+précédente est redéployée avec ses propres scripts et WAR, son test de fumée est relancé (serveur, puis runner), et la
+version en échec reste dans `releases/` avec un fichier `FAILED`. Le job finit **en échec** dans tous les cas : le
+déploiement raté reste visible. Sans version précédente (premier déploiement), ou si la version précédente échoue aussi,
+`rollback.sh` s'arrête en erreur : intervention manuelle.
+
+**Résumé du job** (`GITHUB_STEP_SUMMARY`) : version livrée, URL, résultat de la bascule, du test de fumée public
+(tableau contrôle par contrôle), du retour arrière éventuel et de la fermeture SSH.
+
+### Test de fumée de prod : avant et après
+
+| Avant | Après |
+|---|---|
+| `deploy.sh prod` sur le serveur seulement | `deploy.sh prod` sur le serveur, **et** `smoke-public.sh` depuis le runner (internet public) |
+| HSTS présent (api, www) | HSTS **exactement** `max-age=31536000;includeSubDomains` (valeur `hsts.value` de `prod.properties`) sur api, domaine nu, www et admin |
+| `dig CAA` contient `letsencrypt.org` | CAA : au moins une étiquette `issue`, et **toutes** les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` (résolveur 1.1.1.1) |
+| `openssl s_client -status` : `OCSP Response Status: successful` | chaîne vérifiée contre le magasin système (`-verify_return_error -verify_hostname`, api et domaine nu) ; SAN `<domaine>` et `*.<domaine>` ; expiration à plus de 14 jours ; DNSSEC validé (drapeau `ad` de 1.1.1.1 pour le domaine, api, www, admin) |
+| — | depuis le runner : santé (api, domaine nu, iam), jeu de clés d'iam (Ed25519, `k4.pid`, sans `d`), redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé (openssl et curl) |
+
+Les autres contrôles de `deploy.sh` (poignée de main TLS 1.3, santé, jeu de clés, en-têtes, redirection, TLS 1.2
+refusé, `/api/whoami`) sont inchangés.
+
+### Fin de l'OCSP chez Let's Encrypt
+
+Let's Encrypt a mis fin à OCSP en 2025, selon le calendrier publié fin 2024 : demandes `--must-staple` refusées à partir
+de janvier, URL OCSP retirée des certificats en mai, service OCSP arrêté en août. Ses certificats ne s'appuient plus que
+sur les listes de révocation (CRL). Conséquences :
+
+- `--must-staple` est refusé ou n'a plus de sens : il est retiré de la commande certbot ;
+- le contrôle « `OCSP Response Status: successful` » ne pouvait plus jamais réussir : il est remplacé par les contrôles
+  ci-dessus, plus stricts sur la chaîne, le nom, la durée, l'autorité (CAA) et l'authenticité du DNS (DNSSEC) ;
+- l'option JVM `jdk.tls.server.enableStatusRequestExtension=true` (agrafage OCSP) n'est plus ajoutée par
+  `install-wildfly.sh`.
+
+### HSTS
+
+`max-age=31536000;includeSubDomains` en prod (un an, sous-domaines compris), **sans** `preload` pour l'instant :
+l'inscription à la liste de préchargement est difficile à annuler, et se fera une fois la prod stable. Le domaine de
+premier niveau `.dev` est de toute façon préchargé en entier dans les navigateurs (HTTPS obligatoire). La valeur est
+écrite sans espace après `;` (forme équivalente, RFC 6797) ; elle est posée par `scripts/wildfly/hsts.cli` à partir de
+`hsts.value` et vérifiée à l'identique par les deux tests de fumée. Dev garde la valeur des scripts fournis.
+
+## Accès SSH du runner : ouverture juste-à-temps (solution retenue)
+
+Les runners GitHub changent d'adresse à chaque job. Deux solutions étaient possibles :
+
+- (a) SSH ouvert à tout internet, clé seule, `fail2ban`, utilisateur `deploy` limité ;
+- (b) **SSH fermé en permanence**, ouvert par le job pour la seule adresse du runner, puis refermé.
+
+**Retenu : (b).** Le port 22 n'est jamais exposé à internet : ni balayage, ni essai de mot de passe, ni faille
+préalable à l'authentification de sshd exploitable de l'extérieur. Le job se connecte à Azure par OIDC (aucun secret
+Azure stocké : jeton fédéré valable quelques minutes, émis seulement pour l'environnement `prod` du dépôt), avec un rôle
+qui ne permet que de lire le NSG et d'en écrire ou supprimer les règles. Il ajoute une règle d'entrée TCP 22 pour
+`<adresse du runner>/32` (nom `github-runner-ssh-deploy`, priorité 310), déploie, puis la supprime dans une étape
+`if: always()` qui vérifie qu'elle a disparu (échec du job sinon). Les mesures de (a) restent en place en défense en
+profondeur : clé seule, `fail2ban`, `deploy` sans sudo général, `AllowUsers`, `MaxAuthTries 3`. Limite : pendant le
+job, l'adresse du runner est partagée avec d'autres clients du fournisseur ; la clé reste exigée.
+
+Commandes, une fois (PowerShell, `az` connecté au bon abonnement ; remplacer les deux premières valeurs) :
+
+```powershell
+$rg   = "<groupe de ressources de la VM>"
+$nsg  = "<nom du NSG de la VM>"
+$repo = gh repo view --json nameWithOwner -q .nameWithOwner   # <propriétaire>/MedImage-Trust
+$sub    = az account show --query id -o tsv
+$tenant = az account show --query tenantId -o tsv
+$nsgId  = az network nsg show -g $rg -n $nsg --query id -o tsv
+
+# 1. Application Entra ID et principal de service, sans secret ni certificat.
+$appId = az ad app create --display-name "medimage-trust-deploy-prod" --query appId -o tsv
+$spId  = az ad sp create --id $appId --query id -o tsv
+
+# 2. Identité fédérée : seuls les jobs de l'environnement « prod » de ce dépôt obtiennent un jeton.
+$fic = @{
+  name      = "github-environment-prod"
+  issuer    = "https://token.actions.githubusercontent.com"
+  subject   = "repo:${repo}:environment:prod"
+  audiences = @("api://AzureADTokenExchange")
+} | ConvertTo-Json
+[IO.File]::WriteAllText("$PWD\fic.json", $fic)
+az ad app federated-credential create --id $appId --parameters fic.json
+Remove-Item fic.json
+
+# 3. Rôle personnalisé : lecture du NSG, écriture et suppression de ses règles ; rien d'autre.
+$role = @{
+  Name             = "MedImage-Trust NSG SSH juste-a-temps"
+  Description      = "Ajoute et retire la regle SSH temporaire du job deploy-prod"
+  Actions          = @(
+    "Microsoft.Network/networkSecurityGroups/read",
+    "Microsoft.Network/networkSecurityGroups/securityRules/read",
+    "Microsoft.Network/networkSecurityGroups/securityRules/write",
+    "Microsoft.Network/networkSecurityGroups/securityRules/delete"
+  )
+  NotActions       = @()
+  AssignableScopes = @("/subscriptions/$sub/resourceGroups/$rg")
+} | ConvertTo-Json
+[IO.File]::WriteAllText("$PWD\role.json", $role)
+az role definition create --role-definition role.json
+Remove-Item role.json
+
+# 4. Attribution limitée au seul NSG (plus étroit que le groupe de ressources).
+az role assignment create --assignee-object-id $spId --assignee-principal-type ServicePrincipal `
+  --role "MedImage-Trust NSG SSH juste-a-temps" --scope $nsgId
+
+# 5. Valeurs des variables de l'environnement GitHub « prod ».
+"AZURE_CLIENT_ID=$appId"; "AZURE_TENANT_ID=$tenant"; "AZURE_SUBSCRIPTION_ID=$sub"
+"AZURE_RESOURCE_GROUP=$rg"; "AZURE_NSG_NAME=$nsg"
+```
+
+Règles du NSG attendues ensuite : TCP 80 et 443 depuis `Internet` ; **aucune** règle SSH depuis `Any` ou `Internet`
+(supprimer la règle `SSH` créée par défaut avec la VM) ; pour l'administration, une règle TCP 22 limitée à l'adresse
+de l'administratrice, ajoutée et retirée de la même façon, ou `az vm run-command invoke`. La priorité 310 doit être
+libre et plus prioritaire (nombre plus petit) que toute règle de refus. Si un job est interrompu brutalement, supprimer
+la règle à la main :
+
+```powershell
+az network nsg rule delete -g $rg --nsg-name $nsg -n github-runner-ssh-deploy
+```

@@ -7,12 +7,14 @@
 #   1. télécharge la version de WildFly fixée dans scripts/wildfly/versions.properties et vérifie sa somme SHA-256
 #      (arrêt si elle ne correspond pas) ;
 #   2. certificat : en dev, autosigné pour *.medimage.localhost (keytool, rôle de mkcert sur un poste) ; en prod,
-#      certificat Let's Encrypt *.${MIT_DOMAIN} déjà obtenu (voir scripts/README.md), converti en PKCS#12 ;
+#      certificat Let's Encrypt ${MIT_DOMAIN} et *.${MIT_DOMAIN} déjà obtenu par scripts/prod/bootstrap-server.sh
+#      (défi DNS-01 chez Cloudflare), converti en PKCS#12 ;
 #   3. iam : secrets (mot de passe du magasin de clés, comptes de base) et magasin PKCS#12 de dev ou de prod dans
 #      $MIT_BASE/iam (700/600, hors dépôt), créés s'ils n'existent pas ; module du pilote PostgreSQL vérifié ;
 #   4. démarre WildFly, puis applique dans l'ordre tls.cli, limits.cli, default-host.cli, add-host.cli (admin),
-#      add-api.cli (hôte des applications : api sous /api, iam sous /iam), api-properties.cli, iam-datasources.cli,
-#      iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties.
+#      hsts.cli, add-api.cli (hôte des applications : api sous /api, iam sous /iam), api-properties.cli,
+#      iam-datasources.cli, iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties ;
+#   5. prod : arrête l'instance lancée par nohup et confie WildFly au service systemd medimage-wildfly.
 #
 # Variables : MIT_BASE (défaut /opt/medimage), MIT_DOMAIN (prod), MIT_BIND (adresse publique ; défaut 127.0.0.1 en
 # dev, 0.0.0.0 en prod), MIT_FORCE=1 pour remplacer une installation existante de la même version ; en prod,
@@ -66,16 +68,25 @@ prepare_tls() {
             -keystore "${MIT_TLS_DIR}/truststore.p12" -storetype PKCS12 -storepass changeit
     else
         local live="${MIT_LETSENCRYPT_DIR:-/etc/letsencrypt/live/${DOMAIN}}"
-        [[ -f "${live}/fullchain.pem" && -f "${live}/privkey.pem" ]] \
-            || die "certificat Let's Encrypt absent dans $live (à obtenir d'abord : voir scripts/README.md)"
-        log "prod : conversion du certificat Let's Encrypt *.${DOMAIN} en PKCS#12"
-        openssl pkcs12 -export -in "${live}/fullchain.pem" -inkey "${live}/privkey.pem" -name medimage \
-            -out "$ks" -passout "file:${pass_file}"
+        if [[ -r "${live}/fullchain.pem" && -r "${live}/privkey.pem" ]]; then
+            log "prod : conversion du certificat Let's Encrypt ${DOMAIN} et *.${DOMAIN} en PKCS#12"
+            openssl pkcs12 -export -in "${live}/fullchain.pem" -inkey "${live}/privkey.pem" -name medimage \
+                -out "$ks" -passout "file:${pass_file}"
+        elif [[ -s "$ks" ]]; then
+            # Cas normal en prod : /etc/letsencrypt/live est réservé à root ; bootstrap-server.sh (puis le crochet de
+            # renouvellement de certbot) a déjà converti le certificat avec ce même mot de passe.
+            log "prod : magasin $ks déjà préparé par bootstrap-server.sh (crochet de certbot)"
+        else
+            die "certificat illisible dans $live et magasin $ks absent (lancer d'abord scripts/prod/bootstrap-server.sh)"
+        fi
     fi
     chmod 600 "$ks" "$pass_file"
 }
 
 main() {
+    if [[ "$ENV_NAME" == "prod" ]] && systemd_unit_present && systemctl is-active --quiet "$MIT_SERVICE"; then
+        die "$MIT_SERVICE est actif : l'arrêter d'abord (sudo -n /usr/bin/systemctl stop $MIT_SERVICE) ; pour une nouvelle version de WildFly, utiliser update-wildfly.sh"
+    fi
     mkdir -p "$MIT_BASE" "$MIT_LOG_DIR"
     log "installation de WildFly ${WILDFLY_VERSION} pour l'environnement ${ENV_NAME} (domaine ${DOMAIN})"
     local home
@@ -87,6 +98,10 @@ main() {
     configure_wildfly "$home" "$ENV_NAME"
     # L'instance active est désignée par un lien symbolique (bascule de update-wildfly.sh).
     ln -sfn "$home" "${MIT_BASE}/wildfly"
+    # Prod : le service systemd medimage-wildfly prend le relais (redémarrage après un arrêt de la machine).
+    if [[ "$ENV_NAME" == "prod" ]]; then
+        handover_to_systemd "$home"
+    fi
     log "WildFly ${WILDFLY_VERSION} installé et configuré ($home, lien ${MIT_BASE}/wildfly)"
 }
 

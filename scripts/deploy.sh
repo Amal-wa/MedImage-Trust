@@ -12,11 +12,15 @@ set -euo pipefail
 MIT_SCRIPT="deploy"
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=lib/prod-checks.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/prod-checks.sh"
 
 [[ $# -eq 1 ]] || die "usage : $0 <dev|prod>"
 ENV_NAME="$1"
 check_env "$ENV_NAME"
 DOMAIN="$(domain_for "$ENV_NAME")"
+# Valeur HSTS attendue : celle de <env>.properties (un seul endroit), appliquée par hsts.cli.
+HSTS_EXPECTED="$(read_prop "${MIT_CLI_DIR}/${ENV_NAME}.properties" hsts.value)"
 HOME_WF="${MIT_WILDFLY_HOME:-${MIT_BASE}/wildfly}"
 API_WAR="${MIT_API_WAR:-${MIT_REPO}/middleware/api/target/api-1.0.war}"
 IAM_WAR="${MIT_IAM_WAR:-${MIT_REPO}/middleware/iam/target/iam-1.0.war}"
@@ -86,22 +90,34 @@ check_common_headers() {
     fi
 }
 
+# Strict-Transport-Security présent une seule fois, avec exactement la valeur de <env>.properties (hsts.value).
+check_hsts() {
+    local host="$1" headers="$2" expected found
+    expected="strict-transport-security: ${HSTS_EXPECTED,,}"
+    found="$(grep '^strict-transport-security:' <<<"$headers" || true)"
+    [[ -n "$found" ]] || fail "Strict-Transport-Security absent sur $host"
+    [[ "$found" == "$expected" ]] \
+        || fail "Strict-Transport-Security sur $host : « ${found#*: } » au lieu de « ${HSTS_EXPECTED} »"
+}
+
 check_headers() {
     local api_headers iam_headers www_headers admin_headers
     api_headers="$(headers_of "https://api.${DOMAIN}/api/health")"
     iam_headers="$(headers_of "https://${DOMAIN}/iam/health")"
     www_headers="$(headers_of "https://www.${DOMAIN}/")"
     admin_headers="$(headers_of "https://admin.${DOMAIN}/")"
-    grep -q '^strict-transport-security:' <<<"$api_headers" || fail "Strict-Transport-Security absent sur api"
+    check_hsts api "$api_headers"
+    check_hsts "iam (${DOMAIN})" "$iam_headers"
+    check_hsts www "$www_headers"
+    check_hsts admin "$admin_headers"
     grep -Eq '^cache-control:.*no-store' <<<"$api_headers" || fail "Cache-Control: no-store absent sur /api/health"
     # NoStoreFilter (medimage-core) doit aussi être découvert dans iam-1.0.war.
     grep -Eq '^cache-control:.*no-store' <<<"$iam_headers" || fail "Cache-Control: no-store absent sur /iam/health"
-    grep -q '^strict-transport-security:' <<<"$www_headers" || fail "Strict-Transport-Security absent sur www"
     check_common_headers api "$api_headers"
     check_common_headers iam "$iam_headers"
     check_common_headers www "$www_headers"
     check_common_headers admin "$admin_headers"
-    log "OK : HSTS, Cache-Control: no-store (api, iam) ; nosniff, ni X-Powered-By ni Server (api, iam, www, admin)"
+    log "OK : HSTS « ${HSTS_EXPECTED} » (api, iam, www, admin), Cache-Control: no-store (api, iam) ; nosniff, ni X-Powered-By ni Server (api, iam, www, admin)"
 }
 
 # Jeu de clés publiques d'iam (prompt 13), sur l'hôte commun à api et iam : 200, au moins une clé Ed25519 dont le kid
@@ -203,12 +219,24 @@ check_whoami() {
     log "OK : /api/whoami sans jeton → 401 application/problem+json, sans trace"
 }
 
+# Contrôles de prod (scripts/lib/prod-checks.sh), à la place de l'agrafage OCSP (fin d'OCSP chez Let's Encrypt) :
+# chaîne vérifiée contre le magasin système (api et domaine nu), SAN, expiration à plus de 14 jours, CAA limité à
+# letsencrypt.org, DNSSEC validé par un résolveur validant.
 check_prod_only() {
+    local host detail
     command -v dig >/dev/null || fail "dig est requis en prod (paquet dnsutils / bind9-dnsutils)"
-    dig +short CAA "$DOMAIN" | grep -q 'letsencrypt.org' || fail "dig CAA $DOMAIN ne renvoie pas letsencrypt.org"
-    openssl s_client -connect "api.${DOMAIN}:443" -servername "api.${DOMAIN}" -status </dev/null 2>/dev/null \
-        | grep -q 'OCSP Response Status: successful' || fail "aucune réponse OCSP agrafée (openssl s_client -status)"
-    log "OK : CAA letsencrypt.org et réponse OCSP agrafée"
+    for host in "api.${DOMAIN}" "$DOMAIN"; do
+        detail="$(pc_check_chain "$host")" || fail "$detail"
+        log "OK : $detail"
+    done
+    detail="$(pc_check_san "$DOMAIN" "api.${DOMAIN}")" || fail "$detail"
+    log "OK : $detail"
+    detail="$(pc_check_expiry "api.${DOMAIN}")" || fail "$detail"
+    log "OK : $detail"
+    detail="$(pc_check_caa "$DOMAIN")" || fail "$detail"
+    log "OK : $detail"
+    detail="$(pc_check_dnssec "$DOMAIN" "api.${DOMAIN}")" || fail "$detail"
+    log "OK : $detail"
 }
 
 main() {
