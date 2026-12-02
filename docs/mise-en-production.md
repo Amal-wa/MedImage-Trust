@@ -8,12 +8,11 @@ Hôtes servis par WildFly (voir `scripts/README.md`) :
 
 | Nom | Rôle |
 |---|---|
-| `medimage-trust.dev` | api (`/api`) et iam (`/iam`) ; émetteur des jetons `https://medimage-trust.dev/iam` |
-| `api.medimage-trust.dev` | alias du même hôte (santé : `https://api.medimage-trust.dev/api/health`) |
+| `api.medimage-trust.dev` | api (santé : `https://api.medimage-trust.dev/api/health`) |
+| `iam.medimage-trust.dev` | iam, hôte distinct (dossier v2.6, §7.1) ; émetteur des jetons `https://iam.medimage-trust.dev` |
 | `www.medimage-trust.dev` | PWA |
 | `admin.medimage-trust.dev` | PWA d'administration |
-
-Il n'y a pas d'hôte `iam.` : iam est servi sous `/iam` (écart avec le dossier v2.6, §7.1, voir `scripts/README.md`).
+| `medimage-trust.dev` | domaine nu : hôte par défaut (PWA) ; ni api ni iam n'y répondent |
 
 Dans les commandes, remplacer `<IP>` par l'adresse publique de la VM, `<rg>` par son groupe de ressources, `<vm>` par
 son nom, `<admin>` par le compte d'administration de la VM, `<dépôt>` par `<propriétaire>/MedImage-Trust` (sortie
@@ -21,8 +20,8 @@ de `gh repo view --json nameWithOwner -q .nameWithOwner`).
 
 ## 1. DNS chez Cloudflare
 
-1. Dans la zone `medimage-trust.dev` (DNS › Records), créer quatre enregistrements **A** vers `<IP>`, en **nuage
-   gris** (« DNS only ») : `@`, `www`, `api`, `admin`. Le nuage orange (mandataire) est exclu : TLS doit se terminer
+1. Dans la zone `medimage-trust.dev` (DNS › Records), créer cinq enregistrements **A** vers `<IP>`, en **nuage
+   gris** (« DNS only ») : `@`, `www`, `api`, `iam`, `admin`. Le nuage orange (mandataire) est exclu : TLS doit se terminer
    sur WildFly (TLS 1.3 seul, HSTS, certificat Let's Encrypt), et le test de fumée vérifie ce certificat.
 2. SSL/TLS › Edge Certificates : **désactiver Universal SSL** (inutile en nuage gris). Cloudflare ajoute sinon ses
    propres autorités aux enregistrements CAA de la zone ; le contrôle CAA du test de fumée échoue alors, et c'est voulu.
@@ -202,15 +201,16 @@ ne peut pas être annulé automatiquement (le job le dit). Ensuite, supprimer la
 ## 7. Vérifications finales
 
 - SSL Labs : https://www.ssllabs.com/ssltest/analyze.html?d=api.medimage-trust.dev — objectif **A+** (TLS 1.3 seul,
-  HSTS d'au moins 6 mois, CAA). Refaire pour `medimage-trust.dev`, `www` et `admin`.
+  HSTS d'au moins 6 mois, CAA). Refaire pour `iam`, `medimage-trust.dev`, `www` et `admin`.
 - Security Headers : https://securityheaders.com/?q=https://www.medimage-trust.dev&followRedirects=on (et l'hôte
   d'api).
 - `curl` depuis le poste :
 
 ```powershell
 curl.exe -sS https://api.medimage-trust.dev/api/health
-curl.exe -sS https://medimage-trust.dev/iam/health
-curl.exe -sS https://medimage-trust.dev/iam/.well-known/jwks.json
+curl.exe -sS https://iam.medimage-trust.dev/health
+curl.exe -sS https://iam.medimage-trust.dev/.well-known/jwks.json
+curl.exe -sS https://iam.medimage-trust.dev/.well-known/oauth-authorization-server
 curl.exe -sSI https://www.medimage-trust.dev/ | Select-String strict-transport-security
 curl.exe -sS --tlsv1.2 --tls-max 1.2 https://api.medimage-trust.dev/api/health   # doit échouer
 ```

@@ -188,9 +188,11 @@ class EndToEndTest {
                 && refreshCookie.getDomain() == null && refreshCookie.getSameSite() == NewCookie.SameSite.STRICT,
                 "__Host-mit-refresh : HttpOnly, Secure, SameSite=Strict, Path=/, sans Domain");
         NewCookie fgpCookie = tokenResponse.getCookies().get(FingerprintCookie.NAME);
-        assertNull(fgpCookie.getDomain(), "__Secure-Fgp sans Domain (api et iam sur le même hôte)");
+        assertEquals(IamFixture.COOKIE_DOMAIN, fgpCookie.getDomain(),
+                "__Secure-Fgp avec Domain=<domaine> : posé par iam.<domaine>, il doit atteindre api.<domaine>");
         assertEquals("/", fgpCookie.getPath());
         assertTrue(fgpCookie.isSecure() && fgpCookie.isHttpOnly());
+        assertEquals(NewCookie.SameSite.STRICT, fgpCookie.getSameSite());
         assertEquals("no-store", tokenResponse.getHeaderString("Cache-Control"));
 
         // Vérification par core (aller-retour obligatoire), comme le ferait api.

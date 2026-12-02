@@ -7,12 +7,17 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.regex.Pattern;
 
 /**
  * Empreinte anti-vol de jeton (token sidejacking, OWASP) : à l'émission, iam tire 32 octets aléatoires, les envoie dans
- * le cookie {@value #NAME} ({@code HttpOnly; Secure; SameSite=Strict; Path=/}) et place dans le jeton
- * {@code fph = base64url(SHA-256(valeur du cookie))}. Un jeton volé (script, journal, proxy) est inutilisable sans le
- * cookie, que le script ne peut pas lire.
+ * le cookie {@value #NAME} ({@code HttpOnly; Secure; SameSite=Strict; Path=/; Domain=<domaine>}) et place dans le
+ * jeton {@code fph = base64url(SHA-256(valeur du cookie))}. Un jeton volé (script, journal, proxy) est inutilisable
+ * sans le cookie, que le script ne peut pas lire.
+ *
+ * <p>iam ({@code iam.<domaine>}) et api ({@code api.<domaine>}) sont deux hôtes distincts (dossier v2.6, §7.1) : le
+ * cookie, posé par iam, porte {@code Domain=<domaine>} pour atteindre api. {@code SameSite=Strict} reste valable : les
+ * deux hôtes font partie du même site.</p>
  *
  * <pre>
  * valeur du cookie = base64url(32 octets SecureRandom)        (43 caractères)
@@ -28,6 +33,10 @@ public final class FingerprintCookie {
     static final int RANDOM_BYTES = 32;
 
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** Nom de domaine sans point initial : étiquettes en minuscules, au moins deux. */
+    private static final Pattern DOMAIN =
+            Pattern.compile("([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?");
 
     private FingerprintCookie() {
     }
@@ -59,15 +68,37 @@ public final class FingerprintCookie {
         return Base64Url.encode(digest(cookieValue));
     }
 
-    /** Cookie {@code __Secure-Fgp} : HttpOnly, Secure, SameSite=Strict, Path=/, cookie de session (sans Max-Age). */
-    public static NewCookie cookie(String cookieValue) {
+    /**
+     * Cookie {@code __Secure-Fgp} : HttpOnly, Secure, SameSite=Strict, Path=/, Domain={@code domain}, cookie de session
+     * (sans Max-Age).
+     *
+     * @param domain domaine commun à iam et api (par exemple {@code medimage-trust.dev}), sans point initial
+     * @throws IllegalArgumentException si le domaine est absent ou mal formé
+     */
+    public static NewCookie cookie(String cookieValue, String domain) {
+        return builder(domain).value(cookieValue).build();
+    }
+
+    /** Effacement du cookie (déconnexion) : mêmes attributs, dont {@code Domain}, et {@code Max-Age=0}. */
+    public static NewCookie cleared(String domain) {
+        return builder(domain).value("").maxAge(0).build();
+    }
+
+    /** Vrai si {@code domain} est un nom de domaine utilisable dans l'attribut {@code Domain} (sans point initial). */
+    public static boolean isValidDomain(String domain) {
+        return domain != null && domain.length() <= 253 && DOMAIN.matcher(domain).matches();
+    }
+
+    private static NewCookie.Builder builder(String domain) {
+        if (!isValidDomain(domain)) {
+            throw new IllegalArgumentException("domaine du cookie d'empreinte absent ou invalide");
+        }
         return new NewCookie.Builder(NAME)
-                .value(cookieValue)
                 .path("/")
+                .domain(domain)
                 .secure(true)
                 .httpOnly(true)
-                .sameSite(NewCookie.SameSite.STRICT)
-                .build();
+                .sameSite(NewCookie.SameSite.STRICT);
     }
 
     /**

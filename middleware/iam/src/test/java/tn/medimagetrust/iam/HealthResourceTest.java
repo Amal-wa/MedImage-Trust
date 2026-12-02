@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("OWASP-A05")
-@DisplayName("Sonde /iam/health : publique, sans aucune information sur la plateforme, jamais mise en cache")
+@DisplayName("Sonde iam.<domaine>/health : publique, sans aucune information sur la plateforme, jamais mise en cache")
 class HealthResourceTest {
     private static final Pattern DIGIT = Pattern.compile("\\p{Nd}");
 

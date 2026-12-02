@@ -21,6 +21,10 @@ check_env "$ENV_NAME"
 DOMAIN="$(domain_for "$ENV_NAME")"
 # Valeur HSTS attendue : celle de <env>.properties (un seul endroit), appliquée par hsts.cli.
 HSTS_EXPECTED="$(read_prop "${MIT_CLI_DIR}/${ENV_NAME}.properties" hsts.value)"
+# api et iam : deux hôtes distincts (dossier v2.6, §7.1). L'émetteur d'iam est https://iam.<domaine>.
+API_HOST="api.${DOMAIN}"
+IAM_HOST="iam.${DOMAIN}"
+ISSUER_EXPECTED="https://${IAM_HOST}"
 HOME_WF="${MIT_WILDFLY_HOME:-${MIT_BASE}/wildfly}"
 API_WAR="${MIT_API_WAR:-${MIT_REPO}/middleware/api/target/api-1.0.war}"
 IAM_WAR="${MIT_IAM_WAR:-${MIT_REPO}/middleware/iam/target/iam-1.0.war}"
@@ -102,17 +106,17 @@ check_hsts() {
 
 check_headers() {
     local api_headers iam_headers www_headers admin_headers
-    api_headers="$(headers_of "https://api.${DOMAIN}/api/health")"
-    iam_headers="$(headers_of "https://${DOMAIN}/iam/health")"
+    api_headers="$(headers_of "https://${API_HOST}/api/health")"
+    iam_headers="$(headers_of "https://${IAM_HOST}/health")"
     www_headers="$(headers_of "https://www.${DOMAIN}/")"
     admin_headers="$(headers_of "https://admin.${DOMAIN}/")"
     check_hsts api "$api_headers"
-    check_hsts "iam (${DOMAIN})" "$iam_headers"
+    check_hsts iam "$iam_headers"
     check_hsts www "$www_headers"
     check_hsts admin "$admin_headers"
-    grep -Eq '^cache-control:.*no-store' <<<"$api_headers" || fail "Cache-Control: no-store absent sur /api/health"
+    grep -Eq '^cache-control:.*no-store' <<<"$api_headers" || fail "Cache-Control: no-store absent sur ${API_HOST}/api/health"
     # NoStoreFilter (medimage-core) doit aussi être découvert dans iam-1.0.war.
-    grep -Eq '^cache-control:.*no-store' <<<"$iam_headers" || fail "Cache-Control: no-store absent sur /iam/health"
+    grep -Eq '^cache-control:.*no-store' <<<"$iam_headers" || fail "Cache-Control: no-store absent sur ${IAM_HOST}/health"
     check_common_headers api "$api_headers"
     check_common_headers iam "$iam_headers"
     check_common_headers www "$www_headers"
@@ -120,10 +124,10 @@ check_headers() {
     log "OK : HSTS « ${HSTS_EXPECTED} » (api, iam, www, admin), Cache-Control: no-store (api, iam) ; nosniff, ni X-Powered-By ni Server (api, iam, www, admin)"
 }
 
-# Jeu de clés publiques d'iam (prompt 13), sur l'hôte commun à api et iam : 200, au moins une clé Ed25519 dont le kid
+# Jeu de clés publiques d'iam (prompt 13), sur l'hôte iam.<domaine> : 200, au moins une clé Ed25519 dont le kid
 # est un identifiant PASERK k4.pid, aucune partie privée (champ « d »), Cache-Control: public, max-age=300.
 check_jwks() {
-    local url="https://${DOMAIN}/iam/.well-known/jwks.json" body_file result code headers
+    local url="${ISSUER_EXPECTED}/.well-known/jwks.json" body_file result code headers
     body_file="$(mktemp)"
     result="$(curl -sS "${CURL_TLS[@]}" --max-time 10 -o "$body_file" -D - -w '\n%{http_code}' "$url" | tr -d '\r')" \
         || { rm -f "$body_file"; fail "$url ne répond pas"; }
@@ -143,6 +147,51 @@ check_jwks() {
         || { rm -f "$body_file"; fail "$url : Cache-Control: public, max-age=300 absent"; }
     rm -f "$body_file"
     log "OK : $url → clé Ed25519 publiée (kid k4.pid), sans partie privée, cache de 300 s"
+}
+
+# Métadonnées du serveur d'autorisation (RFC 8414), sur l'hôte iam.<domaine> : 200, émetteur exact, et chaque
+# point d'accès sur ce même hôte. L'émetteur de <env>.properties (lu aussi par api) doit être le même.
+check_metadata() {
+    local url="${ISSUER_EXPECTED}/.well-known/oauth-authorization-server" configured body field
+    configured="$(read_prop "${MIT_CLI_DIR}/${ENV_NAME}.properties" medimage.iam.issuer)"
+    configured="${configured//@MIT_DOMAIN@/${DOMAIN}}"
+    [[ "$configured" == "$ISSUER_EXPECTED" ]] \
+        || fail "medimage.iam.issuer vaut « $configured » au lieu de « $ISSUER_EXPECTED » (${ENV_NAME}.properties)"
+    body="$(curl -fsS "${CURL_TLS[@]}" --max-time 10 "$url")" || fail "$url ne répond pas (RFC 8414)"
+    for field in "\"issuer\":\"${ISSUER_EXPECTED}\"" \
+        "\"authorization_endpoint\":\"${ISSUER_EXPECTED}/oauth/authorize\"" \
+        "\"token_endpoint\":\"${ISSUER_EXPECTED}/oauth/token\"" \
+        "\"revocation_endpoint\":\"${ISSUER_EXPECTED}/oauth/revoke\"" \
+        "\"jwks_uri\":\"${ISSUER_EXPECTED}/.well-known/jwks.json\""; do
+        grep -Fq "$field" <<<"$body" || fail "$url : champ attendu absent : $field"
+    done
+    log "OK : $url → émetteur ${ISSUER_EXPECTED}, points d'accès et jwks_uri sur ${IAM_HOST}"
+}
+
+# Code HTTP d'une requête GET sur l'URL $1 (000 si aucune réponse).
+status_of() {
+    curl -sS "${CURL_TLS[@]}" --max-time 10 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || true
+}
+
+# Hôtes distincts : iam ne répond pas sur l'hôte d'api, api ne répond pas sur l'hôte d'iam, et ni l'un ni l'autre sur
+# le domaine nu (hôte par défaut, www). Chaque chemin doit répondre 404, et jamais {"status":"UP"} ni un jeu de clés.
+check_host_isolation() {
+    local url code
+    for url in "https://${API_HOST}/health" \
+        "https://${API_HOST}/.well-known/jwks.json" \
+        "https://${API_HOST}/.well-known/oauth-authorization-server" \
+        "https://${API_HOST}/oauth/token" \
+        "https://${API_HOST}/iam/health" \
+        "https://${IAM_HOST}/api/health" \
+        "https://${IAM_HOST}/api/whoami" \
+        "https://${DOMAIN}/api/health" \
+        "https://${DOMAIN}/iam/health" \
+        "https://${DOMAIN}/health" \
+        "https://${DOMAIN}/.well-known/jwks.json"; do
+        code="$(status_of "$url")"
+        [[ "$code" == "404" ]] || fail "$url répond $code au lieu de 404 (api et iam doivent rester sur deux hôtes distincts)"
+    done
+    log "OK : hôtes distincts : iam absent de ${API_HOST} et du domaine nu, api absent de ${IAM_HOST} et du domaine nu (404)"
 }
 
 check_redirect() {
@@ -220,22 +269,24 @@ check_whoami() {
 }
 
 # Contrôles de prod (scripts/lib/prod-checks.sh), à la place de l'agrafage OCSP (fin d'OCSP chez Let's Encrypt) :
-# chaîne vérifiée contre le magasin système (api et domaine nu), SAN, expiration à plus de 14 jours, CAA limité à
+# chaîne vérifiée contre le magasin système (api, iam et domaine nu), SAN, expiration à plus de 14 jours, CAA limité à
 # letsencrypt.org, DNSSEC validé par un résolveur validant.
 check_prod_only() {
     local host detail
     command -v dig >/dev/null || fail "dig est requis en prod (paquet dnsutils / bind9-dnsutils)"
-    for host in "api.${DOMAIN}" "$DOMAIN"; do
+    for host in "$API_HOST" "$IAM_HOST" "$DOMAIN"; do
         detail="$(pc_check_chain "$host")" || fail "$detail"
         log "OK : $detail"
     done
-    detail="$(pc_check_san "$DOMAIN" "api.${DOMAIN}")" || fail "$detail"
-    log "OK : $detail"
+    for host in "$API_HOST" "$IAM_HOST"; do
+        detail="$(pc_check_san "$DOMAIN" "$host")" || fail "$detail"
+        log "OK : $detail"
+    done
     detail="$(pc_check_expiry "api.${DOMAIN}")" || fail "$detail"
     log "OK : $detail"
     detail="$(pc_check_caa "$DOMAIN")" || fail "$detail"
     log "OK : $detail"
-    detail="$(pc_check_dnssec "$DOMAIN" "api.${DOMAIN}")" || fail "$detail"
+    detail="$(pc_check_dnssec "$DOMAIN" "$API_HOST" "$IAM_HOST")" || fail "$detail"
     log "OK : $detail"
 }
 
@@ -248,11 +299,11 @@ main() {
 
     log "test de fumée"
     check_handshake
-    check_health "https://api.${DOMAIN}/api/health"
-    # api (/api) et iam (/iam) sur le même hôte : le domaine nu (émetteur https://${DOMAIN}/iam).
-    check_health "https://${DOMAIN}/api/health"
-    check_health "https://${DOMAIN}/iam/health"
+    check_health "https://${API_HOST}/api/health"
+    check_health "https://${IAM_HOST}/health"
     check_jwks
+    check_metadata
+    check_host_isolation
     check_headers
     check_redirect
     check_tls

@@ -34,7 +34,7 @@ import java.util.function.Supplier;
  * construisent le même assemblage avec des dépendances en mémoire ({@link #of}).
  *
  * <p>Tout est construit à la première requête, jamais au déploiement : un réglage absent rend chaque opération OAuth
- * indisponible (503), sans empêcher le déploiement ni la sonde {@code /iam/health}.</p>
+ * indisponible (503), sans empêcher le déploiement ni la sonde {@code https://iam.<domaine>/health}.</p>
  */
 @ApplicationScoped
 public class IamComponents {

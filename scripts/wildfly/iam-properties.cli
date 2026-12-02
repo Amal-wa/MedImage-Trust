@@ -1,17 +1,29 @@
 # Propriétés système d'iam (prompt 13), lues par tn.medimagetrust.iam.oauth.OAuthSettings.
 # Valeurs dans <env>.properties : medimage.iam.client-id, medimage.iam.redirect-uris (liste exacte, séparée par
 # des virgules), medimage.iam.allowed-origins. Durées par défaut (5 min, 15 min, 8 h) et mandataires de confiance
-# (aucun) : non définis ici, voir middleware/README.md pour les changer. Aucun domaine de cookie : api (/api) et iam
-# (/iam) sont sur le même hôte. medimage.iam.issuer et medimage.token.audience sont posées par api-properties.cli.
+# (aucun) : non définis ici, voir middleware/README.md pour les changer. medimage.iam.cookie-domain : attribut
+# Domain du cookie __Secure-Fgp (iam et api sont deux hôtes distincts du même domaine) ; bloc à part, pour qu'une
+# instance configurée avant l'ajout de ce réglage le reçoive aussi. medimage.iam.issuer et medimage.token.audience
+# sont posées par api-properties.cli.
 set clientId=`:resolve-expression(expression="${medimage.iam.client-id}")`
 set redirects=`:resolve-expression(expression="${medimage.iam.redirect-uris}")`
 set origins=`:resolve-expression(expression="${medimage.iam.allowed-origins}")`
+# Listes séparées par des virgules : mises entre guillemets (même procédé que hsts.cli et « set escaped » de
+# add-api.cli), sinon jboss-cli lit chaque virgule comme un séparateur de paramètres (« is not a valid parameter name »).
+set redirectsQuoted=\"$redirects\"
+set originsQuoted=\"$origins\"
 if (outcome != success) of /system-property=medimage.iam.client-id:read-resource
     batch
     /system-property=medimage.iam.client-id:add(value=$clientId)
-    /system-property=medimage.iam.redirect-uris:add(value=$redirects)
-    /system-property=medimage.iam.allowed-origins:add(value=$origins)
+    /system-property=medimage.iam.redirect-uris:add(value=$redirectsQuoted)
+    /system-property=medimage.iam.allowed-origins:add(value=$originsQuoted)
     run-batch
 else
     echo ">>> Propriétés système d'iam déjà présentes. Rien à faire."
+end-if
+set cookieDomain=`:resolve-expression(expression="${medimage.iam.cookie-domain}")`
+if (outcome != success) of /system-property=medimage.iam.cookie-domain:read-resource
+    /system-property=medimage.iam.cookie-domain:add(value=$cookieDomain)
+else
+    echo ">>> Domaine du cookie d'empreinte déjà présent. Rien à faire."
 end-if

@@ -21,6 +21,7 @@ flowchart LR
     end
 
     CI -- "succès, push sur main" --> dev
+    PR["pull request interne<br/>(jamais un fork)"] --> dev
 
     subgraph CD["cd.yml"]
         dev["deploy-dev (runner)<br/>install-wildfly.sh dev<br/>deploy.sh dev + test de fumée<br/>banc de charge, ZAP baseline"]
@@ -49,7 +50,7 @@ flowchart LR
 | Schéma PostgreSQL du journal d'audit (SEC09) : ajout seul, garde-fou `DELETE`, droits, vecteurs de hash communs avec `AuditChain.java` | `audit-schema` : service `postgres:18`, `middleware/api/db/test/run.sh` | oui (le job échoue) ; pas encore un check requis |
 | Fournisseur d'identité iam (SEC01, SEC02) : schéma (droits de iam_app, iam_admin et revocation_reader, CHECK, purge, unicité du login), puis JDBC réel (compteurs, anti-rejeu TOTP, codes d'autorisation, rotation et révocation des familles de rafraîchissement, liste de révocation de core, audit chaîné) | `iam-postgres` (« iam (PostgreSQL) ») : service `postgres:18` et `middleware/iam/db/test/run.sh`, puis `mvn -pl iam -am test -Dgroups=postgres` (Testcontainers, conteneur `postgres:18`) ; un test sauté fait échouer le job | oui ; à ajouter aux checks requis |
 | Déploiement reproductible de WildFly 42 (hôtes virtuels, TLS 1.3, limites) | `cd.yml` › `deploy-dev` : `install-wildfly.sh dev` | oui |
-| Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json ; iam sous `/iam` sur l'hôte d'api : `/iam/health`, `/iam/.well-known/jwks.json` avec une clé Ed25519 `k4.pid` et sans partie privée) | `deploy-dev` : `install-wildfly.sh dev` (secrets et magasin de clés d'iam générés dans le job, jamais commités ; module `org.postgresql` vérifié), puis `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
+| Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json ; iam sur son hôte `iam.<domaine>` : `/health`, `/.well-known/jwks.json` avec une clé Ed25519 `k4.pid` et sans partie privée, métadonnées RFC 8414 ; hôtes distincts : chemins d'iam en 404 sur `api.<domaine>` et inversement) | `deploy-dev` : `install-wildfly.sh dev` (secrets et magasin de clés d'iam générés dans le job, jamais commités ; module `org.postgresql` vérifié), puis `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
 | Objectif SRE : p95 < 2 s (SEC-R02), aucune requête suspendue > 10 s | `deploy-dev` : `LoadBench` (500 + 200 requêtes à 20 en parallèle, rafale de 200), tas du serveur avant et après | oui |
 | Scan dynamique | `deploy-dev` : ZAP baseline sur api et www (`.zap/rules.tsv`) | règles `FAIL` seulement |
 | Journaux en cas d'échec | `deploy-dev` : artefact `journaux-wildfly` | — |
@@ -83,8 +84,12 @@ exige avant de lire `skip`), et seul api le réactive.
   `corpus réel`). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont produits par
   l'événement `pull_request`, comme avant. `actionlint`, `schéma du journal d'audit (PostgreSQL 18)` et `iam (PostgreSQL)` ne
   sont pas des checks requis.
-- **`deploy-dev`** (`cd.yml`, `workflow_run` du workflow CI sur `main`) reste déclenché : le push sur `main` lance
-  toujours CI.
+- **`deploy-dev`** (`cd.yml`, job « dev (runner, ports 80/443) ») : après `workflow_run` du workflow CI réussi sur
+  un push vers `main`, et sur chaque `pull_request` **interne** (condition
+  `github.event.pull_request.head.repo.full_name == github.repository` : jamais le code d'un fork). Une PR qui casse
+  le déploiement est rouge avant la fusion. Sur une PR, le job tourne sur le commit de fusion, en parallèle de CI ; un
+  nouveau commit annule le déploiement en cours ; l'artefact `wars` n'est pas publié et `deploy-prod` ne s'exécute
+  jamais. Pour le rendre bloquant : ajouter « dev (runner, ports 80/443) » aux checks requis de `main`.
 - **Cache du corpus** : clé `corpus-<SHA-256 de docs/CORPUS.md>`, et `restore-keys: corpus-` pour réutiliser un ancien
   cache quand le manifeste change ; le script ne télécharge que les fichiers absents ou de SHA-256 différente, et une
   somme différente après téléchargement arrête le job.
@@ -329,10 +334,10 @@ déploiement raté reste visible. Sans version précédente (premier déploiemen
 | Avant | Après |
 |---|---|
 | `deploy.sh prod` sur le serveur seulement | `deploy.sh prod` sur le serveur, **et** `smoke-public.sh` depuis le runner (internet public) |
-| HSTS présent (api, www) | HSTS **exactement** `max-age=31536000;includeSubDomains` (valeur `hsts.value` de `prod.properties`) sur api, domaine nu, www et admin |
+| HSTS présent (api, www) | HSTS **exactement** `max-age=31536000;includeSubDomains` (valeur `hsts.value` de `prod.properties`) sur api, iam, domaine nu, www et admin |
 | `dig CAA` contient `letsencrypt.org` | CAA : au moins une étiquette `issue`, et **toutes** les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` (résolveur 1.1.1.1) |
-| `openssl s_client -status` : `OCSP Response Status: successful` | chaîne vérifiée contre le magasin système (`-verify_return_error -verify_hostname`, api et domaine nu) ; SAN `<domaine>` et `*.<domaine>` ; expiration à plus de 14 jours ; DNSSEC validé (drapeau `ad` de 1.1.1.1 pour le domaine, api, www, admin) |
-| — | depuis le runner : santé (api, domaine nu, iam), jeu de clés d'iam (Ed25519, `k4.pid`, sans `d`), redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé (openssl et curl) |
+| `openssl s_client -status` : `OCSP Response Status: successful` | chaîne vérifiée contre le magasin système (`-verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; DNSSEC validé (drapeau `ad` de 1.1.1.1 pour le domaine, api, iam, www, admin) |
+| — | depuis le runner : santé (`api.<domaine>`, `iam.<domaine>`), jeu de clés d'iam (Ed25519, `k4.pid`, sans `d`), métadonnées RFC 8414 (émetteur `https://iam.<domaine>`), hôtes distincts (404 croisés), redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé (openssl et curl) |
 
 Les autres contrôles de `deploy.sh` (poignée de main TLS 1.3, santé, jeu de clés, en-têtes, redirection, TLS 1.2
 refusé, `/api/whoami`) sont inchangés.

@@ -245,9 +245,10 @@ class JdbcPostgresTest {
         JdbcAuditSink audit = new JdbcAuditSink(() -> iamDs);
         java.util.function.Supplier<java.util.Optional<tn.medimagetrust.common.audit.AuditSink>> auditSupplier =
                 () -> java.util.Optional.of(audit);
-        java.util.Map<String, String> props = java.util.Map.of(OAuthSettings.ISSUER, "https://medimage.test/iam",
-                OAuthSettings.CLIENT_ID, "pwa", OAuthSettings.REDIRECT_URIS, "https://medimage.test/callback",
-                OAuthSettings.ALLOWED_ORIGINS, "https://medimage.test");
+        java.util.Map<String, String> props = java.util.Map.of(OAuthSettings.ISSUER, "https://iam.medimage.test",
+                OAuthSettings.COOKIE_DOMAIN, "medimage.test",
+                OAuthSettings.CLIENT_ID, "pwa", OAuthSettings.REDIRECT_URIS, "https://www.medimage.test/callback",
+                OAuthSettings.ALLOWED_ORIGINS, "https://www.medimage.test");
         OAuthSettings settings = OAuthSettings.load(props::get).orElseThrow();
         PasswordHasher hasher = new PasswordHasher(new PasswordHasher.Params(1024, 1, 1), random);
         TotpSecretCipher cipher = new TotpSecretCipher(keys::totpKey, random);
@@ -271,7 +272,7 @@ class JdbcPostgresTest {
         String verifier = tn.medimagetrust.common.token.Base64Url.encode(v);
         OAuthResource resource = new OAuthResource(components, clock);
         jakarta.ws.rs.core.Response auth = resource.authorize(TestSupport.form("response_type", "code", "client_id",
-                "pwa", "redirect_uri", "https://medimage.test/callback", "state", "etat-" + UUID.randomUUID(),
+                "pwa", "redirect_uri", "https://www.medimage.test/callback", "state", "etat-" + UUID.randomUUID(),
                 "code_challenge", Pkce.challengeOf(verifier), "code_challenge_method", "S256", "username", loginName,
                 "password", new String(password),
                 "totp", Totp.code(secret, Totp.step(clock.instant()))), TestSupport.connection("192.0.2.10"));
@@ -280,7 +281,7 @@ class JdbcPostgresTest {
                 .matcher(auth.getHeaderString("Location"));
         assertTrue(m.find());
         jakarta.ws.rs.core.Response token = resource.token(TestSupport.form("grant_type", "authorization_code",
-                "client_id", "pwa", "code", m.group(1), "redirect_uri", "https://medimage.test/callback",
+                "client_id", "pwa", "code", m.group(1), "redirect_uri", "https://www.medimage.test/callback",
                 "code_verifier", verifier), TestSupport.headers());
         assertEquals(200, token.getStatus());
         java.util.regex.Matcher a = java.util.regex.Pattern.compile("\"access_token\":\"([^\"]+)\"")
@@ -293,7 +294,7 @@ class JdbcPostgresTest {
         // Configuration d'api : vérification par core, liste lue avec le rôle en lecture seule.
         tn.medimagetrust.common.security.AuthenticationFilter apiFilter =
                 new tn.medimagetrust.common.security.AuthenticationFilter(
-                        tn.medimagetrust.common.security.SecurityConfiguration.of("https://medimage.test/iam",
+                        tn.medimagetrust.common.security.SecurityConfiguration.of("https://iam.medimage.test",
                                 "medimage-api", pid -> keys.find(pid, clock.instant())),
                         () -> java.util.Optional.of(apiReader), auditSupplier, clock);
         IamFixture.ApiRequest before = new IamFixture.ApiRequest(access, fingerprint);
@@ -302,7 +303,7 @@ class JdbcPostgresTest {
 
         jakarta.ws.rs.core.Response out = new LogoutResource(components).logout(TestSupport.headers(
                 "Authorization", "Bearer " + access, "Cookie", "__Host-mit-refresh=" + refresh,
-                "Origin", "https://medimage.test"));
+                "Origin", "https://www.medimage.test"));
         assertEquals(200, out.getStatus());
 
         IamFixture.ApiRequest after = new IamFixture.ApiRequest(access, fingerprint);

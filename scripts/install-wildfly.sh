@@ -12,7 +12,7 @@
 #   3. iam : secrets (mot de passe du magasin de clés, comptes de base) et magasin PKCS#12 de dev ou de prod dans
 #      $MIT_BASE/iam (700/600, hors dépôt), créés s'ils n'existent pas ; module du pilote PostgreSQL vérifié ;
 #   4. démarre WildFly, puis applique dans l'ordre tls.cli, limits.cli, default-host.cli, add-host.cli (admin),
-#      hsts.cli, add-api.cli (hôte des applications : api sous /api, iam sous /iam), api-properties.cli,
+#      hsts.cli, add-api.cli (hôtes api.<domaine> et iam.<domaine>), api-properties.cli,
 #      iam-datasources.cli, iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties ;
 #   5. prod : arrête l'instance lancée par nohup et confie WildFly au service systemd medimage-wildfly.
 #

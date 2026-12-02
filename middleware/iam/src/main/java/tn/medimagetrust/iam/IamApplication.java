@@ -4,12 +4,13 @@ import jakarta.ws.rs.ApplicationPath;
 import jakarta.ws.rs.core.Application;
 
 /**
- * Application Jakarta REST du fournisseur d'identité. Le WAR est déployé sous le contexte {@code /iam}
- * ({@code WEB-INF/jboss-web.xml}), sur le même hôte virtuel qu'api ({@code /api}) : émetteur
- * {@code https://<domaine>/iam}, jeu de clés {@code https://<domaine>/iam/.well-known/jwks.json}. Points d'accès :
- * {@code /iam/oauth/authorize}, {@code /iam/oauth/token}, {@code /iam/oauth/revoke}, {@code /iam/logout},
- * {@code /iam/reauth}, {@code /iam/mfa/enroll}, {@code /iam/mfa/confirm}, {@code /iam/.well-known/jwks.json},
- * {@code /iam/.well-known/oauth-authorization-server} et la sonde {@code /iam/health}.
+ * Application Jakarta REST du fournisseur d'identité. Le WAR est servi à la racine de son propre hôte virtuel
+ * {@code iam-host}, alias {@code iam.<domaine>} (dossier v2.6, §7.1), distinct de l'hôte d'api
+ * ({@code api.<domaine>}) : émetteur {@code https://iam.<domaine>}, jeu de clés
+ * {@code https://iam.<domaine>/.well-known/jwks.json}. Points d'accès : {@code /oauth/authorize},
+ * {@code /oauth/token}, {@code /oauth/revoke}, {@code /logout}, {@code /reauth}, {@code /mfa/enroll},
+ * {@code /mfa/confirm}, {@code /.well-known/jwks.json}, {@code /.well-known/oauth-authorization-server} (RFC 8414)
+ * et la sonde {@code /health}.
  */
 @ApplicationPath("/")
 public class IamApplication extends Application {
