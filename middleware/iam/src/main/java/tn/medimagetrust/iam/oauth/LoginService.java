@@ -1,0 +1,283 @@
+package tn.medimagetrust.iam.oauth;
+
+import tn.medimagetrust.common.audit.Audit;
+import tn.medimagetrust.common.audit.AuditEvent;
+import tn.medimagetrust.common.audit.AuditEventType;
+import tn.medimagetrust.common.audit.AuditOutcome;
+import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.iam.mfa.RecoveryCodes;
+import tn.medimagetrust.iam.mfa.Totp;
+import tn.medimagetrust.iam.mfa.TotpSecretCipher;
+import tn.medimagetrust.iam.password.PasswordHasher;
+import tn.medimagetrust.iam.password.PasswordPolicy;
+import tn.medimagetrust.iam.store.Account;
+import tn.medimagetrust.iam.store.IamStore;
+import tn.medimagetrust.iam.throttle.MemoryThrottle;
+import tn.medimagetrust.iam.throttle.ThrottlePolicy;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.UUID;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+/**
+ * Vérification d'une connexion : mot de passe (reçu en clair sous TLS, NFKC puis Argon2id), second facteur (TOTP ou
+ * code de secours), ralentissement par compte et par adresse IP, audit.
+ *
+ * <p><b>Longueur d'abord.</b> Un mot de passe hors de 12 à 128 points de code après NFKC
+ * ({@link PasswordPolicy#hashInput}) est refusé <b>avant tout calcul</b> : ni recherche du compte, ni Argon2id. Aucun
+ * mot de passe stocké n'a cette longueur (la politique l'a refusé à la création) : ce refus ne dépend que de la
+ * saisie, jamais du compte, et ne révèle donc rien ; il compte comme un échec pour l'adresse IP.</p>
+ *
+ * <p><b>Aucune énumération de comptes.</b> Compte inconnu, mauvais mot de passe, compte en attente, TOTP faux ou
+ * rejoué, second facteur absent : le résultat est le même {@link Result.Refused}, que l'appelant traduit en une seule
+ * réponse. Pour une saisie de bonne longueur, chaque chemin calcule exactement un Argon2id avec les paramètres courants
+ * (sur une entrée factice si le compte n'existe pas), et un compte inconnu suit les mêmes compteurs (en mémoire, par
+ * condensat de l'identifiant). Seul le ralentissement par IP a une réponse propre (429), qui ne dit rien d'un
+ * compte.</p>
+ *
+ * <p><b>Décision à refus par défaut.</b> {@code decide} part d'un refus. Le compte est toujours cherché (un
+ * identifiant absent ou mal formé cherche une valeur qu'aucun compte ne peut porter), Argon2id est toujours calculé
+ * une fois (sur le condensat du compte, ou sur une entrée factice), et seul le chemin où la requête OAuth est
+ * recevable, le compte n'est pas en attente, le mot de passe et le second facteur sont justes, passe à l'accord.
+ * Aucun retour anticipé ne saute une vérification. Seuls deux refus précèdent tout calcul, parce qu'ils ne dépendent
+ * que de la requête et protègent contre le déni de service : adresse IP ralentie (429), longueur hors de 12 à 128.</p>
+ *
+ * <p><b>Requête non recevable</b> (client, {@code redirect_uri} ou PKCE invalides, décidé par l'appelant) : même
+ * calcul, refus générique, aucun second facteur consommé, aucun compteur du compte modifié ; échec pour l'adresse
+ * IP.</p>
+ *
+ * <p><b>Second facteur obligatoire pour tous les rôles</b> (dossier v2.6, SEC02 : « mot de passe et second facteur
+ * TOTP pour tous les rôles ») : un compte sans TOTP est refusé. Le TOTP est créé avec le compte ; la première
+ * connexion le confirme par un premier code juste.</p>
+ */
+public final class LoginService {
+
+    /** Résultat d'une vérification. */
+    public sealed interface Result {
+        /** Connexion acceptée ; {@code amr} selon RFC 8176. */
+        record Success(Account account, Instant authTime, List<String> amr) implements Result {
+        }
+
+        /** Refus générique (toutes les causes). */
+        record Refused() implements Result {
+        }
+
+        /** Trop d'échecs depuis cette adresse : réessayer après {@code retryAfter}. */
+        record IpThrottled(Duration retryAfter) implements Result {
+        }
+
+        /** Journal d'audit indisponible : rien n'est accordé (503). */
+        record Unavailable() implements Result {
+        }
+    }
+
+    /** {@code amr} d'une connexion par mot de passe et TOTP (RFC 8176). */
+    public static final List<String> AMR_TOTP = List.of("pwd", "otp", "mfa");
+    /** {@code amr} d'une connexion par mot de passe et code de secours. */
+    public static final List<String> AMR_RECOVERY = List.of("pwd", "mfa");
+
+    private static final Pattern LOGIN = Pattern.compile("[a-z0-9][a-z0-9._-]{2,63}");
+    /** Identifiant cherché quand la saisie est absente ou mal formée : aucun compte ne peut le porter (CHECK SQL). */
+    private static final String NO_LOGIN = "";
+
+    private final IamStore store;
+    private final PasswordHasher hasher;
+    private final TotpSecretCipher cipher;
+    private final MemoryThrottle ipThrottle;
+    private final MemoryThrottle unknownThrottle;
+    private final Supplier<Optional<AuditSink>> audit;
+    private final Clock clock;
+
+    public LoginService(IamStore store, PasswordHasher hasher, TotpSecretCipher cipher,
+                        MemoryThrottle ipThrottle, MemoryThrottle unknownThrottle,
+                        Supplier<Optional<AuditSink>> audit, Clock clock) {
+        this.store = Objects.requireNonNull(store, "store");
+        this.hasher = Objects.requireNonNull(hasher, "hasher");
+        this.cipher = Objects.requireNonNull(cipher, "cipher");
+        this.ipThrottle = Objects.requireNonNull(ipThrottle, "ipThrottle");
+        this.unknownThrottle = Objects.requireNonNull(unknownThrottle, "unknownThrottle");
+        this.audit = Objects.requireNonNull(audit, "audit");
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    /**
+     * Connexion par identifiant, pour une requête recevable.
+     *
+     * @see #login(String, String, String, String, String, boolean)
+     */
+    public Result login(String login, String password, String totp, String recoveryCode, String clientIp) {
+        return login(login, password, totp, recoveryCode, clientIp, true);
+    }
+
+    /**
+     * Connexion par identifiant.
+     *
+     * @param login          identifiant de connexion
+     * @param password       mot de passe saisi (en clair, protégé par TLS)
+     * @param totp           code TOTP à 6 chiffres, ou null
+     * @param recoveryCode   code de secours, ou null (utilisé si {@code totp} est absent)
+     * @param clientIp       adresse du client ({@code iam.throttle.ClientAddress})
+     * @param admissible     vrai si la requête OAuth qui porte la connexion est valide (client, {@code redirect_uri},
+     *                       PKCE) ; faux : même calcul, puis refus
+     */
+    public Result login(String login, String password, String totp, String recoveryCode, String clientIp,
+                        boolean admissible) {
+        Instant now = clock.instant();
+        Optional<Duration> ipWait = ipThrottle.waitRemaining(clientIp, now);
+        if (ipWait.isPresent()) {
+            return new Result.IpThrottled(ipWait.get()); // avant tout calcul : protection contre le déni de service
+        }
+        byte[] input = PasswordPolicy.hashInput(password);
+        if (input == null) {
+            return badLength(clientIp, now); // ne dépend que de la saisie : refus sans Argon2id (décision documentée)
+        }
+        try {
+            String wellFormed = login != null && LOGIN.matcher(login).matches() ? login : NO_LOGIN;
+            Optional<Account> account = store.findAccountByLogin(wellFormed); // toujours cherché
+            return decide(account, String.valueOf(login), input, totp, recoveryCode, clientIp, now, admissible);
+        } finally {
+            Arrays.fill(input, (byte) 0);
+        }
+    }
+
+    /** Ré-authentification d'un compte déjà identifié par son jeton ({@code POST /reauth}). */
+    public Result reauthenticate(UUID accountId, String password, String totp, String recoveryCode,
+                                 String clientIp) {
+        Instant now = clock.instant();
+        Optional<Duration> ipWait = ipThrottle.waitRemaining(clientIp, now);
+        if (ipWait.isPresent()) {
+            return new Result.IpThrottled(ipWait.get());
+        }
+        byte[] input = PasswordPolicy.hashInput(password);
+        if (input == null) {
+            return badLength(clientIp, now);
+        }
+        try {
+            Optional<Account> account = store.findAccount(accountId);
+            return decide(account, accountId.toString(), input, totp, recoveryCode, clientIp, now, true);
+        } finally {
+            Arrays.fill(input, (byte) 0);
+        }
+    }
+
+    /** Longueur hors de 12 à 128 : refus générique, sans Argon2id ni recherche du compte ; échec pour l'IP. */
+    private Result badLength(String clientIp, Instant now) {
+        ipThrottle.failure(clientIp, now);
+        record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
+        return new Result.Refused();
+    }
+
+    /**
+     * Décision unique, à refus par défaut. Toutes les vérifications sont faites (Argon2id une fois, sur le compte ou
+     * sur une entrée factice) ; seul le chemin où tout est valide passe à l'accord.
+     */
+    private Result decide(Optional<Account> found, String login, byte[] input, String totp, String recoveryCode,
+                          String clientIp, Instant now, boolean admissible) {
+        Account account = found.orElse(null);
+        // Un seul Argon2id : PHC du compte, ou PHC nul (compte inconnu) qui calcule l'entrée factice au même coût.
+        PasswordHasher.Verification v = hasher.verify(input, account == null ? null : account.passwordPhc());
+        boolean waiting = account != null && ThrottlePolicy.waitRemaining(account.throttle(), now).isPresent();
+        boolean passwordOk = account != null && v.matches();
+        boolean eligible = admissible && passwordOk && !waiting;
+        // Second facteur seulement pour une requête recevable avec le bon mot de passe : rien n'est consommé sinon.
+        List<String> amr = eligible ? secondFactor(account, totp, recoveryCode, now) : null;
+        boolean granted = eligible && amr != null;
+
+        Result decision = new Result.Refused(); // par défaut : refus
+        if (granted) {
+            if (v.needsRehash()) {
+                // Paramètres stockés plus faibles que les paramètres courants : condensat recalculé (seul moment où
+                // le serveur dispose du mot de passe).
+                store.updatePassword(account.id(), hasher.hash(input));
+            }
+            store.saveThrottle(account.id(), ThrottlePolicy.onSuccess());
+            ipThrottle.success(clientIp);
+            boolean written = record(AuditEventType.LOGIN_SUCCESS, account.id().toString(), AuditOutcome.SUCCESS,
+                    "amr_" + String.join("_", amr));
+            decision = written ? new Result.Success(account, now, amr) : new Result.Unavailable();
+        } else {
+            ipThrottle.failure(clientIp, now);
+            String actor = account == null ? null : account.id().toString();
+            if (!admissible) {
+                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "invalid_request");
+            } else if (account == null) {
+                String key = loginKey(login);
+                if (unknownThrottle.waitRemaining(key, now).isEmpty()) {
+                    unknownThrottle.failure(key, now);
+                }
+                record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
+            } else if (waiting) {
+                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "throttled");
+            } else if (!passwordOk) {
+                store.saveThrottle(account.id(), ThrottlePolicy.onFailure(account.throttle(), now));
+                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "bad_credentials");
+            } else {
+                store.saveThrottle(account.id(), ThrottlePolicy.onFailure(account.throttle(), now));
+                record(AuditEventType.MFA_FAILURE, actor, AuditOutcome.FAILURE, "mfa_refused");
+            }
+        }
+        return decision;
+    }
+
+    /** Second facteur : TOTP (avec anti-rejeu atomique) ou code de secours (usage unique) ; null si refusé. */
+    private List<String> secondFactor(Account account, String totp, String recoveryCode, Instant now) {
+        byte[] sealed = account.totpSecretEnc();
+        if (sealed == null) {
+            return null; // second facteur obligatoire pour tous les rôles
+        }
+        if (totp != null) {
+            byte[] secret = cipher.open(account.id(), sealed);
+            try {
+                OptionalLong step = Totp.verify(secret, totp, now, account.totpLastStep());
+                if (step.isEmpty()) {
+                    return null;
+                }
+                boolean recorded = account.totpConfirmed()
+                        ? store.advanceTotpStep(account.id(), step.getAsLong())
+                        : store.confirmTotp(account.id(), step.getAsLong());
+                return recorded ? AMR_TOTP : null;
+            } finally {
+                Arrays.fill(secret, (byte) 0);
+            }
+        }
+        String code = RecoveryCodes.canonical(recoveryCode);
+        if (code == null || !account.totpConfirmed()) {
+            return null;
+        }
+        byte[] codeInput = RecoveryCodes.hashInput(code);
+        long matched = -1;
+        for (IamStore.StoredRecoveryCode stored : store.unusedRecoveryCodes(account.id())) {
+            if (hasher.verify(codeInput, stored.phc()).matches()) {
+                matched = stored.id();
+            }
+        }
+        return matched >= 0 && store.useRecoveryCode(matched, now) ? AMR_RECOVERY : null;
+    }
+
+    private boolean record(AuditEventType type, String actor, AuditOutcome outcome, String reason) {
+        return Audit.record(audit.get(), AuditEvent.of(type, actor, null, outcome, reason, clock));
+    }
+
+    /** Clé de ralentissement d'un identifiant inconnu : SHA-256 hexadécimal (l'identifiant n'est pas gardé). */
+    private static String loginKey(String login) {
+        try {
+            byte[] h = MessageDigest.getInstance("SHA-256")
+                    .digest(String.valueOf(login).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(h);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 indisponible");
+        }
+    }
+}

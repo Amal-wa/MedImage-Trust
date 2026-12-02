@@ -58,6 +58,7 @@ class ArchitectureTest {
     static final String STEGO = ROOT + ".stego..";
     static final String DCM4CHE = "org.dcm4che3..";
     static final String COMMON_LOG = ROOT + ".common.log..";
+    static final String COMMON_AUDIT = ROOT + ".common.audit..";
 
     private static final List<Class<? extends Annotation>> HTTP_METHODS =
             List.of(GET.class, POST.class, PUT.class, DELETE.class, PATCH.class);
@@ -111,10 +112,11 @@ class ArchitectureTest {
     static final ArchRule R3_CRYPTO_ISOLE = onlyDependsOn(CRYPTO,
             "crypto est la base : il ne dépend d'aucun autre package du projet", CRYPTO);
 
-    /** Règle 4 — audit ne dépend que de crypto. */
+    /** Règle 4 — audit ne dépend que de crypto et de common.audit (format unique de la chaîne), rien d'autre de core. */
     @ArchTest
     static final ArchRule R4_AUDIT = onlyDependsOn(AUDIT,
-            "audit ne dépend que de crypto (cahier des charges §7.3)", AUDIT, CRYPTO);
+            "audit ne dépend que de crypto (cahier des charges §7.3) et du format commun de la chaîne (common.audit, "
+                    + "partagé avec iam) : aucun autre package de core", AUDIT, CRYPTO, COMMON_AUDIT);
 
     /**
      * Règle 5 — fingerprint ne dépend que de crypto et d'embedding (donc pas de watermark). Il est la seule source du

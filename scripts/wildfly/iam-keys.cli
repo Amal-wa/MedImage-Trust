@@ -1,0 +1,22 @@
+# Clés d'iam dans Elytron (prompt 13) : ressource key-store PKCS#12 sur le magasin des clés de signature Ed25519
+# (alias mit-sign-<secondes Unix>) et de la clé AES-256 du TOTP (alias mit-totp-aes).
+#
+# Pourquoi un key-store PKCS#12 et pas un credential-store : l'opération generate-key-pair du credential-store
+# d'Elytron ne propose que RSA, DSA et EC, pas Ed25519 ; un PKCS#12 contient des clés Ed25519 (keytool, JDK 15 et
+# plus) et des clés secrètes AES, et l'application le lit par la JCA seule, sans API propre à WildFly.
+#
+# Propriétés : iam.keystore.path (<env>.properties) et iam.keystore.password (fichier temporaire créé par
+# install-wildfly.sh à partir de $MIT_BASE/iam/keystore.pass, jamais dans le dépôt), comme pour tls.cli. Le magasin
+# est créé par install-wildfly.sh (scripts/wildfly/iam-rotate-key.sh --init). iam lit le même mot de passe dans la
+# variable d'environnement MEDIMAGE_IAM_KEYSTORE_PASSWORD (posée par bin/standalone.conf).
+set ksPath=`:resolve-expression(expression="${iam.keystore.path}")`
+set ksPass=`:resolve-expression(expression="${iam.keystore.password}")`
+if (outcome != success) of /subsystem=elytron/key-store=medimage-iam-keys:read-resource
+    echo ">>> iam : magasin de clés Elytron medimage-iam-keys"
+    batch
+    /subsystem=elytron/key-store=medimage-iam-keys:add(path=$ksPath,type=PKCS12,credential-reference={clear-text=$ksPass})
+    /system-property=medimage.iam.keystore.path:add(value=$ksPath)
+    run-batch
+else
+    echo ">>> iam : magasin medimage-iam-keys déjà présent"
+end-if

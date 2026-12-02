@@ -8,8 +8,7 @@ import tn.medimagetrust.audit.InMemoryAlertSink;
 import tn.medimagetrust.audit.InMemoryAuditStore;
 import tn.medimagetrust.audit.Result;
 import tn.medimagetrust.common.audit.AuditEvent;
-import tn.medimagetrust.common.audit.AuditEventType;
-import tn.medimagetrust.common.audit.AuditOutcome;
+import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditSink;
 
 import java.util.Objects;
@@ -33,6 +32,7 @@ import java.util.Objects;
  *   <tr><td>VERIFICATION</td><td>VERIFICATION_PERFORMED</td></tr>
  *   <tr><td>ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED</td><td>ACCESS_DENIED</td></tr>
  *   <tr><td>SUSPICIOUS_FILE</td><td>FILE_REJECTED si refusé (alerte A2), FILE_IMPORTED sinon</td></tr>
+ *   <tr><td>KEY_ROTATION</td><td>KEY_ROTATION</td></tr>
  * </table>
  *
  * <p>Les seuls regroupements sont des variantes d'un même fait, comptées ensemble par les alertes : échec
@@ -65,34 +65,18 @@ public class AuditChainSink implements AuditSink {
                 resource(event), result(event), event.correlationId()));
     }
 
+    /** Type de la chaîne : correspondance unique de {@link AuditChainFormat#chainType} (core, partagée avec iam). */
     static EventType type(AuditEvent e) {
-        return switch (e.type()) {
-            case LOGIN_SUCCESS -> EventType.AUTH_SUCCESS;
-            case LOGIN_FAILURE, MFA_FAILURE -> EventType.AUTH_FAILURE;
-            case TOKEN_REVOKED -> EventType.LOGOUT;
-            case PRIVILEGE_CHANGE -> EventType.ROLE_CHANGE;
-            case EMISSION -> EventType.COPY_ISSUED;
-            case DOWNLOAD -> EventType.COPY_DOWNLOADED;
-            case VERIFICATION -> EventType.VERIFICATION_PERFORMED;
-            case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> EventType.ACCESS_DENIED;
-            case SUSPICIOUS_FILE -> e.outcome() == AuditOutcome.FAILURE ? EventType.FILE_REJECTED
-                    : EventType.FILE_IMPORTED;
-        };
+        return EventType.valueOf(AuditChainFormat.chainType(e));
     }
 
+    /** Résultat de la chaîne : {@link AuditChainFormat#chainResult}. */
     static Result result(AuditEvent e) {
-        if (e.outcome() == AuditOutcome.SUCCESS) {
-            return Result.SUCCESS;
-        }
-        return switch (e.type()) {
-            case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> Result.DENIED;
-            default -> Result.FAILURE;
-        };
+        return Result.valueOf(AuditChainFormat.chainResult(e));
     }
 
-    /** {@code TYPE:ressource} ou {@code TYPE:motif} : 64 caractères au plus (type ≤ 19, ressource ≤ 40, motif ≤ 32). */
+    /** {@code TYPE:ressource} ou {@code TYPE:motif} : {@link AuditChainFormat#chainResource} (64 caractères au plus). */
     static String resource(AuditEvent e) {
-        AuditEventType type = e.type();
-        return type.name() + ":" + (e.resource() != null ? e.resource() : e.reason());
+        return AuditChainFormat.chainResource(e);
     }
 }

@@ -17,5 +17,7 @@ public enum AuditEventType {
     /** Ré-authentification exigée : {@code auth_time} trop ancien. */
     REAUTH_REQUIRED,
     /** Fichier suspect signalé par la lecture DICOM (jamais avec la valeur en cause). */
-    SUSPICIOUS_FILE
+    SUSPICIOUS_FILE,
+    /** Nouvelle clé de signature des jetons devenue active (iam). */
+    KEY_ROTATION
 }

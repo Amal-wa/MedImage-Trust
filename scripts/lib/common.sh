@@ -13,6 +13,8 @@ MIT_BASE="${MIT_BASE:-/opt/medimage}"
 MIT_LOG_DIR="${MIT_BASE}/logs"
 MIT_TLS_DIR="${MIT_BASE}/tls"
 MIT_SITES_DIR="${MIT_BASE}/sites"
+# Secrets et magasin de clés d'iam (prompt 13) : dossier 700, fichiers 600, hors dépôt.
+MIT_IAM_DIR="${MIT_BASE}/iam"
 
 # Contrôleur de gestion : toujours l'interface « management » locale (127.0.0.1:9990), jamais l'interface publique.
 MIT_CONTROLLER="${MIT_CONTROLLER:-127.0.0.1:9990}"
@@ -68,14 +70,6 @@ effective_properties() {
     else
         cp "$src" "$out"
     fi
-}
-
-# Écrit dans $2 les propriétés pour la seconde application (iam) : les clés iam.api.* remplacent api.*.
-# java.util.Properties garde la dernière valeur d'une clé répétée.
-iam_properties() {
-    local base="$1" out="$2"
-    cp "$base" "$out"
-    grep -E '^iam\.api\.' "$base" | sed 's/^iam\.//' >> "$out"
 }
 
 # Appelle jboss-cli sur l'instance $1, connecté au contrôleur de gestion local.
@@ -156,22 +150,30 @@ install_version() {
     tar -xzf "$archive" -C "$MIT_BASE"
     [[ -x "${home}/bin/standalone.sh" ]] || die "archive inattendue : ${home}/bin/standalone.sh absent"
     tune_standalone_conf "$home"
+    install_jdbc_module "$home"
     printf '%s\n' "$home"
 }
 
 # Applique toute la configuration jboss-cli (Infrastructure as Code) à l'instance démarrée $1, pour l'environnement $2.
-# Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), add-api.cli (api), add-api.cli (iam),
-# api-properties.cli, puis rechargement.
+# Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), add-api.cli (hôte des applications : api à la
+# racine ; iam s'y rattache sous /iam par son jboss-web.xml), api-properties.cli, iam-datasources.cli, iam-keys.cli,
+# iam-properties.cli, puis rechargement.
 configure_wildfly() {
-    local home="$1" env="$2" props iam_props tmpdir
+    local home="$1" env="$2" props tmpdir secret
     tmpdir="$(mktemp -d)"
-    # Fichiers temporaires : ils contiennent le mot de passe du magasin TLS, effacés à la fin de la fonction.
+    # Fichier temporaire : il contient les mots de passe (TLS, clés d'iam, bases), effacé à la fin de la fonction.
     props="${tmpdir}/${env}.properties"
-    iam_props="${tmpdir}/${env}-iam.properties"
     effective_properties "$env" "$props"
     [[ -s "${MIT_TLS_DIR}/keystore.pass" ]] || die "mot de passe du magasin TLS absent (${MIT_TLS_DIR}/keystore.pass)"
     printf 'tls.keystore.password=%s\n' "$(cat "${MIT_TLS_DIR}/keystore.pass")" >> "$props"
-    iam_properties "$props" "$iam_props"
+    for secret in keystore.pass db-api.pass db-iam.pass; do
+        [[ -s "${MIT_IAM_DIR}/${secret}" ]] || { rm -rf "$tmpdir"; die "secret d'iam absent (${MIT_IAM_DIR}/${secret})"; }
+    done
+    {
+        printf 'iam.keystore.password=%s\n' "$(cat "${MIT_IAM_DIR}/keystore.pass")"
+        printf 'db.api.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-api.pass")"
+        printf 'db.iam.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-iam.pass")"
+    } >> "$props"
 
     local step
     for step in tls.cli limits.cli default-host.cli add-host.cli; do
@@ -179,15 +181,14 @@ configure_wildfly() {
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
     done
-    log "jboss-cli : add-api.cli (api)"
+    log "jboss-cli : add-api.cli (hôte des applications api et iam)"
     jboss_cli "$home" --file="${MIT_CLI_DIR}/add-api.cli" --properties="$props" \
-        || { rm -rf "$tmpdir"; die "échec de add-api.cli (api)"; }
-    log "jboss-cli : add-api.cli (iam)"
-    jboss_cli "$home" --file="${MIT_CLI_DIR}/add-api.cli" --properties="$iam_props" \
-        || { rm -rf "$tmpdir"; die "échec de add-api.cli (iam)"; }
-    log "jboss-cli : api-properties.cli"
-    jboss_cli "$home" --file="${MIT_CLI_DIR}/api-properties.cli" --properties="$props" \
-        || { rm -rf "$tmpdir"; die "échec de api-properties.cli"; }
+        || { rm -rf "$tmpdir"; die "échec de add-api.cli"; }
+    for step in api-properties.cli iam-datasources.cli iam-keys.cli iam-properties.cli; do
+        log "jboss-cli : $step"
+        jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
+            || { rm -rf "$tmpdir"; die "échec de $step"; }
+    done
     rm -rf "$tmpdir"
     reload_wildfly "$home"
 }
@@ -209,12 +210,72 @@ tune_standalone_conf() {
             echo '# >>> MedImage-Trust (scripts/install-wildfly.sh)'
             echo 'JAVA_OPTS="$JAVA_OPTS -Djdk.tls.server.enableStatusRequestExtension=true"'
             printf 'JAVA_OPTS="$JAVA_OPTS -Djboss.http.port=%s -Djboss.https.port=%s"\n' "$http_port" "$https_port"
+            # Mot de passe du magasin de clés d'iam (variable MEDIMAGE_IAM_KEYSTORE_PASSWORD), fichier 600 hors dépôt.
+            printf 'if [ -r "%s" ]; then . "%s"; fi\n' "${MIT_IAM_DIR}/iam.env" "${MIT_IAM_DIR}/iam.env"
             echo '# <<< MedImage-Trust'
         } >> "$conf"
         if [[ "$http_port" != "80" || "$https_port" != "443" ]]; then
             log "attention : ports ${http_port}/${https_port} au lieu de 80/443 (essai local) ; redirection ou HSTS inactifs"
         fi
     fi
+}
+
+# Installe dans l'instance $1 le module org.postgresql (pilote JDBC des sources MedImageDS et MedImageIamDS) : jar de
+# Maven Central, somme SHA-256 de versions.properties vérifiée (arrêt sinon).
+install_jdbc_module() {
+    local home="$1" versions="${MIT_CLI_DIR}/versions.properties" version url sha256 dir
+    version="$(read_prop "$versions" POSTGRESQL_JDBC_VERSION)"
+    url="$(read_prop "$versions" POSTGRESQL_JDBC_URL)"
+    sha256="$(read_prop "$versions" POSTGRESQL_JDBC_SHA256)"
+    dir="${home}/modules/org/postgresql/main"
+    mkdir -p "$dir"
+    download_verified "$url" "${dir}/postgresql-${version}.jar" "$sha256"
+    cat > "${dir}/module.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<module xmlns="urn:jboss:module:1.9" name="org.postgresql">
+    <resources>
+        <resource-root path="postgresql-${version}.jar"/>
+    </resources>
+    <dependencies>
+        <module name="java.se"/>
+        <module name="jakarta.transaction.api"/>
+    </dependencies>
+</module>
+EOF
+}
+
+# Prépare les secrets et le magasin de clés d'iam (dossier $MIT_IAM_DIR, 700 ; fichiers 600), avant le démarrage :
+# mot de passe du magasin (aléatoire) ; mots de passe des comptes de base (aléatoires en dev, sans base dans le job CD ;
+# en prod, lus dans MEDIMAGE_DB_API_PASSWORD et MEDIMAGE_DB_IAM_PASSWORD, comptes créés par l'administrateur de la
+# base) ; iam.env, lu par bin/standalone.conf ; puis le magasin PKCS#12 (première clé Ed25519 active, clé AES du TOTP)
+# s'il n'existe pas. Rien de tout cela n'est écrit dans le dépôt.
+prepare_iam() {
+    local env="$1" ks="${MIT_IAM_DIR}/iam-keys.p12" name var value old_umask
+    old_umask="$(umask)"
+    mkdir -p "$MIT_IAM_DIR"
+    chmod 700 "$MIT_IAM_DIR"
+    umask 077
+    [[ -s "${MIT_IAM_DIR}/keystore.pass" ]] || openssl rand -hex 24 > "${MIT_IAM_DIR}/keystore.pass"
+    for name in api iam; do
+        [[ -s "${MIT_IAM_DIR}/db-${name}.pass" ]] && continue
+        if [[ "$env" == "dev" ]]; then
+            openssl rand -hex 24 > "${MIT_IAM_DIR}/db-${name}.pass"
+        else
+            var="MEDIMAGE_DB_${name^^}_PASSWORD"
+            value="${!var:-}"
+            [[ -n "$value" ]] || die "$var est obligatoire en prod (compte de base de ${name})"
+            printf '%s\n' "$value" > "${MIT_IAM_DIR}/db-${name}.pass"
+        fi
+    done
+    printf 'MEDIMAGE_IAM_KEYSTORE_PASSWORD=%s\nexport MEDIMAGE_IAM_KEYSTORE_PASSWORD\n' \
+        "$(cat "${MIT_IAM_DIR}/keystore.pass")" > "${MIT_IAM_DIR}/iam.env"
+    if [[ ! -f "$ks" ]]; then
+        log "iam : magasin de clés ${ks} (première clé de signature, clé AES du TOTP)"
+        MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" \
+            bash "${MIT_CLI_DIR}/iam-rotate-key.sh" "$ks" --init >&2
+    fi
+    chmod 600 "${MIT_IAM_DIR}"/*
+    umask "$old_umask"
 }
 
 # Crée les dossiers des sites (www, admin) avec une page de remplacement si besoin : les gestionnaires de fichiers et

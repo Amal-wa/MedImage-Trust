@@ -47,8 +47,9 @@ flowchart LR
 | Banc de robustesse (SEC-D04) : JPEG Q75 en 8 et 12 bits, redimensionnement 75 %, attribution, PSNR, faux positifs | `attack-bench` (`AttackBench`, artefact `banc-attaques`, rapport dans le résumé) | oui : vrai destinataire accusé dans toutes les copies de chaque scénario, faux positifs ≤ 1 %, PSNR ≥ 40 dB ; bits F < 95 % : avertissement seulement |
 | Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées, cache `actions/cache` indexé par la SHA-256 de `docs/CORPUS.md`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui : téléchargement, tests, critères 1 à 6 du banc (critère 6 bloquant depuis le prompt 12) |
 | Schéma PostgreSQL du journal d'audit (SEC09) : ajout seul, garde-fou `DELETE`, droits, vecteurs de hash communs avec `AuditChain.java` | `audit-schema` : service `postgres:18`, `middleware/api/db/test/run.sh` | oui (le job échoue) ; pas encore un check requis |
+| Fournisseur d'identité iam (SEC01, SEC02) : schéma (droits de iam_app, iam_admin et revocation_reader, CHECK, purge, unicité du login), puis JDBC réel (compteurs, anti-rejeu TOTP, codes d'autorisation, rotation et révocation des familles de rafraîchissement, liste de révocation de core, audit chaîné) | `iam-postgres` (« iam (PostgreSQL) ») : service `postgres:18` et `middleware/iam/db/test/run.sh`, puis `mvn -pl iam -am test -Dgroups=postgres` (Testcontainers, conteneur `postgres:18`) ; un test sauté fait échouer le job | oui ; à ajouter aux checks requis |
 | Déploiement reproductible de WildFly 42 (hôtes virtuels, TLS 1.3, limites) | `cd.yml` › `deploy-dev` : `install-wildfly.sh dev` | oui |
-| Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json) | `deploy-dev` : `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
+| Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json ; iam sous `/iam` sur l'hôte d'api : `/iam/health`, `/iam/.well-known/jwks.json` avec une clé Ed25519 `k4.pid` et sans partie privée) | `deploy-dev` : `install-wildfly.sh dev` (secrets et magasin de clés d'iam générés dans le job, jamais commités ; module `org.postgresql` vérifié), puis `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
 | Objectif SRE : p95 < 2 s (SEC-R02), aucune requête suspendue > 10 s | `deploy-dev` : `LoadBench` (500 + 200 requêtes à 20 en parallèle, rafale de 200), tas du serveur avant et après | oui |
 | Scan dynamique | `deploy-dev` : ZAP baseline sur api et www (`.zap/rules.tsv`) | règles `FAIL` seulement |
 | Journaux en cas d'échec | `deploy-dev` : artefact `journaux-wildfly` | — |
@@ -79,8 +80,8 @@ exige avant de lire `skip`), et seul api le réactive.
   intacts`, `revue des dépendances (PR)`, `banc de robustesse (attribution, PSNR, faux positifs)` et `corpus réel
   (lecture, marquage, copie)` (relevé par l'API GitHub le 01/12/2026 ; le relevé du 29/11/2026 n'avait pas encore
   `corpus réel`). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont produits par
-  l'événement `pull_request`, comme avant. `actionlint` et `schéma du journal d'audit (PostgreSQL 18)` ne sont pas des
-  checks requis.
+  l'événement `pull_request`, comme avant. `actionlint`, `schéma du journal d'audit (PostgreSQL 18)` et `iam (PostgreSQL)` ne
+  sont pas des checks requis.
 - **`deploy-dev`** (`cd.yml`, `workflow_run` du workflow CI sur `main`) reste déclenché : le push sur `main` lance
   toujours CI.
 - **Cache du corpus** : clé `corpus-<SHA-256 de docs/CORPUS.md>`, et `restore-keys: corpus-` pour réutiliser un ancien
@@ -246,8 +247,8 @@ Settings › Branches › Add branch ruleset (ou « branch protection rule ») s
    `gitleaks (secrets dans tout l'historique)`, `CodeQL (Java)`, `revue des dépendances (PR)`, `SBOM CycloneDX`,
    `ShellCheck`, `banc de robustesse (attribution, PSNR, faux positifs)`, `corpus réel (lecture, marquage, copie)` (les
    neuf contextes du ruleset `protection-main` au 01/12/2026) ; cocher « Require branches to be up to date ».
-   `actionlint` et `schéma du journal d'audit (PostgreSQL 18)` ne sont pas requis aujourd'hui : les ajouter au ruleset
-   (réglage GitHub, hors dépôt) est recommandé, le second une fois le job stable sur `main`.
+   `actionlint`, `schéma du journal d'audit (PostgreSQL 18)` et `iam (PostgreSQL)` ne sont pas requis aujourd'hui : les ajouter au ruleset
+   (réglage GitHub, hors dépôt) est recommandé, les deux derniers une fois leur job stable sur `main`.
 3. Block force pushes ; Restrict deletions ; Require linear history (facultatif).
 4. Settings › Code security : activer Dependabot alerts et Dependabot security updates (cette dernière est
    **désactivée** au 27/11/2026 d'après l'API GitHub) ; Secret scanning et Push protection sont déjà actifs.

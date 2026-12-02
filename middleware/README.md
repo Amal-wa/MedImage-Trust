@@ -15,7 +15,7 @@ middleware/
 │   │   ├── security/    filtre d'authentification, principal, rôles, ABAC, ré-authentification, révocation, empreinte anti-vol
 │   │   ├── error/       Problem Details RFC 9457, ExceptionMappers, no-store sur les erreurs
 │   │   ├── log/         SafeLog (anti-CRLF, contrôles et bidi échappés, troncature, masquage), corrélation
-│   │   └── audit/       événements d'audit, AuditSink (interface ; l'écriture chaînée reste dans api)
+│   │   └── audit/       événements d'audit, AuditSink (interface), AuditChainFormat (format de audit_log pour iam)
 │   ├── src/main/resources/META-INF/beans.xml           archive CDI « annotated »
 │   └── src/test/        tests sans serveur ; resources/vectors/ : vecteurs officiels PASETO et PASERK
 ├── api/             war     tn.medimage:medimage-api    → api-1.0.war   ← TOUT le code développé
@@ -31,8 +31,11 @@ middleware/
 │   │                                 AuditChainSink (core → journal chaîné), DicomAuditAdapter (dicom → AuditSink)
 │   ├── src/test/java/tn/medimagetrust/…   tous les tests, mêmes packages ; ArchitectureTest (ArchUnit)
 │   └── docs/        crypto.md, embedding.md, dicom.md, stego.md, fingerprint.md, watermark.md, audit.md
-└── iam/             war     tn.medimage:medimage-iam    → iam-1.0.war
-    └── src/main/java/tn/medimagetrust/iam/              IamApplication (@ApplicationPath("/iam")), HealthResource
+└── iam/             war     tn.medimage:medimage-iam    → iam-1.0.war   ← fournisseur d'identité (prompt 13)
+    ├── src/main/java/tn/medimagetrust/iam/   IamApplication (contexte /iam), password, mfa, throttle, keys,
+    │                                         store, audit, oauth, rest, cli (voir iam/docs/iam.md)
+    ├── db/          001_iam.sql (comptes, codes, jetons, révocations), test/run.sh
+    └── docs/        iam.md
 ```
 
 Responsables d'après la répartition du dossier (§10.1 : stéganographie et contrôle DICOM pour Amel).
@@ -43,7 +46,7 @@ Responsables d'après la répartition du dossier (§10.1 : stéganographie et co
 |---|---|---|
 | `core` | jar | Code commun aux deux WAR, embarqué dans leur `WEB-INF/lib` : filtre `@NoStore`, et le socle de sécurité (jetons PASETO, authentification, RBAC/ABAC, erreurs RFC 9457, journal sûr, événements d'audit). Voir « Socle de sécurité ». |
 | `api` | war (`api-1.0.war`) | Tout le code développé : les cinq anciens modules devenus packages, `dicom` et `stego`, et l'API REST `/api`. |
-| `iam` | war (`iam-1.0.war`) | Identités et accès. Squelette : seule la sonde `GET /iam/health` existe ; l'authentification viendra dans une étape dédiée. |
+| `iam` | war (`iam-1.0.war`) | Fournisseur d'identité : OAuth 2.1 + PKCE `S256`, Argon2id (politique NIST appliquée par le serveur), TOTP, émission des jetons PASETO `v4.public`, `jwks.json`, rotation des clés ([`iam/docs/iam.md`](iam/docs/iam.md)). |
 
 ### Règle : ce qui est partagé par iam et api va dans core
 
@@ -78,7 +81,7 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 1 | Refus par défaut : toute méthode publique d'une classe `@Path`, ou annotée `@GET/@POST/@PUT/@DELETE/@PATCH`, porte `@RolesAllowed`, `@PermitAll` ou `@DenyAll` (sur elle ou sa classe). Vérifiée aussi sur une ressource de test volontairement non annotée (`ArchitectureRuleSelfTest`) | api, iam |
 | 2 | `embedding` ne dépend d'aucun autre package du projet (il ne connaît aucune clé) | api |
 | 3 | `crypto` ne dépend d'aucun autre package du projet | api |
-| 4 | `audit` ne dépend que de `crypto` | api |
+| 4 | `audit` ne dépend que de `crypto` et de `common.audit` (format unique de la chaîne, partagé avec iam), d'aucun autre package de core | api |
 | 5 | `fingerprint` et `watermark` ne dépendent que de `crypto` et d'`embedding`, pas l'un de l'autre | api |
 | 6 | Seul `api.rest` peut dépendre de tous les packages ; rien ne dépend de `api.rest` ni de `iam` ; `common` (core) ne dépend ni d'api ni d'iam ; `iam` ne dépend que de `common` (tout le reste de `tn.medimagetrust..` est refusé, futur package compris) | api, iam |
 | 7 | Aucun `System.out`, `System.err` ni `printStackTrace()` en production | api, iam |
@@ -150,9 +153,31 @@ Posées par `scripts/wildfly/api-properties.cli` à partir de `scripts/wildfly/d
 
 | Propriété | Rôle | dev | prod |
 |---|---|---|---|
-| `medimage.iam.jwks-url` | URL **https** du jeu de clés publiques d'iam (JWK Ed25519, RFC 8037) | `https://iam.medimage.localhost/.well-known/jwks.json` | `https://iam.<domaine>/.well-known/jwks.json` |
-| `medimage.iam.issuer` | émetteur attendu (`iss`) | `https://iam.medimage.localhost` | `https://iam.<domaine>` |
+| `medimage.iam.jwks-url` | URL **https** du jeu de clés publiques d'iam (JWK Ed25519, RFC 8037) | `https://medimage.localhost/iam/.well-known/jwks.json` | `https://<domaine>/iam/.well-known/jwks.json` |
+| `medimage.iam.issuer` | émetteur attendu (`iss`) | `https://medimage.localhost/iam` | `https://<domaine>/iam` (par exemple `https://medimage-trust.dev/iam`) |
 | `medimage.token.audience` | audience attendue (`aud`) | `medimage-api` | `medimage-api` |
+
+Propriétés d'iam (prompt 13), posées par `scripts/wildfly/iam-properties.cli` et `iam-keys.cli` ; une propriété
+obligatoire absente ou invalide rend toute opération OAuth indisponible (503), sans bloquer le déploiement :
+
+| Propriété | Rôle | Défaut | dev |
+|---|---|---|---|
+| `medimage.iam.client-id` | identifiant du client PWA (client public, PKCE obligatoire) | obligatoire | `medimage-pwa` |
+| `medimage.iam.redirect-uris` | liste **exacte** des `redirect_uri` (virgules, `https`, sans fragment ni joker) | obligatoire | `https://www.medimage.localhost/connexion/retour` |
+| `medimage.iam.allowed-origins` | origines permises (`Origin`) pour `/oauth/token` en rafraîchissement, `/oauth/revoke`, `/logout` | obligatoire | `https://www.medimage.localhost,https://admin.medimage.localhost` |
+| `medimage.iam.access-token-ttl` | durée d'un jeton d'accès, en secondes (300 au plus) | `300` | — |
+| `medimage.iam.refresh-idle`, `medimage.iam.refresh-max` | inactivité et durée maximale d'une famille de rafraîchissement, en secondes | `900`, `28800` | — |
+| `medimage.iam.trusted-proxies` | mandataires de confiance pour `X-Forwarded-For` (adresses, virgules) | vide (en-tête ignoré) | — |
+| `medimage.iam.keystore.path` | magasin PKCS#12 des clés (Ed25519, AES du TOTP) ; mot de passe dans la variable d'environnement `MEDIMAGE_IAM_KEYSTORE_PASSWORD` | obligatoire | `/opt/medimage/iam/iam-keys.p12` |
+
+`medimage.iam.issuer` est commune à api et iam. Sources de données (`scripts/wildfly/iam-datasources.cli`) :
+`java:jboss/datasources/MedImageDS` pour api (compte membre de `revocation_reader`, lecture de `revoked_token` par
+`common.security.JdbcTokenRevocationList`, bean CDI de core, donc disponible dans api sans code) et
+`java:jboss/datasources/MedImageIamDS` pour iam (écriture dans `revoked_token`, comptes, jetons, audit) : une seule
+liste de révocation, lue par le bean de core avec le rôle `revocation_reader` dans api comme dans iam. Mots de passe :
+aléatoires en dev, `MEDIMAGE_DB_API_PASSWORD` et `MEDIMAGE_DB_IAM_PASSWORD` en prod, gardés dans `$MIT_BASE/iam`.
+`install-wildfly.sh` applique ces scripts, crée le magasin de clés (dev : dans le job CD, jamais commité) et
+`deploy.sh` sonde `/iam/health` et `/iam/.well-known/jwks.json`.
 
 ### Rôles (`security.Roles`)
 
@@ -199,7 +224,11 @@ Le script fourni `add-api.cli` déploie `${api.name}-${api.version}.war` :
 | WAR | `api.name` | `api.version` | Fichier | Contexte REST |
 |---|---|---|---|---|
 | api | `api` | `1.0` | `api/target/api-1.0.war` | `/api` |
-| iam | `iam` | `1.0` | `iam/target/iam-1.0.war` | `/iam` |
+| iam | `iam` | `1.0` | `iam/target/iam-1.0.war` | contexte `/iam` sur l'hôte d'api (`WEB-INF/jboss-web.xml`) |
+
+api et iam sont servis par le **même hôte** (`api-host` : domaine nu et `api.<domaine>`), sous `/api` et `/iam` :
+émetteur `https://<domaine>/iam`, cookies `__Secure-Fgp` et `__Host-mit-refresh` sans attribut `Domain` (`Path=/`).
+Écart avec le dossier v2.6 (§7.1, hôte `iam` distinct), demandé au prompt 13.
 
 Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et de prod. Les deux WAR embarquent
 `WEB-INF/lib/medimage-core-0.1.0-SNAPSHOT.jar`.
@@ -230,6 +259,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 - [`api/docs/fingerprint.md`](api/docs/fingerprint.md) : code de Tardos v2.4 sur `FBlockChannel`, simulation SEC-D04.
 - [`api/docs/watermark.md`](api/docs/watermark.md) : charge W de 208 octets, cohérence avec embedding, écarts.
 - [`api/docs/audit.md`](api/docs/audit.md) : journal chaîné, ancrage, infrastructure à fournir.
+- [`iam/docs/iam.md`](iam/docs/iam.md) : fournisseur d'identité (points d'accès, mots de passe, TOTP, ralentissement, jetons, clés Elytron, base, tests, limites).
 
 ## Comment crypto et fingerprint travaillent ensemble
 
@@ -260,13 +290,13 @@ JWK ; seul le code Java porte un nom distinct.
 | Production des clés | `ElytronKeyProvider` (credential store WildFly) pas encore écrit | KEK seule dans Elytron (§8.2, §8.6) | api, côté REST |
 | Découverte de `NoStoreFilter` | vérifiée sans serveur (`NoStoreFilterPackagingTest`) ; contrôlée sur serveur par le test de fumée de `scripts/deploy.sh` (job CD dev), **pas encore exécuté** | en-tête `Cache-Control: no-store` sur `/api/health` et `/iam/health` | premier passage du job CD dev |
 | Test de fumée `/api/whoami` | endpoint livré (`WhoAmIResource`, `@RolesAllowed` tous rôles) : sans jeton, 401 `application/problem+json`. La tolérance du 404 reste dans `scripts/deploy.sh` et `LoadBench` (`TODO(prompt-12)`), hors du périmètre de ce prompt | contrôle strict | retirer la tolérance au prochain passage sur `scripts/` |
-| Liste de révocation | interface `TokenRevocationList` seule, **aucune implémentation** : toute requête authentifiée est refusée (échec fermé) ; `/whoami` ne peut donc répondre que 401 | révocation par `jti` en base jusqu'à expiration | prompt 13 (PostgreSQL) |
-| Émission des jetons | iam n'émet encore aucun jeton ni ne publie `/.well-known/jwks.json` ; `FingerprintCookie`, `Paserk`, `JwkSet` et `AccessTokenClaims.toJson()` sont prêts pour lui | OAuth 2.1 + PKCE, PASETO v4.public de 5 min, cookie `__Secure-Fgp` | prompt 13 |
+| Liste de révocation | `JdbcTokenRevocationList` (core, table `revoked_token`) : bean CDI ; sans la source `MedImageDS`, tout jeton est refusé (échec fermé) | source de données configurée sur le serveur (`iam-datasources.cli`) | installation |
+| Émission des jetons | iam émet les jetons et publie `/.well-known/jwks.json` (prompt 13) ; pas de page de connexion (la PWA poste vers `/oauth/authorize`) ; non exécuté sur un WildFly réel | page de connexion d'iam (EP01) | prompt dédié |
 | Journal d'audit | `AuditChainSink` écrit dans la chaîne du package `audit`, **en mémoire** (`InMemoryAuditStore`) ; alertes dans `InMemoryAlertSink` | chaîne persistante, alertes livrées | prompt 14 |
 | Schéma de la chaîne | `audit.EventType` est la seule liste des types de la chaîne (recopiée dans le `CHECK` SQL) ; chaque type commun y a une image testée (`AuditAdaptersTest`) : `TOKEN_REVOKED` → `LOGOUT`, `DOWNLOAD` → `COPY_DOWNLOADED`, `EMISSION` → `COPY_ISSUED`. Seuls regroupements, figés par le test : `LOGIN_FAILURE` et `MFA_FAILURE` → `AUTH_FAILURE` (alertes A1, A1B), refus → `ACCESS_DENIED`. Pas de champ « motif » : le type exact et le motif (ou la ressource) sont gardés dans `resource` (`TYPE:motif`) | chaîne persistante | prompt 14 |
 | TLS du jeu de clés en dev | `JwksKeyResolver` exige https et utilise le magasin de confiance de la JVM : le certificat autosigné `*.medimage.localhost` doit y être ajouté, sinon api refuse tous les jetons | lecture du jeu de clés d'iam | installation dev |
 | Découverte des fournisseurs de core | filtres, mappers et beans CDI de core vérifiés sans serveur ; leur découverte réelle par WildFly (comme `NoStoreFilter`) n'est **pas encore exécutée** sur serveur | 401 sur `/api/whoami`, `X-Correlation-ID` sur toutes les réponses | premier passage du job CD dev |
-| iam | squelette : sonde `/iam/health` ; les filtres de core y sont actifs (aucune ressource protégée) | authentification, autorisation (SEC03) | prompt 13 |
+| iam | fournisseur d'identité (prompt 13) ; écarts et limites dans `iam/docs/iam.md` (SHA3-224 côté client retiré, ralentissement du dossier, TOTP pour tous les rôles, PKCS#12 plutôt que credential-store) | — | — |
 
 Écarts propres à embedding (B = 16 hors plage, bruit et JPEG Q75 sous 95 % des bits, SEC-M03 c) : voir
 [`api/docs/embedding.md`](api/docs/embedding.md), section « Limites connues ».

@@ -41,6 +41,15 @@ class ArchitectureRuleSelfTest {
     }
 
     @Test
+    @DisplayName("Règle 4 : audit → common.log est détecté ; audit → common.audit est permis")
+    void auditMayOnlyUseCommonAudit() {
+        JavaClasses bad = new ClassFileImporter().importClasses(tn.medimagetrust.audit.ArchFixtureAuditToCommonLog.class);
+        assertThrows(AssertionError.class, () -> ArchitectureTest.R4_AUDIT.check(bad));
+        ArchitectureTest.R4_AUDIT.check(new ClassFileImporter()
+                .importClasses(tn.medimagetrust.audit.ArchFixtureAuditToCommonAudit.class));
+    }
+
+    @Test
     @DisplayName("Règle 11 : une classe de stego qui dépend de watermark est détectée")
     void stegoDependingOnWatermarkIsDetected() {
         JavaClasses fixture = new ClassFileImporter().importClasses(ArchFixtureStegoToWatermark.class);
