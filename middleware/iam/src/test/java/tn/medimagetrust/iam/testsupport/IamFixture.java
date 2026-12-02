@@ -43,11 +43,12 @@ import java.util.function.Supplier;
  */
 public final class IamFixture {
 
-    /** Même hôte pour api ({@code /api}) et iam ({@code /iam}). */
-    public static final String ISSUER = "https://medimage.test/iam";
+    /** Hôtes distincts : iam sur {@code iam.medimage.test}, api sur {@code api.medimage.test}, PWA sur {@code www.}. */
+    public static final String ISSUER = "https://iam.medimage.test";
+    public static final String COOKIE_DOMAIN = "medimage.test";
     public static final String CLIENT_ID = "pwa";
-    public static final String REDIRECT = "https://medimage.test/connexion/retour";
-    public static final String ORIGIN = "https://medimage.test";
+    public static final String REDIRECT = "https://www.medimage.test/connexion/retour";
+    public static final String ORIGIN = "https://www.medimage.test";
     public static final String API_AUDIENCE = "medimage-api";
 
     /** Compte de test : mot de passe et secret TOTP tirés au hasard. */
@@ -78,8 +79,9 @@ public final class IamFixture {
         this.hasher = new PasswordHasher(params, random);
         Map<String, String> props = Map.of(
                 OAuthSettings.ISSUER, ISSUER,
+                OAuthSettings.COOKIE_DOMAIN, COOKIE_DOMAIN,
                 OAuthSettings.CLIENT_ID, CLIENT_ID,
-                OAuthSettings.REDIRECT_URIS, REDIRECT + ",https://medimage.test/autre",
+                OAuthSettings.REDIRECT_URIS, REDIRECT + ",https://www.medimage.test/autre",
                 OAuthSettings.ALLOWED_ORIGINS, ORIGIN,
                 OAuthSettings.API_AUDIENCE_PROPERTY, API_AUDIENCE);
         this.settings = OAuthSettings.load(props::get).orElseThrow();

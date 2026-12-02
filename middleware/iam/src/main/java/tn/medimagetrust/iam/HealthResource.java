@@ -8,7 +8,7 @@ import jakarta.ws.rs.core.MediaType;
 import tn.medimagetrust.common.web.NoStore;
 
 /**
- * Sonde de disponibilité publique du service iam : {@code GET /iam/health}.
+ * Sonde de disponibilité publique du service iam : {@code GET https://iam.<domaine>/health}.
  *
  * <p>Un point d'accès public ne doit rien révéler (OWASP A05) : la réponse est toujours {@code {"status":"UP"}}, et
  * {@link NoStore} ajoute {@code Cache-Control: no-store}.</p>

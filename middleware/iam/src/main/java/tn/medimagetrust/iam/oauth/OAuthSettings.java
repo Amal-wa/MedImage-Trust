@@ -1,6 +1,7 @@
 package tn.medimagetrust.iam.oauth;
 
 import tn.medimagetrust.common.log.SafeLog;
+import tn.medimagetrust.common.security.FingerprintCookie;
 import tn.medimagetrust.common.security.SecurityConfiguration;
 
 import java.net.URI;
@@ -18,7 +19,9 @@ import java.util.regex.Pattern;
  * est enregistré : la PWA, client public (sans secret, PKCE obligatoire).
  *
  * <ul>
- *   <li>{@value #ISSUER} (partagée avec api) : émetteur des jetons ;</li>
+ *   <li>{@value #ISSUER} (partagée avec api) : émetteur des jetons, {@code https://iam.<domaine>} ;</li>
+ *   <li>{@value #COOKIE_DOMAIN} : domaine commun à iam et api ({@code <domaine>}), attribut {@code Domain} du cookie
+ *       {@code __Secure-Fgp} ; l'hôte de l'émetteur, des {@code redirect_uri} et des origines doit en faire partie ;</li>
  *   <li>{@value #CLIENT_ID} : identifiant du client PWA ;</li>
  *   <li>{@value #REDIRECT_URIS} : liste exacte des {@code redirect_uri} (séparées par des virgules, {@code https},
  *       sans fragment), comparées par égalité stricte ;</li>
@@ -29,15 +32,15 @@ import java.util.regex.Pattern;
  *   <li>{@value #TRUSTED_PROXIES} : mandataires de confiance pour {@code X-Forwarded-For} (vide par défaut).</li>
  * </ul>
  *
- * <p>api ({@code /api}) et iam ({@code /iam}) sont servis par le <b>même hôte</b> : les cookies {@code __Secure-Fgp}
- * et {@code __Host-mit-refresh} n'ont pas d'attribut {@code Domain} ({@code Path=/}) et atteignent api sans être
- * partagés avec un autre hôte.</p>
+ * <p>api ({@code https://api.<domaine>}) et iam ({@code https://iam.<domaine>}) sont deux <b>hôtes distincts</b>
+ * (dossier v2.6, §7.1). Le cookie d'empreinte {@code __Secure-Fgp} porte {@code Domain=<domaine>} pour atteindre api ;
+ * le cookie de rafraîchissement {@code __Host-mit-refresh} reste sans {@code Domain} : il ne part que vers iam.</p>
  *
  * <p>Réglage absent ou invalide : {@link #load} renvoie vide, et toute opération OAuth est refusée (échec fermé).</p>
  */
 public record OAuthSettings(String issuer, String clientId, Set<String> redirectUris, Set<String> allowedOrigins,
                             List<String> audiences, Duration accessTtl, Duration refreshIdle, Duration refreshMax,
-                            Set<String> trustedProxies, String totpIssuer) {
+                            Set<String> trustedProxies, String totpIssuer, String cookieDomain) {
 
     public static final String ISSUER = SecurityConfiguration.ISSUER;
     public static final String CLIENT_ID = "medimage.iam.client-id";
@@ -47,6 +50,7 @@ public record OAuthSettings(String issuer, String clientId, Set<String> redirect
     public static final String REFRESH_IDLE = "medimage.iam.refresh-idle";
     public static final String REFRESH_MAX = "medimage.iam.refresh-max";
     public static final String TRUSTED_PROXIES = "medimage.iam.trusted-proxies";
+    public static final String COOKIE_DOMAIN = "medimage.iam.cookie-domain";
 
     /** Audience des jetons pour api (même propriété que celle que lit api). */
     public static final String API_AUDIENCE_PROPERTY = SecurityConfiguration.AUDIENCE;
@@ -68,8 +72,12 @@ public record OAuthSettings(String issuer, String clientId, Set<String> redirect
     /** Lecture des propriétés ; vide (et une ligne de journal) si un réglage manque ou est invalide. */
     public static Optional<OAuthSettings> load(Function<String, String> props) {
         try {
+            String cookieDomain = required(props, COOKIE_DOMAIN);
+            if (!FingerprintCookie.isValidDomain(cookieDomain)) {
+                throw new IllegalArgumentException(COOKIE_DOMAIN);
+            }
             String issuer = required(props, ISSUER);
-            requireHttps(issuer);
+            requireWithin(requireHttps(issuer), cookieDomain, ISSUER);
             String clientId = required(props, CLIENT_ID);
             if (!CLIENT.matcher(clientId).matches()) {
                 throw new IllegalArgumentException(CLIENT_ID);
@@ -77,6 +85,7 @@ public record OAuthSettings(String issuer, String clientId, Set<String> redirect
             Set<String> redirects = new LinkedHashSet<>();
             for (String r : list(required(props, REDIRECT_URIS))) {
                 URI u = requireHttps(r);
+                requireWithin(u, cookieDomain, REDIRECT_URIS);
                 if (u.getRawFragment() != null || r.contains("*")) {
                     throw new IllegalArgumentException(REDIRECT_URIS);
                 }
@@ -85,6 +94,7 @@ public record OAuthSettings(String issuer, String clientId, Set<String> redirect
             Set<String> origins = new LinkedHashSet<>();
             for (String o : list(required(props, ALLOWED_ORIGINS))) {
                 URI u = requireHttps(o);
+                requireWithin(u, cookieDomain, ALLOWED_ORIGINS);
                 if (u.getRawPath() != null && !u.getRawPath().isEmpty() || u.getRawQuery() != null) {
                     throw new IllegalArgumentException(ALLOWED_ORIGINS);
                 }
@@ -112,7 +122,7 @@ public record OAuthSettings(String issuer, String clientId, Set<String> redirect
                 }
             }
             return Optional.of(new OAuthSettings(issuer, clientId, redirects, origins,
-                    List.of(apiAudience, IAM_AUDIENCE), access, idle, max, proxies, "MedImage-Trust"));
+                    List.of(apiAudience, IAM_AUDIENCE), access, idle, max, proxies, "MedImage-Trust", cookieDomain));
         } catch (IllegalArgumentException e) {
             SafeLog.error("Configuration d'iam incomplète ou invalide ({0}) : toute opération OAuth est refusée",
                     e.getMessage());
@@ -149,6 +159,14 @@ public record OAuthSettings(String issuer, String clientId, Set<String> redirect
             throw new IllegalArgumentException("URL https requise");
         }
         return u;
+    }
+
+    /** L'hôte de {@code u} est {@code domain} ou l'un de ses sous-domaines ; sinon le réglage {@code name} est refusé. */
+    private static void requireWithin(URI u, String domain, String name) {
+        String host = u.getHost().toLowerCase(java.util.Locale.ROOT);
+        if (!host.equals(domain) && !host.endsWith("." + domain)) {
+            throw new IllegalArgumentException(name + " hors de " + COOKIE_DOMAIN);
+        }
     }
 
     private static Duration seconds(Function<String, String> props, String name, Duration def) {

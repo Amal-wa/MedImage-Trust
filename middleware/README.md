@@ -32,7 +32,7 @@ middleware/
 │   ├── src/test/java/tn/medimagetrust/…   tous les tests, mêmes packages ; ArchitectureTest (ArchUnit)
 │   └── docs/        crypto.md, embedding.md, dicom.md, stego.md, fingerprint.md, watermark.md, audit.md
 └── iam/             war     tn.medimage:medimage-iam    → iam-1.0.war   ← fournisseur d'identité (prompt 13)
-    ├── src/main/java/tn/medimagetrust/iam/   IamApplication (contexte /iam), password, mfa, throttle, keys,
+    ├── src/main/java/tn/medimagetrust/iam/   IamApplication (hôte iam.<domaine>), password, mfa, throttle, keys,
     │                                         store, audit, oauth, rest, cli (voir iam/docs/iam.md)
     ├── db/          001_iam.sql (comptes, codes, jetons, révocations), test/run.sh
     └── docs/        iam.md
@@ -153,8 +153,8 @@ Posées par `scripts/wildfly/api-properties.cli` à partir de `scripts/wildfly/d
 
 | Propriété | Rôle | dev | prod |
 |---|---|---|---|
-| `medimage.iam.jwks-url` | URL **https** du jeu de clés publiques d'iam (JWK Ed25519, RFC 8037) | `https://medimage.localhost/iam/.well-known/jwks.json` | `https://<domaine>/iam/.well-known/jwks.json` |
-| `medimage.iam.issuer` | émetteur attendu (`iss`) | `https://medimage.localhost/iam` | `https://<domaine>/iam` (par exemple `https://medimage-trust.dev/iam`) |
+| `medimage.iam.jwks-url` | URL **https** du jeu de clés publiques d'iam (JWK Ed25519, RFC 8037) | `https://iam.medimage.localhost/.well-known/jwks.json` | `https://iam.<domaine>/.well-known/jwks.json` |
+| `medimage.iam.issuer` | émetteur attendu (`iss`) | `https://iam.medimage.localhost` | `https://iam.<domaine>` (par exemple `https://iam.medimage-trust.dev`) |
 | `medimage.token.audience` | audience attendue (`aud`) | `medimage-api` | `medimage-api` |
 
 Propriétés d'iam (prompt 13), posées par `scripts/wildfly/iam-properties.cli` et `iam-keys.cli` ; une propriété
@@ -165,6 +165,7 @@ obligatoire absente ou invalide rend toute opération OAuth indisponible (503), 
 | `medimage.iam.client-id` | identifiant du client PWA (client public, PKCE obligatoire) | obligatoire | `medimage-pwa` |
 | `medimage.iam.redirect-uris` | liste **exacte** des `redirect_uri` (virgules, `https`, sans fragment ni joker) | obligatoire | `https://www.medimage.localhost/connexion/retour` |
 | `medimage.iam.allowed-origins` | origines permises (`Origin`) pour `/oauth/token` en rafraîchissement, `/oauth/revoke`, `/logout` | obligatoire | `https://www.medimage.localhost,https://admin.medimage.localhost` |
+| `medimage.iam.cookie-domain` | attribut `Domain` du cookie `__Secure-Fgp` (domaine commun à iam et api, sans point initial) ; l'hôte de l'émetteur, des `redirect_uri` et des origines doit en faire partie | obligatoire | `medimage.localhost` |
 | `medimage.iam.access-token-ttl` | durée d'un jeton d'accès, en secondes (300 au plus) | `300` | — |
 | `medimage.iam.refresh-idle`, `medimage.iam.refresh-max` | inactivité et durée maximale d'une famille de rafraîchissement, en secondes | `900`, `28800` | — |
 | `medimage.iam.trusted-proxies` | mandataires de confiance pour `X-Forwarded-For` (adresses, virgules) | vide (en-tête ignoré) | — |
@@ -177,7 +178,8 @@ obligatoire absente ou invalide rend toute opération OAuth indisponible (503), 
 liste de révocation, lue par le bean de core avec le rôle `revocation_reader` dans api comme dans iam. Mots de passe :
 aléatoires en dev, `MEDIMAGE_DB_API_PASSWORD` et `MEDIMAGE_DB_IAM_PASSWORD` en prod, gardés dans `$MIT_BASE/iam`.
 `install-wildfly.sh` applique ces scripts, crée le magasin de clés (dev : dans le job CD, jamais commité) et
-`deploy.sh` sonde `/iam/health` et `/iam/.well-known/jwks.json`.
+`deploy.sh` sonde `https://iam.<domaine>/health`, `/.well-known/jwks.json` et
+`/.well-known/oauth-authorization-server`.
 
 ### Rôles (`security.Roles`)
 
@@ -224,11 +226,12 @@ Le script fourni `add-api.cli` déploie `${api.name}-${api.version}.war` :
 | WAR | `api.name` | `api.version` | Fichier | Contexte REST |
 |---|---|---|---|---|
 | api | `api` | `1.0` | `api/target/api-1.0.war` | `/api` |
-| iam | `iam` | `1.0` | `iam/target/iam-1.0.war` | contexte `/iam` sur l'hôte d'api (`WEB-INF/jboss-web.xml`) |
+| iam | `iam` | `1.0` | `iam/target/iam-1.0.war` | racine de l'hôte `iam-host` (`iam.<domaine>`) |
 
-api et iam sont servis par le **même hôte** (`api-host` : domaine nu et `api.<domaine>`), sous `/api` et `/iam` :
-émetteur `https://<domaine>/iam`, cookies `__Secure-Fgp` et `__Host-mit-refresh` sans attribut `Domain` (`Path=/`).
-Écart avec le dossier v2.6 (§7.1, hôte `iam` distinct), demandé au prompt 13.
+api et iam sont deux **hôtes distincts** (dossier v2.6, §7.1) : `api-host` (`api.<domaine>`) et `iam-host`
+(`iam.<domaine>`), créés par `add-api.cli` avec les propriétés `api.*` puis `iam.api.*`. Émetteur
+`https://iam.<domaine>` ; cookie `__Secure-Fgp` avec `Domain=<domaine>` (il doit atteindre api), cookie
+`__Host-mit-refresh` sans `Domain` (hôte d'iam seulement).
 
 Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et de prod. Les deux WAR embarquent
 `WEB-INF/lib/medimage-core-0.1.0-SNAPSHOT.jar`.

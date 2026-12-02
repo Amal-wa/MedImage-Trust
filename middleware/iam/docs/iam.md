@@ -8,8 +8,8 @@ PASETO `v4.public` que vérifient api et iam par `AccessTokenVerifier` de core. 
 
 ```
 tn.medimagetrust.iam
-├── IamApplication           contexte /iam (jboss-web.xml) sur l'hôte d'api : émetteur https://<domaine>/iam
-├── HealthResource           GET /iam/health (chemin inchangé pour le test de fumée)
+├── IamApplication           racine de l'hôte iam-host (iam.<domaine>) : émetteur https://iam.<domaine>
+├── HealthResource           GET /health (sonde https://iam.<domaine>/health du test de fumée)
 ├── IamComponents            assemblage (propriétés système, sources JNDI, clés) construit à la première requête
 ├── IamProducers             AuditSink (audit_log) pour les filtres de core (aucune liste de révocation propre)
 ├── IamSecurityConfiguration filtre de core dans iam : clés locales publiées, audience medimage-iam
@@ -26,9 +26,12 @@ tn.medimagetrust.iam
 
 ## Points d'accès
 
-Chemins relatifs au contexte `/iam` (WAR déployé sur l'hôte d'api, `WEB-INF/jboss-web.xml`) : par exemple
-`https://<domaine>/iam/oauth/token`. Les métadonnées RFC 8414 sont servies à `/iam/.well-known/oauth-authorization-server`
-et non à la forme d'insertion `/.well-known/oauth-authorization-server/iam` (§3.1), qui sortirait du contexte du WAR.
+iam a son propre hôte virtuel, `iam-host`, alias `iam.<domaine>` (dossier v2.6, §7.1), distinct de l'hôte d'api
+(`api.<domaine>`). Le WAR y est servi à la racine (`default-web-module` de l'hôte, `scripts/wildfly/add-api.cli`
+appliqué avec les propriétés `iam.api.*`) ; il n'a pas de `jboss-web.xml`. Chemins relatifs à
+`https://iam.<domaine>` : par exemple `https://iam.<domaine>/oauth/token`. L'émetteur n'a pas de chemin : les
+métadonnées RFC 8414 sont à `https://iam.<domaine>/.well-known/oauth-authorization-server` (§3). iam ne répond pas
+sur l'hôte d'api ni sur le domaine nu, et api ne répond pas sur l'hôte d'iam : le test de fumée le vérifie (404).
 
 | Méthode et chemin | Accès | Rôle |
 |---|---|---|
@@ -124,10 +127,12 @@ mêmes compteurs (en mémoire, par condensat). Pendant l'attente, tout essai re�
 - Accès : PASETO `v4.public`, clé courante, pied `{"kid": paserkId}`, `iss`, `sub` (uuid du compte), `aud`
   (`medimage-api` et `medimage-iam`), `iat`, `nbf`, `exp ≤ iat + 5 min`, `jti` de 128 bits, `roles`, `auth_time`,
   `amr` (`pwd`, `otp`, `mfa` ; code de secours : `pwd`, `mfa`), `fph`, `etab`.
-- Empreinte : cookie `__Secure-Fgp` (`FingerprintCookie` de core), sans `Domain`, `Path=/` : api et iam sont sur le
-  même hôte (`/api`, `/iam`), le cookie atteint api sans être partagé avec un autre hôte.
+- Empreinte : cookie `__Secure-Fgp` (`FingerprintCookie` de core), `Domain=<domaine>`, `Path=/`, Secure, HttpOnly,
+  SameSite=Strict : posé par `iam.<domaine>`, il doit atteindre `api.<domaine>`. Le domaine vient de
+  `medimage.iam.cookie-domain` ; il est obligatoire, et l'émetteur, les `redirect_uri` et les origines doivent en
+  faire partie (sinon toute opération OAuth est refusée).
 - Rafraîchissement : 256 bits opaques, cookie `__Host-mit-refresh` (HttpOnly, Secure, SameSite=Strict, Path=/,
-  sans Domain), rotation à chaque usage ; famille fermée après 15 min d'inactivité et 8 h au plus.
+  sans Domain : envoyé à `iam.<domaine>` seulement), rotation à chaque usage ; famille fermée après 15 min d'inactivité et 8 h au plus.
 - Code d'autorisation réutilisé : refus et révocation de ce qu'il a émis ; jeton de rafraîchissement réutilisé :
   révocation de toute la famille et des jetons d'accès qu'elle a émis (RFC 9700).
 - Décision à refus par défaut (`LoginService.decide`, `OAuthService` : `CodeDecision`, `TokenDecision`) : tous les
@@ -183,9 +188,10 @@ SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh`.
 
 ## Limites
 
-- Aucun test sur un WildFly réel en local : découverte CDI, ressource Elytron, sources de données, contexte `/iam` sur
-  l'hôte d'api et scripts `.cli` d'iam sont branchés dans `install-wildfly.sh` et vérifiés seulement par le job CD de
-  dev (sondes `/iam/health` et `/iam/.well-known/jwks.json`).
+- Découverte CDI, ressource Elytron, sources de données, hôte `iam-host` et scripts `.cli` d'iam sont branchés dans
+  `install-wildfly.sh` et vérifiés sur un WildFly 42 réel par le job CD de dev (sondes `https://iam.<domaine>/health`,
+  `/.well-known/jwks.json`, métadonnées RFC 8414, 404 croisés entre les hôtes api et iam). Le parcours OAuth complet
+  (connexion, cookies) n'est testé que sans serveur (`EndToEndTest`) et avec PostgreSQL (`JdbcPostgresTest`).
 - Compteurs par IP et par identifiant inconnu en mémoire : propres à chaque nœud (le dossier ne prévoit qu'un nœud).
 - L'alerte au 20e échec en 1 h (A1B) est calculée par le moteur d'alertes d'api, en mémoire : les échecs écrits par
   iam dans `audit_log` ne l'alimentent pas encore (persistance de la chaîne d'api au prompt 14).

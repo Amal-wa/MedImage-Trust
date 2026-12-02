@@ -183,12 +183,23 @@ install_version() {
     printf '%s\n' "$home"
 }
 
+# Écrit dans $2 les propriétés de $1 pour l'hôte d'iam : lignes api.* retirées, iam.api.* renommées en api.*.
+# Échec si une des clés lues par add-api.cli manque, ou si un alias contient une virgule (refusée par jboss-cli).
+iam_host_properties() {
+    local src="$1" out="$2" key value
+    grep -v -E '^api\.' "$src" | sed -E 's/^iam\.api\./api./' > "$out" || return 1
+    for key in name version aliases context domains; do
+        value="$(grep -m1 -E "^api\.${key}=" "$out" | cut -d= -f2-)" || return 1
+        [[ -n "$value" && "$value" != *,* ]] || return 1
+    done
+}
+
 # Applique toute la configuration jboss-cli (Infrastructure as Code) à l'instance démarrée $1, pour l'environnement $2.
 # Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), hsts.cli (valeur HSTS de l'environnement),
-# add-api.cli (hôte des applications : api à la racine ; iam s'y rattache sous /iam par son jboss-web.xml),
+# add-api.cli deux fois (api-host pour api.<domaine>, puis iam-host pour iam.<domaine> : deux hôtes distincts),
 # api-properties.cli, iam-datasources.cli, iam-keys.cli, iam-properties.cli, puis rechargement.
 configure_wildfly() {
-    local home="$1" env="$2" props tmpdir secret
+    local home="$1" env="$2" props iam_props tmpdir secret
     tmpdir="$(mktemp -d)"
     # Fichier temporaire : il contient les mots de passe (TLS, clés d'iam, bases), effacé à la fin de la fonction.
     props="${tmpdir}/${env}.properties"
@@ -210,9 +221,16 @@ configure_wildfly() {
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
     done
-    log "jboss-cli : add-api.cli (hôte des applications api et iam)"
+    # Deux hôtes distincts (dossier v2.6, §7.1) : add-api.cli crée api-host (propriétés api.*), puis iam-host avec les
+    # propriétés iam.api.* renommées en api.* (les autres propriétés sont gardées : même fichier, même dossier 700).
+    log "jboss-cli : add-api.cli (hôte api-host, api.$(domain_for "$env"))"
     jboss_cli "$home" --file="${MIT_CLI_DIR}/add-api.cli" --properties="$props" \
-        || { rm -rf "$tmpdir"; die "échec de add-api.cli"; }
+        || { rm -rf "$tmpdir"; die "échec de add-api.cli (api)"; }
+    iam_props="${tmpdir}/${env}-iam.properties"
+    iam_host_properties "$props" "$iam_props" || { rm -rf "$tmpdir"; die "propriétés iam.api.* absentes ou incomplètes"; }
+    log "jboss-cli : add-api.cli (hôte iam-host, iam.$(domain_for "$env"))"
+    jboss_cli "$home" --file="${MIT_CLI_DIR}/add-api.cli" --properties="$iam_props" \
+        || { rm -rf "$tmpdir"; die "échec de add-api.cli (iam)"; }
     for step in api-properties.cli iam-datasources.cli iam-keys.cli iam-properties.cli; do
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \

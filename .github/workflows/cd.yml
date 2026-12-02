@@ -1,8 +1,9 @@
 # Déploiement continu (prompt 08). Correspondance exigence → job : docs/ci-cd.md.
 #
-# deploy-dev : après une CI réussie sur main (ou à la demande), WildFly 42 est installé dans le runner sur les ports
-# 80 et 443 par les scripts du dépôt, les WAR sont déployés et le test de fumée de deploy.sh s'exécute ; puis banc de
-# charge et scan ZAP baseline. Les journaux WildFly sont publiés en cas d'échec.
+# deploy-dev : après une CI réussie sur main, sur chaque pull request interne (branche du dépôt, jamais un fork), ou
+# à la demande : WildFly 42 est installé dans le runner sur les ports 80 et 443 par les scripts du dépôt, les WAR sont
+# déployés et le test de fumée de deploy.sh s'exécute ; puis banc de charge et scan ZAP baseline. Les journaux WildFly
+# sont publiés en cas d'échec. Une PR qui casse le déploiement est donc rouge avant la fusion.
 # deploy-prod : après chaque deploy-dev réussi sur main (job en attente d'approbation), ou à la demande
 # (environment=prod) ; environnement GitHub « prod » (approbation manuelle, branche main). Les WAR testés en dev sont
 # livrés dans /opt/medimage/releases/<sha>/ du serveur (domaine Cloudflare, variable MIT_DOMAIN) ; SSH ouvert juste à
@@ -16,6 +17,8 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  # PR internes seulement : la condition de deploy-dev écarte les forks (head.repo.full_name).
+  pull_request:
   workflow_dispatch:
     inputs:
       environment:
@@ -32,15 +35,18 @@ permissions: {}
 jobs:
   deploy-dev:
     name: dev (runner, ports 80/443)
-    # Uniquement une CI réussie sur un push vers main (jamais le code d'une PR externe), ou un lancement manuel.
+    # Une CI réussie sur un push vers main, une pull request interne (sa branche est dans ce dépôt : jamais le code
+    # d'un fork), ou un lancement manuel.
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     environment: dev
     concurrency:
+      # PR : refs/pull/<n>/merge ; un nouveau commit sur la PR annule le déploiement de dev en cours.
       group: cd-dev-${{ github.event.workflow_run.head_branch || github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -62,6 +68,8 @@ jobs:
       - name: Sommes SHA-256 des WAR (livrés tels quels en prod)
         run: sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war > middleware/wars.sha256
       - name: WAR testés en dev, pour deploy-prod
+        # Pas pour une PR : deploy-prod ne s'exécute jamais sur une pull request.
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: wars

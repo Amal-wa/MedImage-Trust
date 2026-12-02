@@ -6,13 +6,17 @@ WildFly 42 sert lui-même la PWA et les deux WAR par des hôtes virtuels Underto
 |---|---|---|---|
 | www (hôte par défaut) | PWA | `www.medimage.localhost` | `www.${MIT_DOMAIN}` |
 | admin | PWA d'administration | `admin.medimage.localhost` | `admin.${MIT_DOMAIN}` |
-| api et iam (même hôte, `api-host`) | `api-1.0.war` sous `/api`, `iam-1.0.war` sous `/iam` (son `jboss-web.xml`) | `medimage.localhost` (et l'alias `api.medimage.localhost`) | `${MIT_DOMAIN}` (et `api.${MIT_DOMAIN}`) |
+| api (`api-host`) | `api-1.0.war`, REST sous `/api` | `api.medimage.localhost` | `api.${MIT_DOMAIN}` |
+| iam (`iam-host`) | `iam-1.0.war` à la racine | `iam.medimage.localhost` | `iam.${MIT_DOMAIN}` |
 
-api et iam partagent un hôte (prompt 13) : émetteur `https://<domaine>/iam`, et les cookies `__Secure-Fgp` et
-`__Host-mit-refresh` n'ont pas d'attribut `Domain`. Écart avec le dossier v2.6 (§7.1), qui prévoit un hôte `iam`.
+api et iam sont deux hôtes distincts (dossier v2.6, §7.1). `add-api.cli` est appliqué deux fois par
+`lib/common.sh` (`configure_wildfly`) : avec les propriétés `api.*`, puis avec `iam.api.*` renommées en `api.*`.
+Un seul alias par hôte (`:resolve-expression` refuse une liste avec virgule, voir `wildfly/MODIFICATIONS.md`) ; le
+domaine nu tombe sur l'hôte par défaut (www). Émetteur `https://iam.<domaine>` ; cookie `__Secure-Fgp` avec
+`Domain=<domaine>` (il doit atteindre api), cookie `__Host-mit-refresh` sur l'hôte d'iam seulement.
 
 `MIT_DOMAIN` est le domaine de prod, `medimage-trust.dev`, dont la zone DNS est gérée par Cloudflare (enregistrements,
-CAA, DNSSEC, défi DNS-01). Il n'y a pas d'hôte `iam.` en prod : iam est servi sous `/iam` sur l'hôte d'api.
+CAA, DNSSEC, défi DNS-01). Enregistrements A : `@`, `www`, `api`, `iam`, `admin`.
 Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-en-production.md).
 
 ## Fichiers
@@ -25,7 +29,7 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `wildfly/hsts.cli` | valeur de `Strict-Transport-Security` de l'environnement (`hsts.value` : prod `max-age=31536000;includeSubDomains`, dev valeur des scripts fournis) |
 | `wildfly/limits.cli` | `max-post-size` (81 Mio) et `read-timeout` (120 s) de l'écouteur HTTPS ; pool `medimage-imaging` (4 fils, file de 20, délai de 30 s) |
 | `wildfly/api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |
-| `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises (prompt 13) |
+| `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises (prompt 13), domaine du cookie d'empreinte |
 | `wildfly/iam-keys.cli` | ressource Elytron `key-store=medimage-iam-keys` (PKCS#12 : clés Ed25519 et clé AES du TOTP) ; mot de passe passé par le fichier temporaire de `install-wildfly.sh`, comme pour `tls.cli` |
 | `wildfly/iam-datasources.cli` | pilote `postgresql` (module `org.postgresql`) et sources `MedImageDS` (api et filtres de core : lecture de `revoked_token`) et `MedImageIamDS` (iam) ; mots de passe par le fichier temporaire |
 | `wildfly/iam-rotate-key.sh <magasin> [--init]` | rotation de la clé de signature : publiée tout de suite, active dans 10 min (tous les 30 jours, dossier v2.6 §8.2) |
@@ -80,16 +84,19 @@ publie une page de remplacement signalée comme telle), recharge, puis vérifie 
 | Vérification | Attendu |
 |---|---|
 | poignée de main brute, avant tout curl : `openssl s_client -connect 127.0.0.1:443 -servername api.<domaine> -tls1_3` (prod : `api.<domaine>:443`) | `Protocol : TLSv1.3`, `New, TLSv1.3, Cipher is TLS_…` et un sujet de certificat contenant le domaine ; sinon la sortie d'openssl est affichée et le déploiement s'arrête |
-| `https://api.<domaine>/api/health`, `https://<domaine>/api/health`, `https://<domaine>/iam/health` | `{"status":"UP"}` (api et iam sur le même hôte) |
-| `https://<domaine>/iam/.well-known/jwks.json` | `200`, au moins une clé Ed25519 dont le `kid` est un identifiant `k4.pid`, aucun champ `d`, `Cache-Control: public, max-age=300` |
-| en-têtes | `Strict-Transport-Security` **exactement** égal à `hsts.value` de `<env>.properties` (api, domaine nu, www, admin) ; `Cache-Control: no-store` (`/api/health`, `/iam/health`) ; sur api, iam, www et admin : `X-Content-Type-Options: nosniff`, ni `X-Powered-By` ni `Server` (durcissements, voir `wildfly/MODIFICATIONS.md`) |
+| `https://api.<domaine>/api/health`, `https://iam.<domaine>/health` | `{"status":"UP"}` |
+| `https://iam.<domaine>/.well-known/jwks.json` | `200`, au moins une clé Ed25519 dont le `kid` est un identifiant `k4.pid`, aucun champ `d`, `Cache-Control: public, max-age=300` |
+| `https://iam.<domaine>/.well-known/oauth-authorization-server` (RFC 8414) | `200`, `issuer` exactement `https://iam.<domaine>` (égal à `medimage.iam.issuer` de `<env>.properties`), `authorization_endpoint`, `token_endpoint`, `revocation_endpoint` et `jwks_uri` sur `iam.<domaine>` |
+| hôtes distincts | `404` pour les chemins d'iam sur `api.<domaine>` (`/health`, `/.well-known/jwks.json`, `/.well-known/oauth-authorization-server`, `/oauth/token`, `/iam/health`), pour ceux d'api sur `iam.<domaine>` (`/api/health`, `/api/whoami`) et pour les deux sur le domaine nu |
+| en-têtes | `Strict-Transport-Security` **exactement** égal à `hsts.value` de `<env>.properties` (api, iam, www, admin) ; `Cache-Control: no-store` (`api.<domaine>/api/health`, `iam.<domaine>/health`) ; sur api, iam, www et admin : `X-Content-Type-Options: nosniff`, ni `X-Powered-By` ni `Server` (durcissements, voir `wildfly/MODIFICATIONS.md`) |
 | `http://api.<domaine>/…` | redirection vers `https://` |
 | TLS | 1.2 refusé (curl et `openssl s_client -tls1_2`), 1.3 négocié |
 | `GET https://api.<domaine>/api/whoami` sans jeton | `401` en `application/problem+json`, sans trace d'appel ; un `404` (endpoint du prompt 12 pas encore livré) donne seulement l'avertissement « endpoint whoami absent (prompt 12) », toute autre réponse échoue (`TODO(prompt-12)` : rendre le contrôle strict) |
-| prod seulement (`lib/prod-checks.sh`) | chaîne vérifiée contre le magasin système (`openssl s_client -verify_return_error -verify_hostname`, api et domaine nu) ; SAN `<domaine>` et `*.<domaine>` ; expiration à plus de 14 jours ; CAA : toutes les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` ; DNSSEC validé (drapeau `ad` de 1.1.1.1). Remplace le contrôle OCSP (fin d'OCSP chez Let's Encrypt, voir `docs/ci-cd.md`) |
+| prod seulement (`lib/prod-checks.sh`) | chaîne vérifiée contre le magasin système (`openssl s_client -verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; CAA : toutes les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` ; DNSSEC validé (drapeau `ad` de 1.1.1.1). Remplace le contrôle OCSP (fin d'OCSP chez Let's Encrypt, voir `docs/ci-cd.md`) |
 
 En prod, `scripts/prod/smoke-public.sh` refait depuis le runner, par internet, les contrôles visibles d'un client
-(santé, jeu de clés, HSTS, TLS, redirection, chaîne, SAN, expiration, CAA, DNSSEC) ; voir `docs/ci-cd.md`.
+(santé, jeu de clés, métadonnées RFC 8414, hôtes distincts, HSTS, TLS, redirection, chaîne, SAN, expiration, CAA,
+DNSSEC) ; voir `docs/ci-cd.md`.
 
 `update-wildfly.sh` lit la dernière version publiée sur l'API GitHub de `wildfly/wildfly`. Si elle est plus récente :
 téléchargement, contrôle de la somme SHA-1 publiée par le projet (seule somme publiée) et calcul de la SHA-256 à

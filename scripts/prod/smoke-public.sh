@@ -5,9 +5,10 @@
 #
 # Tous les contrôles sont lancés, même après un échec ; chaque résultat est écrit dans un tableau markdown (sortie
 # standard, ou le fichier donné, par exemple pour $GITHUB_STEP_SUMMARY). Code de sortie 1 si au moins un échoue.
-# Contrôles : santé (api, domaine nu, iam), jeu de clés d'iam, HSTS exact (valeur de scripts/wildfly/prod.properties)
-# sur les quatre hôtes, redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé, chaîne de certificat, SAN,
-# expiration, CAA, DNSSEC (scripts/lib/prod-checks.sh).
+# Contrôles : santé (api.<domaine>, iam.<domaine>), jeu de clés et métadonnées RFC 8414 d'iam, hôtes distincts (iam
+# absent de l'hôte d'api et inversement), HSTS exact (valeur de scripts/wildfly/prod.properties) sur les cinq noms,
+# redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé, chaîne de certificat, SAN, expiration, CAA, DNSSEC
+# (scripts/lib/prod-checks.sh).
 set -euo pipefail
 
 MIT_SCRIPT="smoke-public"
@@ -24,6 +25,10 @@ for tool in curl openssl dig; do
     command -v "$tool" >/dev/null || die "$tool est requis"
 done
 HSTS_EXPECTED="$(read_prop "${MIT_CLI_DIR}/prod.properties" hsts.value)"
+# api et iam : deux hôtes distincts (dossier v2.6, §7.1).
+API_HOST="api.${DOMAIN}"
+IAM_HOST="iam.${DOMAIN}"
+ISSUER="https://${IAM_HOST}"
 
 ROWS=()
 FAILED=0
@@ -50,7 +55,7 @@ sc_health() {
 }
 
 sc_jwks() {
-    local url="https://${DOMAIN}/iam/.well-known/jwks.json" body
+    local url="${ISSUER}/.well-known/jwks.json" body
     body="$(curl -fsS --max-time 15 "$url")" || { echo "$url ne répond pas en 200"; return 1; }
     if ! grep -q '"kty":"OKP"' <<<"$body" || ! grep -q '"crv":"Ed25519"' <<<"$body" \
         || ! grep -Eq '"kid":"k4\.pid\.[A-Za-z0-9_-]{44}"' <<<"$body"; then
@@ -61,16 +66,51 @@ sc_jwks() {
     echo "$url → clé Ed25519 (kid k4.pid), sans partie privée"
 }
 
-sc_hsts() {
-    local host found
-    for host in "api.${DOMAIN}" "${DOMAIN}" "www.${DOMAIN}" "admin.${DOMAIN}"; do
-        found="$(curl -sS --max-time 15 -o /dev/null -D - "https://${host}/" | tr -d '\r' \
-            | grep -i '^strict-transport-security:' || true)"
-        [[ -n "$found" ]] || { echo "${host} : Strict-Transport-Security absent"; return 1; }
-        [[ "${found#*: }" == "$HSTS_EXPECTED" ]] \
-            || { echo "${host} : « ${found#*: } » au lieu de « ${HSTS_EXPECTED} »"; return 1; }
+# Métadonnées RFC 8414 : émetteur exact, points d'accès et jwks_uri sur l'hôte d'iam.
+sc_metadata() {
+    local url="${ISSUER}/.well-known/oauth-authorization-server" body field
+    body="$(curl -fsS --max-time 15 "$url")" || { echo "$url ne répond pas en 200"; return 1; }
+    for field in "\"issuer\":\"${ISSUER}\"" \
+        "\"authorization_endpoint\":\"${ISSUER}/oauth/authorize\"" \
+        "\"token_endpoint\":\"${ISSUER}/oauth/token\"" \
+        "\"revocation_endpoint\":\"${ISSUER}/oauth/revoke\"" \
+        "\"jwks_uri\":\"${ISSUER}/.well-known/jwks.json\""; do
+        grep -Fq "$field" <<<"$body" || { echo "$url : champ attendu absent : $field"; return 1; }
     done
-    echo "« ${HSTS_EXPECTED} » sur api, domaine nu, www et admin"
+    echo "$url → émetteur ${ISSUER}, points d'accès sur ${IAM_HOST}"
+}
+
+# Hôtes distincts : chaque chemin d'iam sur l'hôte d'api (et inversement, et sur le domaine nu) répond 404.
+sc_host_isolation() {
+    local url code
+    for url in "https://${API_HOST}/health" \
+        "https://${API_HOST}/.well-known/jwks.json" \
+        "https://${API_HOST}/.well-known/oauth-authorization-server" \
+        "https://${API_HOST}/oauth/token" \
+        "https://${API_HOST}/iam/health" \
+        "https://${IAM_HOST}/api/health" \
+        "https://${IAM_HOST}/api/whoami" \
+        "https://${DOMAIN}/api/health" \
+        "https://${DOMAIN}/iam/health" \
+        "https://${DOMAIN}/health" \
+        "https://${DOMAIN}/.well-known/jwks.json"; do
+        code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)"
+        [[ "$code" == "404" ]] || { echo "$url répond ${code} au lieu de 404"; return 1; }
+    done
+    echo "iam absent de ${API_HOST} et du domaine nu, api absent de ${IAM_HOST} et du domaine nu (404)"
+}
+
+sc_hsts() {
+    local url found
+    for url in "https://${API_HOST}/api/health" "${ISSUER}/health" "https://${DOMAIN}/" "https://www.${DOMAIN}/" \
+        "https://admin.${DOMAIN}/"; do
+        found="$(curl -sS --max-time 15 -o /dev/null -D - "$url" | tr -d '\r' \
+            | grep -i '^strict-transport-security:' || true)"
+        [[ -n "$found" ]] || { echo "${url} : Strict-Transport-Security absent"; return 1; }
+        [[ "${found#*: }" == "$HSTS_EXPECTED" ]] \
+            || { echo "${url} : « ${found#*: } » au lieu de « ${HSTS_EXPECTED} »"; return 1; }
+    done
+    echo "« ${HSTS_EXPECTED} » sur api, iam, domaine nu, www et admin"
 }
 
 sc_redirect() {
@@ -104,20 +144,23 @@ sc_tls12_refused() {
 
 main() {
     log "test de fumée public de ${DOMAIN}"
-    run_check "santé api.${DOMAIN}" sc_health "https://api.${DOMAIN}/api/health"
-    run_check "santé ${DOMAIN}/api" sc_health "https://${DOMAIN}/api/health"
-    run_check "santé ${DOMAIN}/iam" sc_health "https://${DOMAIN}/iam/health"
+    run_check "santé ${API_HOST}" sc_health "https://${API_HOST}/api/health"
+    run_check "santé ${IAM_HOST}" sc_health "${ISSUER}/health"
     run_check "jeu de clés d'iam" sc_jwks
+    run_check "métadonnées RFC 8414" sc_metadata
+    run_check "hôtes api et iam distincts" sc_host_isolation
     run_check "HSTS" sc_hsts
     run_check "HTTP vers HTTPS" sc_redirect
     run_check "TLS 1.3 négocié" sc_tls13
     run_check "TLS 1.2 refusé" sc_tls12_refused
-    run_check "chaîne api.${DOMAIN}" pc_check_chain "api.${DOMAIN}"
+    run_check "chaîne ${API_HOST}" pc_check_chain "$API_HOST"
+    run_check "chaîne ${IAM_HOST}" pc_check_chain "$IAM_HOST"
     run_check "chaîne ${DOMAIN}" pc_check_chain "${DOMAIN}"
-    run_check "SAN" pc_check_san "$DOMAIN" "api.${DOMAIN}"
-    run_check "expiration > ${PC_MIN_DAYS} jours" pc_check_expiry "api.${DOMAIN}"
+    run_check "SAN ${API_HOST}" pc_check_san "$DOMAIN" "$API_HOST"
+    run_check "SAN ${IAM_HOST}" pc_check_san "$DOMAIN" "$IAM_HOST"
+    run_check "expiration > ${PC_MIN_DAYS} jours" pc_check_expiry "$API_HOST"
     run_check "CAA" pc_check_caa "$DOMAIN"
-    run_check "DNSSEC" pc_check_dnssec "$DOMAIN" "api.${DOMAIN}" "www.${DOMAIN}" "admin.${DOMAIN}"
+    run_check "DNSSEC" pc_check_dnssec "$DOMAIN" "$API_HOST" "$IAM_HOST" "www.${DOMAIN}" "admin.${DOMAIN}"
 
     {
         echo "| Contrôle | Résultat | Détail |"

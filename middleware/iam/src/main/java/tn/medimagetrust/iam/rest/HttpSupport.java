@@ -75,17 +75,17 @@ final class HttpSupport {
                 .sameSite(NewCookie.SameSite.STRICT).maxAge(maxAge).build();
     }
 
-    /** Cookie {@code __Secure-Fgp} de core, sans {@code Domain} : api est servi par le même hôte. */
+    /** Cookie {@code __Secure-Fgp} de core, avec {@code Domain=<domaine>} : il doit atteindre api ({@code api.<domaine>}). */
     static NewCookie fingerprintCookie(String value, OAuthSettings settings) {
-        return FingerprintCookie.cookie(value);
+        return FingerprintCookie.cookie(value, settings.cookieDomain());
     }
 
     /** Effacement des deux cookies (déconnexion). */
     static NewCookie[] clearedCookies(OAuthSettings settings) {
         NewCookie refresh = new NewCookie.Builder(REFRESH_COOKIE).value("").path("/").secure(true).httpOnly(true)
                 .sameSite(NewCookie.SameSite.STRICT).maxAge(0).build();
-        NewCookie fgp = new NewCookie.Builder(FingerprintCookie.NAME).value("").path("/").secure(true)
-                .httpOnly(true).sameSite(NewCookie.SameSite.STRICT).maxAge(0).build();
+        // Même Domain qu'à la pose : sans lui, le navigateur n'effacerait pas le cookie.
+        NewCookie fgp = FingerprintCookie.cleared(settings.cookieDomain());
         return new NewCookie[] {refresh, fgp};
     }
 
