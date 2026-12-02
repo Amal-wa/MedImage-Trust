@@ -287,7 +287,7 @@ Settings › Environments :
 | Nom | Type | Contenu |
 |---|---|---|
 | `PROD_HOST` | secret | adresse IP publique du serveur (ou son nom), exactement celle de `PROD_KNOWN_HOSTS` |
-| `PROD_USER` | secret | `deploy` (non root, sans sudo général, propriétaire de `/opt/medimage`) |
+| `PROD_USER` | variable | `deploy` (non root, sans sudo général, propriétaire de `/opt/medimage`). Pas un secret : un nom d'utilisateur ne protège rien, et un secret `deploy` serait remplacé par `***` partout dans les journaux (`***.sh prod`). Supprimer l'ancien secret : `gh secret delete PROD_USER --env prod` |
 | `PROD_SSH_KEY` | secret | clé privée ed25519 dédiée au déploiement, sans phrase de passe, jamais réutilisée ailleurs |
 | `PROD_KNOWN_HOSTS` | secret | ligne `<PROD_HOST> ssh-ed25519 <clé>` affichée par `bootstrap-server.sh`, empreinte vérifiée hors bande |
 | `MIT_DOMAIN` | variable | `medimage-trust.dev` (pas un secret ; seul endroit qui fixe le domaine de prod) |
@@ -337,7 +337,7 @@ déploiement raté reste visible. Sans version précédente (premier déploiemen
 | HSTS présent (api, www) | HSTS **exactement** `max-age=31536000;includeSubDomains` (valeur `hsts.value` de `prod.properties`) sur api, iam, domaine nu, www et admin |
 | `dig CAA` contient `letsencrypt.org` | CAA : au moins une étiquette `issue`, et **toutes** les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` (résolveur 1.1.1.1) |
 | `openssl s_client -status` : `OCSP Response Status: successful` | chaîne vérifiée contre le magasin système (`-verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; DNSSEC validé (drapeau `ad` de 1.1.1.1 pour le domaine, api, iam, www, admin) |
-| — | depuis le runner : santé (`api.<domaine>`, `iam.<domaine>`), jeu de clés d'iam (Ed25519, `k4.pid`, sans `d`), métadonnées RFC 8414 (émetteur `https://iam.<domaine>`), hôtes distincts (404 croisés), redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé (openssl et curl) |
+| — | depuis le runner : santé (`api.<domaine>`, `iam.<domaine>`), jeu de clés d'iam (Ed25519, `k4.pid`, sans `d`), métadonnées RFC 8414 (émetteur `https://iam.<domaine>`), hôtes distincts (404 croisés), redirection HTTP vers HTTPS, TLS 1.3 négocié avec chaîne et nom vérifiés (api et iam, code de sortie de `s_client -tls1_3 -verify_return_error -verify_hostname`), TLS 1.2 refusé (openssl et curl) |
 
 Les autres contrôles de `deploy.sh` (poignée de main TLS 1.3, santé, jeu de clés, en-têtes, redirection, TLS 1.2
 refusé, `/api/whoami`) sont inchangés.
@@ -384,6 +384,9 @@ Commandes, une fois (PowerShell, `az` connecté au bon abonnement ; remplacer le
 $rg   = "<groupe de ressources de la VM>"
 $nsg  = "<nom du NSG de la VM>"
 $repo = gh repo view --json nameWithOwner -q .nameWithOwner   # <propriétaire>/MedImage-Trust
+# Identifiants numériques du propriétaire et du dépôt : ils entrent dans le « subject » du jeton OIDC (étape 2).
+$ownerId = gh api "repos/$repo" --jq .owner.id
+$repoId  = gh api "repos/$repo" --jq .id
 $sub    = az account show --query id -o tsv
 $tenant = az account show --query tenantId -o tsv
 $nsgId  = az network nsg show -g $rg -n $nsg --query id -o tsv
@@ -393,14 +396,18 @@ $appId = az ad app create --display-name "medimage-trust-deploy-prod" --query ap
 $spId  = az ad sp create --id $appId --query id -o tsv
 
 # 2. Identité fédérée : seuls les jobs de l'environnement « prod » de ce dépôt obtiennent un jeton.
+#    Subject : repo:<propriétaire>@<id>/<dépôt>@<id>:environment:prod (format avec identifiants, voir plus bas).
+$owner, $name = $repo -split '/'
 $fic = @{
   name      = "github-environment-prod"
   issuer    = "https://token.actions.githubusercontent.com"
-  subject   = "repo:${repo}:environment:prod"
+  subject   = "repo:${owner}@${ownerId}/${name}@${repoId}:environment:prod"
   audiences = @("api://AzureADTokenExchange")
 } | ConvertTo-Json
 [IO.File]::WriteAllText("$PWD\fic.json", $fic)
 az ad app federated-credential create --id $appId --parameters fic.json
+# Identité déjà créée avec un autre subject : la corriger plutôt que d'en créer une seconde.
+#   az ad app federated-credential update --id $appId --federated-credential-id github-environment-prod --parameters fic.json
 Remove-Item fic.json
 
 # 3. Rôle personnalisé : lecture du NSG, écriture et suppression de ses règles ; rien d'autre.
@@ -428,6 +435,15 @@ az role assignment create --assignee-object-id $spId --assignee-principal-type S
 "AZURE_CLIENT_ID=$appId"; "AZURE_TENANT_ID=$tenant"; "AZURE_SUBSCRIPTION_ID=$sub"
 "AZURE_RESOURCE_GROUP=$rg"; "AZURE_NSG_NAME=$nsg"
 ```
+
+**Subject de l'identité fédérée.** GitHub émet désormais un `subject` qui contient les identifiants numériques du
+propriétaire et du dépôt : `repo:<propriétaire>@<id>/<dépôt>@<id>:environment:prod`, et non plus
+`repo:<propriétaire>/<dépôt>:environment:prod`. Entra ID compare cette chaîne à l'identique : avec l'ancienne forme,
+`azure/login` échoue (`AADSTS700213 : No matching federated identity record found`). La valeur exacte se lit dans le
+journal de l'étape « Connexion à Azure » de `deploy-prod`, bloc `Federated token details:`, ligne
+`subject claim - repo:…:environment:prod` ; elle doit être égale au champ `subject` de l'identité fédérée
+(`az ad app federated-credential list --id $appId --query "[].subject" -o tsv`). Les identifiants ne changent pas
+si le dépôt ou son propriétaire est renommé : le subject reste valable.
 
 Règles du NSG attendues ensuite : TCP 80 et 443 depuis `Internet` ; **aucune** règle SSH depuis `Any` ou `Internet`
 (supprimer la règle `SSH` créée par défaut avec la VM) ; pour l'administration, une règle TCP 22 limitée à l'adresse

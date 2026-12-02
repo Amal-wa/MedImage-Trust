@@ -15,9 +15,27 @@ PC_MIN_DAYS=14
 # Seule autorité permise par CAA.
 PC_CA_DOMAIN="letsencrypt.org"
 
-# Certificat (PEM) présenté par $1:443, avec l'indication SNI $1.
+# Certificat (PEM) présenté par $1:443 (ou par l'adresse $2, par exemple 127.0.0.1:443), avec l'indication SNI $1.
+# Lu par openssl x509, jamais dans l'affichage de s_client (son format change d'une version d'OpenSSL à l'autre).
 pc_peer_cert() {
-    openssl s_client -connect "$1:443" -servername "$1" </dev/null 2>/dev/null | openssl x509 2>/dev/null
+    openssl s_client -connect "${2:-$1:443}" -servername "$1" </dev/null 2>/dev/null | openssl x509 2>/dev/null
+}
+
+# Poignée de main TLS 1.3 avec $1 (SNI et nom vérifié), à l'adresse $2 (défaut $1:443), autorités de confiance $3
+# (défaut : magasin système). Indépendante du format d'affichage d'openssl (3.0 sur Ubuntu 24.04, 3.5 ensuite) :
+# seul le code de sortie de s_client compte.
+#  - protocole : -tls1_3 n'offre que TLS 1.3 ; un serveur qui ne le parle pas fait échouer la poignée de main ;
+#  - chaîne et nom : -verify_return_error interrompt la poignée de main si la chaîne n'aboutit pas à une autorité de
+#    $3 ou si le certificat ne couvre pas $1 (-verify_hostname).
+pc_check_tls13() {
+    local host="$1" target="${2:-$1:443}" ca="${3:-$PC_CA_FILE}" out
+    [[ -r "$ca" ]] || { echo "autorités de confiance illisibles : $ca"; return 1; }
+    if ! out="$(openssl s_client -connect "$target" -servername "$host" -tls1_3 -verify_return_error \
+        -verify_hostname "$host" -CAfile "$ca" </dev/null 2>&1)"; then
+        echo "poignée de main TLS 1.3 refusée sur ${target} (SNI ${host}) : protocole, chaîne ou nom ; $(grep -m1 -iE 'verify error|alert|error' <<<"$out" || echo 'aucun détail')"
+        return 1
+    fi
+    echo "poignée de main TLS 1.3 sur ${target} (SNI ${host}), chaîne et nom vérifiés"
 }
 
 # Chaîne valide jusqu'à une autorité du magasin système, nom $1 couvert par le certificat : poignée de main
@@ -37,10 +55,11 @@ pc_check_chain() {
     echo "chaîne valide jusqu'au magasin système, nom ${host} vérifié"
 }
 
-# Le certificat présenté par $2 couvre $1 et *.$1 (SAN, noms exacts).
+# Le certificat présenté par $2 (à l'adresse $3, défaut $2:443) couvre $1 et *.$1 (SAN, noms exacts, lus par
+# openssl x509 -ext subjectAltName).
 pc_check_san() {
     local domain="$1" host="$2" cert sans
-    cert="$(pc_peer_cert "$host")"
+    cert="$(pc_peer_cert "$host" "${3:-}")"
     [[ -n "$cert" ]] || { echo "aucun certificat lu sur ${host}:443"; return 1; }
     sans="$(openssl x509 -noout -ext subjectAltName <<<"$cert" 2>/dev/null | tr ',' '\n' | sed -E 's/^ *//')"
     if ! grep -Fxq "DNS:${domain}" <<<"$sans" || ! grep -Fxq "DNS:*.${domain}" <<<"$sans"; then

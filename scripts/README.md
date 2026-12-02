@@ -83,7 +83,7 @@ publie une page de remplacement signalée comme telle), recharge, puis vérifie 
 
 | Vérification | Attendu |
 |---|---|
-| poignée de main brute, avant tout curl : `openssl s_client -connect 127.0.0.1:443 -servername api.<domaine> -tls1_3` (prod : `api.<domaine>:443`) | `Protocol : TLSv1.3`, `New, TLSv1.3, Cipher is TLS_…` et un sujet de certificat contenant le domaine ; sinon la sortie d'openssl est affichée et le déploiement s'arrête |
+| poignée de main brute, avant tout curl : `openssl s_client -connect 127.0.0.1:443 -servername api.<domaine> -tls1_3 -verify_return_error -verify_hostname api.<domaine> -CAfile …` (prod : `api.<domaine>:443`, magasin système ; dev : certificat autosigné) | code de sortie 0 : TLS 1.3 seul offert, chaîne et nom vérifiés ; puis SAN `<domaine>` et `*.<domaine>` lus par `openssl x509 -ext subjectAltName`. Aucun contrôle ne lit l'affichage de `s_client`, qui change entre OpenSSL 3.0 (serveur Ubuntu 24.04 : pas de ligne `Protocol`) et 3.5 |
 | `https://api.<domaine>/api/health`, `https://iam.<domaine>/health` | `{"status":"UP"}` |
 | `https://iam.<domaine>/.well-known/jwks.json` | `200`, au moins une clé Ed25519 dont le `kid` est un identifiant `k4.pid`, aucun champ `d`, `Cache-Control: public, max-age=300` |
 | `https://iam.<domaine>/.well-known/oauth-authorization-server` (RFC 8414) | `200`, `issuer` exactement `https://iam.<domaine>` (égal à `medimage.iam.issuer` de `<env>.properties`), `authorization_endpoint`, `token_endpoint`, `revocation_endpoint` et `jwks_uri` sur `iam.<domaine>` |
