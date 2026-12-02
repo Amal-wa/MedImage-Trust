@@ -13,12 +13,14 @@
 
   <artifactId>medimage-iam</artifactId>
   <packaging>war</packaging>
-  <name>MedImage-Trust :: iam (identités et accès, squelette)</name>
+  <name>MedImage-Trust :: iam (fournisseur d'identité : OAuth 2.1 + PKCE, Argon2id, TOTP, PASETO v4.public)</name>
 
   <properties>
     <!-- Nom du WAR attendu par le script add-api.cli : ${api.name}-${api.version}.war -->
     <api.name>iam</api.name>
     <api.version>1.0</api.version>
+    <!-- Tests JDBC sur PostgreSQL (Testcontainers) : exclus par défaut, lancés par le job « iam (PostgreSQL) ». -->
+    <iam.excludedGroups>postgres</iam.excludedGroups>
   </properties>
 
   <dependencies>
@@ -51,6 +53,21 @@
       <artifactId>archunit-junit5</artifactId>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -66,7 +83,25 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludedGroups>${iam.excludedGroups}</excludedGroups>
+        </configuration>
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- Avec -Dgroups=postgres, le groupe demandé n'est plus exclu (même mécanisme que le pom d'api). -->
+    <profile>
+      <id>groupes-explicites</id>
+      <activation>
+        <property>
+          <name>groups</name>
+        </property>
+      </activation>
+      <properties>
+        <iam.excludedGroups>aucun-groupe-exclu</iam.excludedGroups>
+      </properties>
+    </profile>
+  </profiles>
 </project>

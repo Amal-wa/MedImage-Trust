@@ -8,11 +8,15 @@
 #      (arrêt si elle ne correspond pas) ;
 #   2. certificat : en dev, autosigné pour *.medimage.localhost (keytool, rôle de mkcert sur un poste) ; en prod,
 #      certificat Let's Encrypt *.${MIT_DOMAIN} déjà obtenu (voir scripts/README.md), converti en PKCS#12 ;
-#   3. démarre WildFly, puis applique dans l'ordre tls.cli, limits.cli, default-host.cli, add-host.cli (admin),
-#      add-api.cli (api), add-api.cli (iam), api-properties.cli, avec --properties=<env>.properties.
+#   3. iam : secrets (mot de passe du magasin de clés, comptes de base) et magasin PKCS#12 de dev ou de prod dans
+#      $MIT_BASE/iam (700/600, hors dépôt), créés s'ils n'existent pas ; module du pilote PostgreSQL vérifié ;
+#   4. démarre WildFly, puis applique dans l'ordre tls.cli, limits.cli, default-host.cli, add-host.cli (admin),
+#      add-api.cli (hôte des applications : api sous /api, iam sous /iam), api-properties.cli, iam-datasources.cli,
+#      iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties.
 #
 # Variables : MIT_BASE (défaut /opt/medimage), MIT_DOMAIN (prod), MIT_BIND (adresse publique ; défaut 127.0.0.1 en
-# dev, 0.0.0.0 en prod), MIT_FORCE=1 pour remplacer une installation existante de la même version.
+# dev, 0.0.0.0 en prod), MIT_FORCE=1 pour remplacer une installation existante de la même version ; en prod,
+# MEDIMAGE_DB_API_PASSWORD et MEDIMAGE_DB_IAM_PASSWORD (comptes de base d'api et d'iam, à la première installation).
 # Les ports 80 et 443 exigent la capacité CAP_NET_BIND_SERVICE pour java (voir scripts/README.md).
 set -euo pipefail
 
@@ -77,6 +81,7 @@ main() {
     local home
     home="$(install_version "$WILDFLY_VERSION" "$WILDFLY_URL" "$WILDFLY_SHA256")"
     prepare_tls
+    prepare_iam "$ENV_NAME"
     prepare_sites
     start_wildfly "$home"
     configure_wildfly "$home" "$ENV_NAME"

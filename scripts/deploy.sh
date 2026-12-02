@@ -89,7 +89,7 @@ check_common_headers() {
 check_headers() {
     local api_headers iam_headers www_headers admin_headers
     api_headers="$(headers_of "https://api.${DOMAIN}/api/health")"
-    iam_headers="$(headers_of "https://iam.${DOMAIN}/iam/health")"
+    iam_headers="$(headers_of "https://${DOMAIN}/iam/health")"
     www_headers="$(headers_of "https://www.${DOMAIN}/")"
     admin_headers="$(headers_of "https://admin.${DOMAIN}/")"
     grep -q '^strict-transport-security:' <<<"$api_headers" || fail "Strict-Transport-Security absent sur api"
@@ -102,6 +102,31 @@ check_headers() {
     check_common_headers www "$www_headers"
     check_common_headers admin "$admin_headers"
     log "OK : HSTS, Cache-Control: no-store (api, iam) ; nosniff, ni X-Powered-By ni Server (api, iam, www, admin)"
+}
+
+# Jeu de clés publiques d'iam (prompt 13), sur l'hôte commun à api et iam : 200, au moins une clé Ed25519 dont le kid
+# est un identifiant PASERK k4.pid, aucune partie privée (champ « d »), Cache-Control: public, max-age=300.
+check_jwks() {
+    local url="https://${DOMAIN}/iam/.well-known/jwks.json" body_file result code headers
+    body_file="$(mktemp)"
+    result="$(curl -sS "${CURL_TLS[@]}" --max-time 10 -o "$body_file" -D - -w '\n%{http_code}' "$url" | tr -d '\r')" \
+        || { rm -f "$body_file"; fail "$url ne répond pas"; }
+    code="$(tail -n 1 <<<"$result")"
+    headers="$(tr '[:upper:]' '[:lower:]' <<<"$result")"
+    [[ "$code" == "200" ]] || { rm -f "$body_file"; fail "$url répond $code au lieu de 200 (magasin de clés d'iam ?)"; }
+    if ! grep -Eq '"kty":"OKP"' "$body_file" || ! grep -Eq '"crv":"Ed25519"' "$body_file" \
+        || ! grep -Eq '"kid":"k4\.pid\.[A-Za-z0-9_-]{44}"' "$body_file"; then
+        rm -f "$body_file"
+        fail "$url : aucune clé Ed25519 avec un kid k4.pid"
+    fi
+    if grep -q '"d"' "$body_file"; then
+        rm -f "$body_file"
+        fail "$url publie une partie privée (champ d)"
+    fi
+    grep -Eq '^cache-control:.*public.*max-age=300' <<<"$headers" \
+        || { rm -f "$body_file"; fail "$url : Cache-Control: public, max-age=300 absent"; }
+    rm -f "$body_file"
+    log "OK : $url → clé Ed25519 publiée (kid k4.pid), sans partie privée, cache de 300 s"
 }
 
 check_redirect() {
@@ -196,7 +221,10 @@ main() {
     log "test de fumée"
     check_handshake
     check_health "https://api.${DOMAIN}/api/health"
-    check_health "https://iam.${DOMAIN}/iam/health"
+    # api (/api) et iam (/iam) sur le même hôte : le domaine nu (émetteur https://${DOMAIN}/iam).
+    check_health "https://${DOMAIN}/api/health"
+    check_health "https://${DOMAIN}/iam/health"
+    check_jwks
     check_headers
     check_redirect
     check_tls

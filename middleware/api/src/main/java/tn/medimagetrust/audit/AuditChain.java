@@ -1,12 +1,10 @@
 package tn.medimagetrust.audit;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
-import tn.medimagetrust.crypto.Jcs;
-import tn.medimagetrust.crypto.Sha256;
+import tn.medimagetrust.common.audit.AuditChainFormat;
 
 /**
- * Chaînage SHA-256 du journal (SEC09).
+ * Chaînage SHA-256 du journal (SEC09), par le format unique {@link AuditChainFormat} de core (règle ArchUnit 4 :
+ * {@code audit} ne dépend que de {@code crypto} et de {@code common.audit}).
  *
  * <pre>
  * canonique(seq, e) = JCS (RFC 8785) du JSON à schéma fixe {actor, corr, digest, resource, result, seq, ts, type}
@@ -19,38 +17,28 @@ import tn.medimagetrust.crypto.Sha256;
  */
 public final class AuditChain {
 
-    /** Étiquette de domaine du journal (§8.2). */
-    static final byte[] LABEL = "MIT-LOG-v1".getBytes(StandardCharsets.US_ASCII);
+    /** Étiquette de domaine du journal (§8.2), aussi utilisée par les ancrages ({@link Anchor}). */
+    static final byte[] LABEL = AuditChainFormat.label();
     /** prev_hash de la première entrée. */
     public static final byte[] GENESIS = new byte[32];
 
     private AuditChain() {
     }
 
-    /** Forme canonique d'une entrée. Les valeurs sont déjà validées (liste blanche) : aucun échappement spécial à gérer. */
+    /** Entrée du format commun pour un événement d'api (valeurs déjà validées par {@link AuditEvent}). */
+    static AuditChainFormat.Entry entry(long seq, AuditEvent e) {
+        return new AuditChainFormat.Entry(seq, e.timestamp().toEpochMilli(), e.type().name(), e.actor(),
+                e.resource(), e.result().name(), e.correlationId(), e.digestHex());
+    }
+
+    /** Forme canonique d'une entrée. */
     public static byte[] canonical(long seq, AuditEvent e) {
-        String json = "{\"actor\":\"" + e.actor() + "\""
-                + ",\"corr\":\"" + e.correlationId() + "\""
-                + ",\"digest\":\"" + e.digestHex() + "\""
-                + ",\"resource\":\"" + e.resource() + "\""
-                + ",\"result\":\"" + e.result().name() + "\""
-                + ",\"seq\":" + seq
-                + ",\"ts\":" + e.timestamp().toEpochMilli()
-                + ",\"type\":\"" + e.type().name() + "\"}";
-        return Jcs.canonicalize(json);
+        return AuditChainFormat.canonical(entry(seq, e));
     }
 
     /** entry_hash = SHA-256(MIT-LOG-v1 ‖ 0x00 ‖ prev ‖ canonique). */
     public static byte[] hash(byte[] prevHash, byte[] canonical) {
-        if (prevHash == null || prevHash.length != 32) {
-            throw new IllegalArgumentException("prev_hash de 32 octets requis");
-        }
-        ByteArrayOutputStream out = new ByteArrayOutputStream(LABEL.length + 1 + 32 + canonical.length);
-        out.writeBytes(LABEL);
-        out.write(0x00);
-        out.writeBytes(prevHash);
-        out.writeBytes(canonical);
-        return Sha256.hash(out.toByteArray());
+        return AuditChainFormat.entryHash(prevHash, canonical);
     }
 
     /** Construit l'entrée de séquence {@code seq} chaînée à {@code prevHash}. */

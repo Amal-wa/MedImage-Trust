@@ -33,6 +33,8 @@ public enum EventType {
     ROLE_CHANGE,
     /** Modification du registre de clés (SEC-K05). */
     KEY_REGISTRY_CHANGE,
+    /** Rotation de la clé de signature des jetons d'accès d'iam (type commun KEY_ROTATION). */
+    KEY_ROTATION,
     /** Écart de SHA-256 d'un original (SEC05) : déclenche A6. */
     ORIGINAL_HASH_MISMATCH,
     /** Alerte levée par le moteur de règles, inscrite dans la chaîne pour qu'on ne puisse pas la masquer (CA15). */

@@ -6,8 +6,10 @@ WildFly 42 sert lui-même la PWA et les deux WAR par des hôtes virtuels Underto
 |---|---|---|---|
 | www (hôte par défaut) | PWA | `www.medimage.localhost` | `www.${MIT_DOMAIN}` |
 | admin | PWA d'administration | `admin.medimage.localhost` | `admin.${MIT_DOMAIN}` |
-| api | `api-1.0.war`, `/api` | `api.medimage.localhost` | `api.${MIT_DOMAIN}` |
-| iam | `iam-1.0.war`, `/iam` | `iam.medimage.localhost` | `iam.${MIT_DOMAIN}` |
+| api et iam (même hôte, `api-host`) | `api-1.0.war` sous `/api`, `iam-1.0.war` sous `/iam` (son `jboss-web.xml`) | `medimage.localhost` (et l'alias `api.medimage.localhost`) | `${MIT_DOMAIN}` (et `api.${MIT_DOMAIN}`) |
+
+api et iam partagent un hôte (prompt 13) : émetteur `https://<domaine>/iam`, et les cookies `__Secure-Fgp` et
+`__Host-mit-refresh` n'ont pas d'attribut `Domain`. Écart avec le dossier v2.6 (§7.1), qui prévoit un hôte `iam`.
 
 `MIT_DOMAIN` est un nom deSEC en `*.dedyn.io` (deSEC gère les enregistrements CAA et le défi DNS-01).
 
@@ -20,6 +22,12 @@ WildFly 42 sert lui-même la PWA et les deux WAR par des hôtes virtuels Underto
 | `wildfly/tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron, **TLSv1.3 seulement**, sur l'écouteur HTTPS |
 | `wildfly/limits.cli` | `max-post-size` (81 Mio) et `read-timeout` (120 s) de l'écouteur HTTPS ; pool `medimage-imaging` (4 fils, file de 20, délai de 30 s) |
 | `wildfly/api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |
+| `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises (prompt 13) |
+| `wildfly/iam-keys.cli` | ressource Elytron `key-store=medimage-iam-keys` (PKCS#12 : clés Ed25519 et clé AES du TOTP) ; mot de passe passé par le fichier temporaire de `install-wildfly.sh`, comme pour `tls.cli` |
+| `wildfly/iam-datasources.cli` | pilote `postgresql` (module `org.postgresql`) et sources `MedImageDS` (api et filtres de core : lecture de `revoked_token`) et `MedImageIamDS` (iam) ; mots de passe par le fichier temporaire |
+| `wildfly/iam-rotate-key.sh <magasin> [--init]` | rotation de la clé de signature : publiée tout de suite, active dans 10 min (tous les 30 jours, dossier v2.6 §8.2) |
+| `iam/create-account.sh` | création d'un compte iam (premier administrateur) : mots de passe saisis au clavier, TOTP obligatoire à la première connexion |
+| `dev/iam-keys.sh`, `dev/iam-keys.ps1` | magasin de clés d'iam de **développement** dans `.dev/iam/` (ignoré par git, vérifié avant d'écrire) |
 | `wildfly/dev.properties`, `prod.properties` | toutes les propriétés des `.cli` ; en prod, `@MIT_DOMAIN@` est remplacé à l'exécution |
 | `wildfly/versions.properties` | version de WildFly épinglée (42.0.0.Final) et sa somme SHA-256 |
 | `lib/common.sh` | fonctions communes (journal, jboss-cli, démarrage, configuration, téléchargement vérifié) |
@@ -48,8 +56,13 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
    certificat Let's Encrypt en PKCS#12 ;
 3. ajoute à `bin/standalone.conf` : `-Djdk.tls.server.enableStatusRequestExtension=true` (OCSP stapling),
    `-Djboss.http.port=80` et `-Djboss.https.port=443` ;
-4. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin),
-   `add-api.cli` (api), `add-api.cli` (iam, propriétés `iam.api.*`), `api-properties.cli`, et recharge.
+4. prépare iam dans `$MIT_BASE/iam` (700, fichiers 600, hors dépôt) : mot de passe du magasin de clés, mots de passe
+   des comptes de base (aléatoires en dev ; `MEDIMAGE_DB_API_PASSWORD` et `MEDIMAGE_DB_IAM_PASSWORD` en prod), `iam.env`
+   lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
+   `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ;
+5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin),
+   `add-api.cli` (hôte des applications), `api-properties.cli`, `iam-datasources.cli`, `iam-keys.cli`,
+   `iam-properties.cli`, et recharge.
 
 `deploy.sh` déploie `api-1.0.war` et `iam-1.0.war` (`deploy --force`), copie `frontend/dist/` dans le site www (ou
 publie une page de remplacement signalée comme telle), recharge, puis vérifie et **échoue au premier écart** :
@@ -57,7 +70,8 @@ publie une page de remplacement signalée comme telle), recharge, puis vérifie 
 | Vérification | Attendu |
 |---|---|
 | poignée de main brute, avant tout curl : `openssl s_client -connect 127.0.0.1:443 -servername api.<domaine> -tls1_3` (prod : `api.<domaine>:443`) | `Protocol : TLSv1.3`, `New, TLSv1.3, Cipher is TLS_…` et un sujet de certificat contenant le domaine ; sinon la sortie d'openssl est affichée et le déploiement s'arrête |
-| `https://api.<domaine>/api/health`, `https://iam.<domaine>/iam/health` | `{"status":"UP"}` |
+| `https://api.<domaine>/api/health`, `https://<domaine>/api/health`, `https://<domaine>/iam/health` | `{"status":"UP"}` (api et iam sur le même hôte) |
+| `https://<domaine>/iam/.well-known/jwks.json` | `200`, au moins une clé Ed25519 dont le `kid` est un identifiant `k4.pid`, aucun champ `d`, `Cache-Control: public, max-age=300` |
 | en-têtes | `Strict-Transport-Security` (api, www) ; `Cache-Control: no-store` (`/api/health`, `/iam/health`) ; sur api, iam, www et admin : `X-Content-Type-Options: nosniff`, ni `X-Powered-By` ni `Server` (durcissements, voir `wildfly/MODIFICATIONS.md`) |
 | `http://api.<domaine>/…` | redirection vers `https://` |
 | TLS | 1.2 refusé (curl et `openssl s_client -tls1_2`), 1.3 négocié |

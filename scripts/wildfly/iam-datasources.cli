@@ -1,0 +1,31 @@
+# Sources de données PostgreSQL 18 d'api et d'iam (prompt 13), sans JPA.
+#
+#   java:jboss/datasources/MedImageDS     api et filtres de core : compte membre de revocation_reader
+#                                         (lecture de revoked_token, liste de révocation unique)
+#   java:jboss/datasources/MedImageIamDS  iam : compte membre de iam_app et de app_role (comptes, jetons, audit,
+#                                         écriture dans revoked_token)
+#
+# Pilote : module org.postgresql installé par install-wildfly.sh (jar de Maven Central, somme SHA-256 de
+# versions.properties). Propriétés : db.url, db.api.user, db.iam.user (<env>.properties) ; db.api.password et
+# db.iam.password (fichier temporaire de install-wildfly.sh, jamais dans le dépôt), comme tls.cli. Les connexions ne
+# sont ouvertes qu'à la première requête : une base absente fait refuser les jetons, sans bloquer le démarrage.
+set dbUrl=`:resolve-expression(expression="${db.url}")`
+set apiUser=`:resolve-expression(expression="${db.api.user}")`
+set apiPass=`:resolve-expression(expression="${db.api.password}")`
+set iamUser=`:resolve-expression(expression="${db.iam.user}")`
+set iamPass=`:resolve-expression(expression="${db.iam.password}")`
+if (outcome != success) of /subsystem=datasources/jdbc-driver=postgresql:read-resource
+    echo ">>> pilote JDBC postgresql (module org.postgresql)"
+    /subsystem=datasources/jdbc-driver=postgresql:add(driver-name=postgresql,driver-module-name=org.postgresql,driver-class-name=org.postgresql.Driver)
+else
+    echo ">>> pilote JDBC postgresql déjà déclaré"
+end-if
+if (outcome != success) of /subsystem=datasources/data-source=MedImageDS:read-resource
+    echo ">>> sources de données MedImageDS (api) et MedImageIamDS (iam)"
+    batch
+    /subsystem=datasources/data-source=MedImageDS:add(jndi-name=java:jboss/datasources/MedImageDS,driver-name=postgresql,connection-url=$dbUrl,user-name=$apiUser,credential-reference={clear-text=$apiPass},min-pool-size=0,max-pool-size=10,validate-on-match=true,check-valid-connection-sql="SELECT 1")
+    /subsystem=datasources/data-source=MedImageIamDS:add(jndi-name=java:jboss/datasources/MedImageIamDS,driver-name=postgresql,connection-url=$dbUrl,user-name=$iamUser,credential-reference={clear-text=$iamPass},min-pool-size=0,max-pool-size=20,validate-on-match=true,check-valid-connection-sql="SELECT 1")
+    run-batch
+else
+    echo ">>> sources de données MedImageDS et MedImageIamDS déjà présentes"
+end-if

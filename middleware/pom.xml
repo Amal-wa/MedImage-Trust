@@ -37,6 +37,13 @@
     <!-- Tests sans serveur de core : RuntimeDelegate (Response, NewCookie) et JSON-P. Fournis par WildFly à l'exécution. -->
     <resteasy.version>7.0.6.Final</resteasy.version>
     <parsson.version>1.1.9</parsson.version>
+    <!--
+      Tests d'intégration JDBC d'iam (groupe « postgres », job « iam (PostgreSQL) ») : Testcontainers et pilote
+      PostgreSQL, portée test seulement. En production, le pilote est le module WildFly de la source de données.
+      Versions publiées sur Maven Central au 01/12/2026 (1.21.4 : dernière de la ligne 1.x ; 42.7.15).
+    -->
+    <testcontainers.version>1.21.4</testcontainers.version>
+    <postgresql.version>42.7.15</postgresql.version>
   </properties>
 
   <!--
@@ -117,6 +124,24 @@
         <groupId>com.tngtech.archunit</groupId>
         <artifactId>archunit-junit5</artifactId>
         <version>${archunit.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>postgresql</artifactId>
+        <version>${testcontainers.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>junit-jupiter</artifactId>
+        <version>${testcontainers.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.postgresql</groupId>
+        <artifactId>postgresql</artifactId>
+        <version>${postgresql.version}</version>
         <scope>test</scope>
       </dependency>
     </dependencies>

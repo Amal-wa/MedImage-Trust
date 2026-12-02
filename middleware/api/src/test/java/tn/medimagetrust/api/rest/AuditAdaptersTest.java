@@ -82,7 +82,8 @@ class AuditAdaptersTest {
                     new EventType[] {EventType.ACCESS_DENIED, EventType.ACCESS_DENIED}),
             Map.entry(AuditEventType.REAUTH_REQUIRED, new EventType[] {EventType.ACCESS_DENIED, EventType.ACCESS_DENIED}),
             Map.entry(AuditEventType.SUSPICIOUS_FILE,
-                    new EventType[] {EventType.FILE_IMPORTED, EventType.FILE_REJECTED})));
+                    new EventType[] {EventType.FILE_IMPORTED, EventType.FILE_REJECTED}),
+            Map.entry(AuditEventType.KEY_ROTATION, new EventType[] {EventType.KEY_ROTATION, EventType.KEY_ROTATION})));
 
     /**
      * Seuls regroupements admis (plusieurs types communs → un type de la chaîne) : variantes d'un même fait, comptées

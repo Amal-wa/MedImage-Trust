@@ -13,5 +13,13 @@ dist/
 *.war
 *.jar
 
+# Magasins de clés et secrets de développement (scripts/dev/iam-keys.*) : jamais versionnés
+.dev/
+*.pfx
+*.jceks
+*.bcfks
+*.cs
+keystore.env
+
 # journaux temporaires
 *.log
