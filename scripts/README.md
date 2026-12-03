@@ -47,6 +47,7 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `deploy.sh <env>` | déploiement des WAR et de la PWA, rechargement, test de fumée |
 | `update-wildfly.sh <env>` | mise à jour automatique de WildFly, avec retour arrière |
 | `check-fournis.sh` | échoue si un script de `wildfly/fournis/` a changé (CI) |
+| `ci/maven-preload.sh` | précharge le dépôt Maven local pour le cache commun de la CI et du CD (`.github/actions/maven-cache`) : ensuite, les jobs Maven tournent hors ligne ; voir [`docs/ci-cd.md`](../docs/ci-cd.md) |
 
 Les valeurs de `limits.cli` viennent du dossier v2.6 : plafond de fichier de 80 Mio et fichier de 81 Mio rejeté
 (§6.2, SEC-F02) ; délai d'upload de 120 s (§6.2) ; pool borné à 4 fils avec file de 20 (§7.3, SEC08) ; délai de

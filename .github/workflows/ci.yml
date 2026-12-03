@@ -19,8 +19,11 @@ concurrency:
 permissions: {}
 
 jobs:
-  build:
-    name: build (compilation, tests, ArchUnit)
+  maven-cache:
+    # Seul job qui enregistre le cache Maven. Si la clé commune (.github/actions/maven-cache) n'a pas encore de cache, il
+    # précharge tout ce que les jobs Maven de la CI et du CD utilisent (scripts/ci/maven-preload.sh) puis l'enregistre.
+    # Les jobs Maven en dépendent et ne font que le restaurer : ils tournent ensuite hors ligne (-o), sauf sbom.
+    name: cache Maven (préchargement)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,17 +33,33 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+        with:
+          save: 'true'
+
+  build:
+    name: build (compilation, tests, ArchUnit)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
       - name: Compilation, tests unitaires, ArchUnit, vecteurs NIST
-        run: mvn -B -f middleware/pom.xml clean verify
+        # Hors ligne (-o) : tout est dans le cache préchargé ; un artefact manquant fait échouer le job au lieu d'un
+        # téléchargement depuis Maven Central.
+        run: mvn -B -o -f middleware/pom.xml clean verify
       - name: Tests de mémoire (tag memory, tas de 300 Mio)
-        run: mvn -B -f middleware/pom.xml -pl api -am test -Dgroups=memory -DargLine=-Xmx300m -Dsurefire.failIfNoSpecifiedTests=false
-      - name: Plugins hors de verify dans le cache Maven (exec, CycloneDX)
-        # verify ne charge ni exec-maven-plugin (bancs) ni cyclonedx-maven-plugin (sbom). Le cache Maven est enregistré
-        # par ce job : sans cette étape, ces plugins n'y entrent jamais et chaque job dépendant les retélécharge.
-        # exec:help et cyclonedx:makeAggregateBom sauté (cyclonedx n'a pas de goal help) chargent chaque plugin et toutes
-        # ses dépendances sans rien produire (-N : POM parent seul).
-        run: mvn -B -q -N -f middleware/pom.xml exec:help cyclonedx:makeAggregateBom -Dcyclonedx.skip=true
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test -Dgroups=memory -DargLine=-Xmx300m -Dsurefire.failIfNoSpecifiedTests=false
       - name: Nombre de tests dans le résumé
         if: always()
         run: |
@@ -120,8 +139,7 @@ jobs:
 
   sbom:
     name: SBOM CycloneDX
-    # Après build : setup-java n'enregistre le cache Maven qu'une fois par clé (premier job terminé). En parallèle,
-    # sbom, plus court, enregistrerait un cache incomplet ; après build, il restaure le cache complet de build.
+    # Après build : la nomenclature décrit des modules dont la compilation et les tests ont réussi.
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -132,9 +150,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
       - name: Nomenclature agrégée des trois modules
-        # Version du plugin épinglée dans le pluginManagement de middleware/pom.xml (2.9.3).
+        # Version du plugin épinglée dans le pluginManagement de middleware/pom.xml (2.9.3). En ligne : ce goal refuse
+        # le mode hors ligne (« Goal requires online mode ») ; le préchargement l'a déjà exécuté, rien n'est téléchargé.
         run: mvn -B -f middleware/pom.xml cyclonedx:makeAggregateBom
       - uses: actions/upload-artifact@v7
         with:
@@ -219,6 +241,7 @@ jobs:
     # Fournisseur d'identité (prompt 13) : tests SQL du schéma d'iam (middleware/iam/db, service postgres:18), puis
     # tests JDBC du groupe « postgres » (Testcontainers, conteneur postgres:18 lancé par le test). Nouveau job.
     name: iam (PostgreSQL)
+    needs: maven-cache
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -245,13 +268,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
       - name: Schéma et tests SQL d'iam (db/test/run.sh)
         run: |
           bash middleware/iam/db/test/run.sh | tee "$RUNNER_TEMP/iam-schema.log"
           grep -q 'TOUS LES TESTS DU SCHEMA IAM SONT PASSES' "$RUNNER_TEMP/iam-schema.log"
       - name: Tests JDBC sur PostgreSQL 18 (Testcontainers, groupe postgres)
-        run: mvn -B -f middleware/pom.xml -pl iam -am test -Dgroups=postgres -Dsurefire.failIfNoSpecifiedTests=false
+        run: mvn -B -o -f middleware/pom.xml -pl iam -am test -Dgroups=postgres -Dsurefire.failIfNoSpecifiedTests=false
       - name: Tests PostgreSQL réellement exécutés (aucun test sauté)
         # Sans Docker, les tests seraient sautés avec un message : ici, un test sauté fait échouer le job.
         run: |
@@ -281,11 +307,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
       - name: AttackBench (JPEG Q75 en 8 et 12 bits, redimensionnement 75 %)
         # Dans le réacteur, sans installation : core est compilé et pris dans core/target/classes. exec:java est sauté
         # dans le parent et dans core (configuration du parent), et ne s'exécute que dans api.
-        run: mvn -B -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
       - name: Rapport dans le résumé
         if: always()
         run: |
@@ -314,7 +343,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
       - name: Dossier du corpus, hors du dépôt
         run: echo "MEDIMAGE_CORPUS_DIR=$RUNNER_TEMP/medimage-corpus" >> "$GITHUB_ENV"
       - uses: actions/cache@v6
@@ -328,11 +360,11 @@ jobs:
         # Fichier présent et somme conforme : rien n'est téléchargé. Somme différente : fichier supprimé, échec.
         run: bash scripts/corpus/fetch-corpus.sh
       - name: Tests du corpus (tag corpus)
-        run: mvn -B -f middleware/pom.xml -pl api -am verify -Dgroups=corpus
+        run: mvn -B -o -f middleware/pom.xml -pl api -am verify -Dgroups=corpus
       - name: Banc, section « Corpus réel » (critères 1 à 5 bloquants)
         # Échec si un critère bloquant n'est pas tenu : une ligne ::error:: nomme le critère (« Corpus réel, critère N
         # (…) »). Le critère 6 (une série marquable par modalité) n'est qu'un ::warning:: : traité au prompt 10c.
-        run: mvn -B -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
       - name: Rapports dans le résumé
         if: always()
         run: |
