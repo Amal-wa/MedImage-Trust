@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Unités de persistance du WAR iam (Jakarta Persistence 3.2, fournisseur Hibernate ORM de WildFly 42).
+
+  - iam : écriture. Comptes, codes, jetons de rafraîchissement, codes de secours, journal d'audit, liste de
+    révocation. Source MedImageIamDS : compte membre de iam_app et de app_role.
+  - revocation : lecture seule de revoked_token par les filtres de core, comme dans api. Source MedImageDS : compte
+    membre de revocation_reader. Les rôles SQL restent distincts : iam écrit par l'unité iam, lit par celle-ci.
+
+  Réglages identiques à tn.medimagetrust.iam.data.IamPersistence (PersistenceXmlTest le vérifie) :
+  - aucune connexion au déploiement (dialecte déclaré, hibernate.boot.allow_jdbc_metadata_access=false) : une base
+    absente au démarrage ne fait pas échouer le déploiement ; la première requête échoue, et l'opération est refusée ;
+  - aucune action sur le schéma : il est géré par les fichiers SQL versionnés (db/0xx_*.sql). Le test
+    SchemaValidationTest valide les entités contre ce schéma (hibernate.hbm2ddl.auto=validate) sur PostgreSQL 18.
+-->
+<persistence xmlns="https://jakarta.ee/xml/ns/persistence"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xsi:schemaLocation="https://jakarta.ee/xml/ns/persistence https://jakarta.ee/xml/ns/persistence/persistence_3_2.xsd"
+             version="3.2">
+
+  <persistence-unit name="iam" transaction-type="JTA">
+    <jta-data-source>java:jboss/datasources/MedImageIamDS</jta-data-source>
+    <class>tn.medimagetrust.iam.store.data.AccountEntity</class>
+    <class>tn.medimagetrust.iam.store.data.AuthCodeEntity</class>
+    <class>tn.medimagetrust.iam.store.data.RefreshTokenEntity</class>
+    <class>tn.medimagetrust.iam.store.data.RecoveryCodeEntity</class>
+    <class>tn.medimagetrust.iam.audit.data.AuditLogEntry</class>
+    <class>tn.medimagetrust.common.security.data.RevokedToken</class>
+    <exclude-unlisted-classes>true</exclude-unlisted-classes>
+    <properties>
+      <property name="hibernate.dialect" value="org.hibernate.dialect.PostgreSQLDialect"/>
+      <property name="jakarta.persistence.database-product-name" value="PostgreSQL"/>
+      <property name="jakarta.persistence.database-major-version" value="18"/>
+      <property name="hibernate.boot.allow_jdbc_metadata_access" value="false"/>
+      <property name="jakarta.persistence.schema-generation.database.action" value="none"/>
+      <property name="hibernate.hbm2ddl.auto" value="none"/>
+    </properties>
+  </persistence-unit>
+
+  <persistence-unit name="revocation" transaction-type="JTA">
+    <jta-data-source>java:jboss/datasources/MedImageDS</jta-data-source>
+    <class>tn.medimagetrust.common.security.data.RevokedToken</class>
+    <exclude-unlisted-classes>true</exclude-unlisted-classes>
+    <properties>
+      <property name="hibernate.dialect" value="org.hibernate.dialect.PostgreSQLDialect"/>
+      <property name="jakarta.persistence.database-product-name" value="PostgreSQL"/>
+      <property name="jakarta.persistence.database-major-version" value="18"/>
+      <property name="hibernate.boot.allow_jdbc_metadata_access" value="false"/>
+      <property name="jakarta.persistence.schema-generation.database.action" value="none"/>
+      <property name="hibernate.hbm2ddl.auto" value="none"/>
+    </properties>
+  </persistence-unit>
+</persistence>

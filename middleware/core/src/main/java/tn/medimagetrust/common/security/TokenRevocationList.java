@@ -5,7 +5,7 @@ import java.time.Instant;
 /**
  * Liste des jetons d'accès révoqués, par {@code jti}, conservés jusqu'à leur expiration.
  *
- * <p>Implémentation de production : {@link JdbcTokenRevocationList} (PostgreSQL, table {@code revoked_token}) ;
+ * <p>Implémentation de production : {@link RepositoryTokenRevocationList} (PostgreSQL, table {@code revoked_token}) ;
  * aucune implémentation en mémoire dans le code de production. Liste illisible : jeton refusé (échec fermé).</p>
  */
 public interface TokenRevocationList {

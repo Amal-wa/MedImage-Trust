@@ -19,7 +19,7 @@
     <!-- Nom du WAR attendu par le script add-api.cli : ${api.name}-${api.version}.war -->
     <api.name>iam</api.name>
     <api.version>1.0</api.version>
-    <!-- Tests JDBC sur PostgreSQL (Testcontainers) : exclus par défaut, lancés par le job « iam (PostgreSQL) ». -->
+    <!-- Tests des dépôts sur PostgreSQL (Testcontainers) : exclus par défaut, lancés par le job « iam (PostgreSQL) ». -->
     <iam.excludedGroups>postgres</iam.excludedGroups>
   </properties>
 
@@ -32,6 +32,11 @@
     <dependency>
       <groupId>jakarta.platform</groupId>
       <artifactId>jakarta.jakartaee-api</artifactId>
+    </dependency>
+    <!-- Dépôts Jakarta Data : StatelessSession d'Hibernate (méthode d'accès à la ressource). Fourni par WildFly. -->
+    <dependency>
+      <groupId>org.hibernate.orm</groupId>
+      <artifactId>hibernate-core</artifactId>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
@@ -86,6 +91,28 @@
         <configuration>
           <excludedGroups>${iam.excludedGroups}</excludedGroups>
         </configuration>
+      </plugin>
+      <!--
+        Outil CLI de création de compte (scripts/iam/create-account.sh), lancé hors de WildFly : il lui faut Hibernate et
+        les API Jakarta, « provided » donc absents du WAR. Copiés dans target/cli-lib à l'empaquetage, aux versions du
+        POM (celles de WildFly 42). Le pilote PostgreSQL reste fourni par l'appelant (PG_JDBC_JAR).
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>cli-lib</id>
+            <phase>package</phase>
+            <goals>
+              <goal>copy-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeScope>provided</includeScope>
+              <outputDirectory>${project.build.directory}/cli-lib</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
     </plugins>
   </build>

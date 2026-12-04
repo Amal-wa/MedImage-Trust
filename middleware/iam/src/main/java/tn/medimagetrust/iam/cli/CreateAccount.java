@@ -1,6 +1,8 @@
 package tn.medimagetrust.iam.cli;
 
+import jakarta.persistence.EntityManagerFactory;
 import tn.medimagetrust.common.security.Roles;
+import tn.medimagetrust.iam.data.IamPersistence;
 import tn.medimagetrust.iam.keys.KeyStoreSigningKeyProvider;
 import tn.medimagetrust.iam.mfa.RecoveryCodes;
 import tn.medimagetrust.iam.mfa.Totp;
@@ -8,17 +10,17 @@ import tn.medimagetrust.iam.mfa.TotpSecretCipher;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.password.PasswordPolicy;
 import tn.medimagetrust.iam.store.Account;
-import tn.medimagetrust.iam.store.jdbc.JdbcIamStore;
+import tn.medimagetrust.iam.store.data.RepositoryIamStore;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 
 import java.io.Console;
 import java.io.PrintWriter;
 import java.security.SecureRandom;
-import java.sql.DriverManager;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -41,6 +43,9 @@ import java.util.UUID;
  *   <li>Clé AES du TOTP : magasin PKCS#12 d'iam ({@code -Dmedimage.iam.keystore.path}, mot de passe dans
  *       {@code MEDIMAGE_IAM_KEYSTORE_PASSWORD}).</li>
  *   <li>Le compte de base de données doit être membre de {@code iam_admin} (création de compte).</li>
+ *   <li>Accès aux données par le même dépôt Jakarta Data que le WAR ({@link RepositoryIamStore}), sur l'unité
+ *       {@code iam} décrite par {@link IamPersistence} (transactions locales) : aucune connexion JDBC ouverte à la
+ *       main. Hibernate est pris dans {@code middleware/iam/target/cli-lib} (même version que WildFly).</li>
  * </ul>
  */
 public final class CreateAccount {
@@ -107,12 +112,8 @@ public final class CreateAccount {
         TotpSecretCipher cipher = new TotpSecretCipher(keys::totpKey, random);
         UUID id = UUID.randomUUID();
         byte[] secret = Totp.newSecret(random);
-        try {
-            String finalUrl = url;
-            String finalUser = dbUser;
-            char[] finalDbPassword = dbPassword;
-            JdbcIamStore store = new JdbcIamStore(
-                    () -> DriverManager.getConnection(finalUrl, finalUser, new String(finalDbPassword)));
+        try (EntityManagerFactory emf = IamPersistence.open(url, dbUser, new String(dbPassword), Map.of())) {
+            RepositoryIamStore store = new RepositoryIamStore(() -> emf);
             store.createAccount(new Account(id, login, passwordPhc, cipher.seal(id, secret), false, null, 0,
                     roles, etab, ThrottlePolicy.State.CLEAR));
             List<String> codes = RecoveryCodes.generate(random);

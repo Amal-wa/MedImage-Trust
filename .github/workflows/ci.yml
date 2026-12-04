@@ -239,7 +239,7 @@ jobs:
 
   iam-postgres:
     # Fournisseur d'identité (prompt 13) : tests SQL du schéma d'iam (middleware/iam/db, service postgres:18), puis
-    # tests JDBC du groupe « postgres » (Testcontainers, conteneur postgres:18 lancé par le test). Nouveau job.
+    # tests des dépôts Jakarta Data et validation du schéma, groupe « postgres » (Testcontainers, postgres:18).
     name: iam (PostgreSQL)
     needs: maven-cache
     runs-on: ubuntu-latest
@@ -276,7 +276,7 @@ jobs:
         run: |
           bash middleware/iam/db/test/run.sh | tee "$RUNNER_TEMP/iam-schema.log"
           grep -q 'TOUS LES TESTS DU SCHEMA IAM SONT PASSES' "$RUNNER_TEMP/iam-schema.log"
-      - name: Tests JDBC sur PostgreSQL 18 (Testcontainers, groupe postgres)
+      - name: Tests des dépôts Jakarta Data sur PostgreSQL 18 (Testcontainers, groupe postgres)
         run: mvn -B -o -f middleware/pom.xml -pl iam -am test -Dgroups=postgres -Dsurefire.failIfNoSpecifiedTests=false
       - name: Tests PostgreSQL réellement exécutés (aucun test sauté)
         # Sans Docker, les tests seraient sautés avec un message : ici, un test sauté fait échouer le job.

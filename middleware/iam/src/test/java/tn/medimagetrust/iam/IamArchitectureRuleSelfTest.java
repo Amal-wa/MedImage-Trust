@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import tn.medimagetrust.dicom.IamArchFixtureDicom;
 import tn.medimagetrust.iam.archfixture.IamToDicom;
 import tn.medimagetrust.iam.archfixture.IamToFuturePackage;
+import tn.medimagetrust.iam.archfixture.IamManualJdbc;
 import tn.medimagetrust.iam.archfixture.IamToStego;
 import tn.medimagetrust.reporting.IamArchFixtureFuturePackage;
 import tn.medimagetrust.stego.IamArchFixtureStego;
@@ -44,6 +45,23 @@ class IamArchitectureRuleSelfTest {
     @DisplayName("Règle 6 : une classe d'iam qui dépend d'un futur package d'api est détectée sans modifier la règle")
     void iamDependingOnFuturePackageIsDetected() {
         assertDetected(IamToFuturePackage.class, IamArchFixtureFuturePackage.class);
+    }
+
+    @Test
+    @DisplayName("Règle 14 : une classe d'iam qui ouvre une connexion JDBC à la main est détectée")
+    void manualJdbcIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(IamManualJdbc.class);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> IamArchitectureTest.R14_DONNEES_PAR_JAKARTA_DATA.check(fixture));
+        assertTrue(e.getMessage().contains("DriverManager"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("Règle 14 : le code de production d'iam, outil CLI compris, passe par les dépôts")
+    void productionUsesRepositories() {
+        IamArchitectureTest.R14_DONNEES_PAR_JAKARTA_DATA.check(new ClassFileImporter()
+                .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .importPackages("tn.medimagetrust"));
     }
 
     @Test

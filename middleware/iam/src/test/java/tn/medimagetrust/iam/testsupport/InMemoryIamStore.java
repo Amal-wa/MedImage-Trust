@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
-/** {@link IamStore} en mémoire, mêmes règles atomiques que {@code JdbcIamStore} (sources de test seulement). */
+/** {@link IamStore} en mémoire, mêmes règles atomiques que {@code RepositoryIamStore} (sources de test seulement). */
 public final class InMemoryIamStore implements IamStore {
 
     private final Map<UUID, Account> accounts = new LinkedHashMap<>();

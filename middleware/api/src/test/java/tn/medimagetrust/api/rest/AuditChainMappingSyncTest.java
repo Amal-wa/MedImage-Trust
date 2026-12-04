@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Deux écrivains de la chaîne (api : {@link AuditChainSink} et {@link AuditChain} ; iam : {@code JdbcAuditSink}), un seul
+ * Deux écrivains de la chaîne (api : {@link AuditChainSink} et {@link AuditChain} ; iam : {@code RepositoryAuditSink}), un seul
  * format ({@link AuditChainFormat} de core) : chaque type commun, en succès et en échec, donne un {@code EventType}
  * existant, et l'entrée écrite par api a les mêmes octets canoniques et le même {@code entry_hash} que celle d'iam.
  */

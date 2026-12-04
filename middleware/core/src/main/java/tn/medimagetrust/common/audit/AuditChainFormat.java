@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  *
  * <p><b>Seule implémentation Java du format</b> : {@code tn.medimagetrust.audit.AuditChain} (api) l'appelle (règle
  * ArchUnit 4 : {@code audit} ne dépend que de {@code crypto} et de {@code common.audit}), iam aussi
- * ({@code JdbcAuditSink}). Même octet pour octet que le trigger {@code audit_log_check_insert}
+ * ({@code RepositoryAuditSink}). Même octet pour octet que le trigger {@code audit_log_check_insert}
  * ({@code api/db/001_audit_log.sql}), prouvé par les vecteurs communs {@code api/db/test/audit_hash_vectors.tsv},
  * relus par {@code AuditChainFormatTest} (core), {@code AuditHashVectorsTest} (api) et le test SQL.</p>
  *

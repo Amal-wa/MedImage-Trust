@@ -1,0 +1,41 @@
+package tn.medimagetrust.common.security.data;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.Instant;
+
+/**
+ * Jeton d'accès révoqué (table {@code revoked_token} de {@code iam/db/001_iam.sql}) : {@code jti}, gardé jusqu'à son
+ * expiration. Écrit par iam (rôle {@code iam_app}), lu par api (rôle {@code revocation_reader}, lecture seule).
+ */
+@Entity
+@Table(name = "revoked_token")
+public class RevokedToken {
+
+    @Id
+    @Column(name = "jti", nullable = false)
+    private String jti;
+
+    @Column(name = "expires_at", nullable = false)
+    private Instant expiresAt;
+
+    /** Pour Jakarta Persistence. */
+    protected RevokedToken() {
+    }
+
+    public RevokedToken(String jti, Instant expiresAt) {
+        this.jti = jti;
+        this.expiresAt = expiresAt;
+    }
+
+    public String getJti() {
+        return jti;
+    }
+
+    public Instant getExpiresAt() {
+        return expiresAt;
+    }
+}
