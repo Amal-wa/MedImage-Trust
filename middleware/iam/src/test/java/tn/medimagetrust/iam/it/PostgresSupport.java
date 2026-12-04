@@ -154,6 +154,27 @@ public final class PostgresSupport implements AutoCloseable {
         return ds;
     }
 
+    /**
+     * URL JDBC de la base de test, <b>sans paramètre</b> : les paramètres de l'URL d'administration
+     * ({@code MEDIMAGE_TEST_PG_URL}, par exemple {@code user=postgres}) passeraient avant le compte demandé, et les
+     * tests de droits tourneraient en superutilisateur.
+     */
+    public String jdbcUrl() {
+        String url = urlFor(database);
+        int q = url.indexOf('?');
+        return q < 0 ? url : url.substring(0, q);
+    }
+
+    /** Compte de connexion d'un rôle de test : {@code iam}, {@code api}, {@code admin} ou {@code aucun}. */
+    public String user(String role) {
+        return role.toLowerCase(Locale.ROOT) + "_it_" + suffix;
+    }
+
+    /** Mot de passe des comptes de test, tiré à l'exécution. */
+    public String password() {
+        return rolePassword;
+    }
+
     /** Connexion superutilisateur à la base de test (contrôles). */
     public Connection admin() throws SQLException {
         return DriverManager.getConnection(urlFor(database), adminUser, adminPassword);

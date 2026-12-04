@@ -21,8 +21,12 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 
+import javax.sql.DataSource;
 import java.lang.annotation.Annotation;
 import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Random;
 
@@ -209,4 +213,27 @@ class ArchitectureTest {
             .should().dependOnClassesThat(LOGGING_API)
             .orShould().callMethod(System.class, "getLogger", String.class)
             .because("toute écriture de journal passe par SafeLog (anti-injection CRLF, secrets masqués, SEC07)");
+
+    /** Classes d'accès JDBC direct : DriverManager, Connection, Statement (et sous-types), DataSource. */
+    static final DescribedPredicate<JavaClass> DIRECT_JDBC =
+            new DescribedPredicate<>("sont java.sql.DriverManager, java.sql.Connection, java.sql.Statement "
+                    + "(PreparedStatement, CallableStatement) ou javax.sql.DataSource") {
+                @Override
+                public boolean test(JavaClass c) {
+                    return c.isEquivalentTo(DriverManager.class) || c.isAssignableTo(Connection.class)
+                            || c.isAssignableTo(Statement.class) || c.isAssignableTo(DataSource.class);
+                }
+            };
+
+    /**
+     * Règle 14 — tout accès aux données passe par un dépôt Jakarta Data (implémentation générée par
+     * hibernate-processor). Ce que JDQL ne sait pas exprimer passe par la méthode d'accès à la ressource du dépôt
+     * ({@code StatelessSession}), jamais par une connexion JDBC ouverte à la main ; l'outil CLI de création de compte
+     * aussi. Plus stricte que nécessaire : aucune exception, pas même dans les dépôts, qui n'en ont pas besoin.
+     */
+    @ArchTest
+    static final ArchRule R14_DONNEES_PAR_JAKARTA_DATA = noClasses().that().resideInAPackage(ROOT + "..")
+            .should().dependOnClassesThat(DIRECT_JDBC)
+            .because("tout accès aux données passe par un dépôt Jakarta Data : requêtes paramétrées, échec fermé, "
+                    + "aucune connexion JDBC ouverte à la main");
 }

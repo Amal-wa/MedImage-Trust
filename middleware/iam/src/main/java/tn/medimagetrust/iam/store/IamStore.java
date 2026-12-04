@@ -10,7 +10,7 @@ import java.util.UUID;
 
 /**
  * Accès aux données d'iam (schéma {@code iam/db/001_iam.sql}). Implémentation de production :
- * {@code iam.store.jdbc.JdbcIamStore} (JDBC simple, sans JPA) ; implémentation en mémoire : sources de test seulement.
+ * {@code iam.store.data.RepositoryIamStore} (dépôt Jakarta Data) ; implémentation en mémoire : sources de test seulement.
  *
  * <p>Toute erreur d'accès lève une exception non vérifiée : l'appelant refuse l'opération (échec fermé). Les mises à
  * jour qui protègent contre le rejeu (pas TOTP, code d'autorisation, jeton de rafraîchissement, code de secours) sont

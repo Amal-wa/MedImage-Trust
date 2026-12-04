@@ -1,6 +1,6 @@
 -- =============================================================================
 -- MedImage-Trust : comptes et jetons du fournisseur d'identité iam (SEC01, SEC02)
--- Packages Java associés : tn.medimagetrust.iam.store.jdbc, common.security.JdbcTokenRevocationList
+-- Packages Java associés : tn.medimagetrust.iam.store.data (dépôts Jakarta Data), common.security.data
 -- PostgreSQL 18. Voir middleware/iam/docs/iam.md et middleware/README.md.
 --
 -- À exécuter UNE FOIS, en superutilisateur, à l'installation :
@@ -127,7 +127,7 @@ CREATE INDEX recovery_code_account ON recovery_code (account_id) WHERE used_at I
 
 -- ---------------------------------------------------------------------------
 -- Jetons d'accès révoqués (jti), gardés jusqu'à leur expiration. Lus par api et
--- iam (common.security.JdbcTokenRevocationList), écrits par iam seul.
+-- iam (common.security.RepositoryTokenRevocationList), écrits par iam seul.
 -- ---------------------------------------------------------------------------
 CREATE TABLE revoked_token (
   jti        TEXT        PRIMARY KEY CHECK (jti ~ '^[A-Za-z0-9_-]{16,64}$'),

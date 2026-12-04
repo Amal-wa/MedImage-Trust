@@ -91,10 +91,11 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 11 | `stego` ne dépend que de `crypto` et d'`embedding` (ni `watermark`, ni `fingerprint` : le kid et la version du jeton S sont fournis par l'appelant) | api |
 | 12 | Seul `dicom` utilise `org.dcm4che3` : tout fichier DICOM passe par la lecture sûre | api |
 | 13 | Seul `common.log` utilise `System.Logger` (y compris `System.getLogger`), `java.util.logging` ou `org.jboss.logging` : tout le reste écrit ses journaux par `SafeLog` | api, iam |
+| 14 | Aucune classe de production n'utilise `java.sql.DriverManager`, `java.sql.Connection` (donc `prepareStatement`), `java.sql.Statement` (et sous-types) ni `javax.sql.DataSource` : tout accès aux données passe par un dépôt Jakarta Data, outil CLI compris ; ce que JDQL ne sait pas exprimer passe par la session du dépôt. Aucune exception | api, iam |
 
-Les règles 1, 10, 11, 12 et 13 sont aussi vérifiées sur des classes de test qui les violent volontairement
-(`ArchitectureRuleSelfTest`) ; la règle 6 d'iam aussi, sur des classes factices de stego, de dicom et d'un package futur
-(`IamArchitectureRuleSelfTest`).
+Les règles 1, 10, 11, 12, 13 et 14 sont aussi vérifiées sur des classes de test qui les violent volontairement
+(`ArchitectureRuleSelfTest`) ; les règles 6 et 14 d'iam aussi, sur des classes factices de stego, de dicom, d'un
+package futur et d'un accès JDBC direct (`IamArchitectureRuleSelfTest`).
 
 Le simulateur de collusions (`CollusionSimulator`, `SimulationReport`, `SimulationMain`) est dans les **sources de
 test** d'api : outil de CI, absent du WAR, ce qui garde les règles 7 et 8 sans exception.
@@ -173,9 +174,11 @@ obligatoire absente ou invalide rend toute opération OAuth indisponible (503), 
 
 `medimage.iam.issuer` est commune à api et iam. Sources de données (`scripts/wildfly/iam-datasources.cli`) :
 `java:jboss/datasources/MedImageDS` pour api (compte membre de `revocation_reader`, lecture de `revoked_token` par
-`common.security.JdbcTokenRevocationList`, bean CDI de core, donc disponible dans api sans code) et
-`java:jboss/datasources/MedImageIamDS` pour iam (écriture dans `revoked_token`, comptes, jetons, audit) : une seule
-liste de révocation, lue par le bean de core avec le rôle `revocation_reader` dans api comme dans iam. Mots de passe :
+`common.security.RepositoryTokenRevocationList`, bean CDI de core, sur l'unité de persistance `revocation`) et
+`java:jboss/datasources/MedImageIamDS` pour iam (unité `iam` : écriture dans `revoked_token`, comptes, jetons, audit) :
+une seule liste de révocation, lue par le bean de core avec le rôle `revocation_reader` dans api comme dans iam.
+Accès aux données par des dépôts Jakarta Data (Hibernate ORM 7.4.13.Final de WildFly 42, `hibernate-processor` de la
+même version) : voir `iam/docs/iam.md`, « Accès aux données : Jakarta Data ». Mots de passe :
 aléatoires en dev, `MEDIMAGE_DB_API_PASSWORD` et `MEDIMAGE_DB_IAM_PASSWORD` en prod, gardés dans `$MIT_BASE/iam`.
 `install-wildfly.sh` applique ces scripts, crée le magasin de clés (dev : dans le job CD, jamais commité) et
 `deploy.sh` sonde `https://iam.<domaine>/health`, `/.well-known/jwks.json` et
@@ -293,7 +296,7 @@ JWK ; seul le code Java porte un nom distinct.
 | Production des clés | `ElytronKeyProvider` (credential store WildFly) pas encore écrit | KEK seule dans Elytron (§8.2, §8.6) | api, côté REST |
 | Découverte de `NoStoreFilter` | vérifiée sans serveur (`NoStoreFilterPackagingTest`) ; contrôlée sur serveur par le test de fumée de `scripts/deploy.sh` (job CD dev), **pas encore exécuté** | en-tête `Cache-Control: no-store` sur `/api/health` et `/iam/health` | premier passage du job CD dev |
 | Test de fumée `/api/whoami` | endpoint livré (`WhoAmIResource`, `@RolesAllowed` tous rôles) : sans jeton, 401 `application/problem+json`. La tolérance du 404 reste dans `scripts/deploy.sh` et `LoadBench` (`TODO(prompt-12)`), hors du périmètre de ce prompt | contrôle strict | retirer la tolérance au prochain passage sur `scripts/` |
-| Liste de révocation | `JdbcTokenRevocationList` (core, table `revoked_token`) : bean CDI ; sans la source `MedImageDS`, tout jeton est refusé (échec fermé) | source de données configurée sur le serveur (`iam-datasources.cli`) | installation |
+| Liste de révocation | `RepositoryTokenRevocationList` (core, table `revoked_token`, dépôt Jakarta Data) : bean CDI sur l'unité `revocation` ; base injoignable : tout jeton est refusé (échec fermé). Une source `MedImageDS` non déclarée fait échouer le déploiement (dépendance de l'unité de persistance) | source de données configurée sur le serveur (`iam-datasources.cli`) | installation |
 | Émission des jetons | iam émet les jetons et publie `/.well-known/jwks.json` (prompt 13) ; pas de page de connexion (la PWA poste vers `/oauth/authorize`) ; non exécuté sur un WildFly réel | page de connexion d'iam (EP01) | prompt dédié |
 | Journal d'audit | `AuditChainSink` écrit dans la chaîne du package `audit`, **en mémoire** (`InMemoryAuditStore`) ; alertes dans `InMemoryAlertSink` | chaîne persistante, alertes livrées | prompt 14 |
 | Schéma de la chaîne | `audit.EventType` est la seule liste des types de la chaîne (recopiée dans le `CHECK` SQL) ; chaque type commun y a une image testée (`AuditAdaptersTest`) : `TOKEN_REVOKED` → `LOGOUT`, `DOWNLOAD` → `COPY_DOWNLOADED`, `EMISSION` → `COPY_ISSUED`. Seuls regroupements, figés par le test : `LOGIN_FAILURE` et `MFA_FAILURE` → `AUTH_FAILURE` (alertes A1, A1B), refus → `ACCESS_DENIED`. Pas de champ « motif » : le type exact et le motif (ou la ressource) sont gardés dans `resource` (`TYPE:motif`) | chaîne persistante | prompt 14 |

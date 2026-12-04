@@ -2,7 +2,7 @@ package tn.medimagetrust.common.audit;
 
 /**
  * Destination des événements d'audit : api écrit dans sa chaîne ({@code api.rest.AuditChainSink}), iam dans la table
- * {@code audit_log} ({@code iam.audit.JdbcAuditSink}, format de {@link AuditChainFormat}). Core ne fournit <b>aucune</b>
+ * {@code audit_log} ({@code iam.audit.data.RepositoryAuditSink}, format de {@link AuditChainFormat}). Core ne fournit <b>aucune</b>
  * implémentation.
  *
  * <p>Si aucune implémentation n'est disponible, ou si {@link #record} lève une exception, la requête qui devait être

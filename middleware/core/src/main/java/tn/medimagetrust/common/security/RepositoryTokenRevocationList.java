@@ -1,0 +1,82 @@
+package tn.medimagetrust.common.security;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.PersistenceUnit;
+import tn.medimagetrust.common.data.DataSessions;
+import tn.medimagetrust.common.log.SafeLog;
+import tn.medimagetrust.common.security.data.RevokedTokenRepository_;
+
+import java.time.Instant;
+import java.util.Objects;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+/**
+ * Liste de révocation PostgreSQL (table {@code revoked_token} de {@code iam/db/001_iam.sql}), par le dépôt Jakarta
+ * Data {@link tn.medimagetrust.common.security.data.RevokedTokenRepository}.
+ *
+ * <p>Bean CDI (api, et filtres d'iam) : unité de persistance {@value #UNIT} (source JNDI
+ * {@code java:jboss/datasources/MedImageDS}, compte membre de {@code revocation_reader}, lecture seule), déclarée dans
+ * le {@code persistence.xml} de chaque WAR. iam écrit par sa propre instance ({@link #RepositoryTokenRevocationList(
+ * Supplier)}) sur son unité {@code iam} (source {@code MedImageIamDS}, rôle {@code iam_app}, qui écrit). Aucune
+ * connexion au déploiement : une base absente ne bloque pas le déploiement, elle fait refuser les jetons.</p>
+ *
+ * <p><b>Échec fermé.</b> Unité absente, base injoignable, erreur SQL ou {@code jti} mal formé : {@link #isRevoked}
+ * répond <b>vrai</b> (jeton refusé) ; {@link #revoke} lève une exception (la déconnexion est refusée, jamais annoncée
+ * réussie à tort).</p>
+ */
+@ApplicationScoped
+public class RepositoryTokenRevocationList implements TokenRevocationList {
+
+    /** Unité de persistance en lecture seule (rôle {@code revocation_reader}), présente dans api et dans iam. */
+    public static final String UNIT = "revocation";
+
+    /** {@code jti} accepté : base64url, 16 à 64 caractères (iam émet 22 caractères, 128 bits). */
+    private static final Pattern JTI = Pattern.compile("[A-Za-z0-9_-]{16,64}");
+
+    @PersistenceUnit(unitName = UNIT)
+    EntityManagerFactory injected;
+
+    private final Supplier<EntityManagerFactory> factory;
+
+    /** Bean CDI : unité {@value #UNIT} injectée par le serveur. */
+    public RepositoryTokenRevocationList() {
+        this.factory = null;
+    }
+
+    /** Fabrique donnée (iam : son unité d'écriture ; tests d'intégration). */
+    public RepositoryTokenRevocationList(Supplier<EntityManagerFactory> factory) {
+        this.factory = Objects.requireNonNull(factory, "factory");
+    }
+
+    @Override
+    public boolean isRevoked(String jti) {
+        if (jti == null || !JTI.matcher(jti).matches()) {
+            return true;
+        }
+        try {
+            return sessions().inTransaction(s -> new RevokedTokenRepository_(s).countByJti(jti) > 0);
+        } catch (RuntimeException e) {
+            SafeLog.error("Liste de révocation illisible : jeton refusé (échec fermé)");
+            return true;
+        }
+    }
+
+    @Override
+    public void revoke(String jti, Instant exp) {
+        if (jti == null || !JTI.matcher(jti).matches() || exp == null) {
+            throw new IllegalArgumentException("Révocation invalide");
+        }
+        try {
+            sessions().inTransaction(s -> new RevokedTokenRepository_(s).insertIfAbsent(jti, exp));
+        } catch (RuntimeException e) {
+            SafeLog.error("Révocation impossible : opération refusée");
+            throw new IllegalStateException("Révocation impossible");
+        }
+    }
+
+    private DataSessions sessions() {
+        return new DataSessions(factory != null ? factory : () -> injected);
+    }
+}

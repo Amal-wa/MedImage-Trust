@@ -5,14 +5,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.postgresql.ds.PGSimpleDataSource;
+import jakarta.persistence.EntityManagerFactory;
 import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
-import tn.medimagetrust.common.security.JdbcTokenRevocationList;
+import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.iam.IamComponents;
-import tn.medimagetrust.iam.audit.JdbcAuditSink;
+import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
+import tn.medimagetrust.iam.data.IamPersistence;
 import tn.medimagetrust.iam.mfa.MfaService;
 import tn.medimagetrust.iam.mfa.Totp;
 import tn.medimagetrust.iam.mfa.TotpSecretCipher;
@@ -31,7 +32,7 @@ import tn.medimagetrust.iam.testsupport.TestSupport;
 import tn.medimagetrust.iam.throttle.MemoryThrottle;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.store.IamStore;
-import tn.medimagetrust.iam.store.jdbc.JdbcIamStore;
+import tn.medimagetrust.iam.store.data.RepositoryIamStore;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 
 import java.security.MessageDigest;
@@ -43,6 +44,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -57,19 +59,25 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Intégration JDBC sur PostgreSQL 18 (Testcontainers) : magasin d'iam, liste de révocation de core, audit chaîné,
- * avec les rôles SQL réels (iam_app, revocation_reader, iam_admin). Groupe {@code postgres} : exclu de
- * {@code mvn verify}, lancé par le job « iam (PostgreSQL) » ({@code -Dgroups=postgres}).
+ * Intégration des dépôts Jakarta Data sur PostgreSQL 18 (Testcontainers) : magasin d'iam, liste de révocation de
+ * core, audit chaîné, avec les rôles SQL réels (iam_app, revocation_reader, iam_admin). Chaque rôle a sa fabrique
+ * Hibernate ({@link IamPersistence}, mêmes entités et réglages que le {@code persistence.xml}). Groupe
+ * {@code postgres} : exclu de {@code mvn verify}, lancé par le job « iam (PostgreSQL) » ({@code -Dgroups=postgres}).
  */
 @Tag("postgres")
-@DisplayName("PostgreSQL 18 : comptes, compteurs, codes, rafraîchissement, révocation, audit chaîné")
-class JdbcPostgresTest {
+@DisplayName("PostgreSQL 18 (dépôts Jakarta Data) : comptes, compteurs, codes, rafraîchissement, révocation, audit")
+class PostgresRepositoriesTest {
 
     private static PostgresSupport db;
-    private static JdbcIamStore iam;
-    private static JdbcIamStore admin;
-    private static PGSimpleDataSource iamDs;
-    private static PGSimpleDataSource apiDs;
+    private static RepositoryIamStore iam;
+    private static RepositoryIamStore admin;
+    private static EntityManagerFactory iamUnit;
+    private static EntityManagerFactory adminUnit;
+    private static EntityManagerFactory apiUnit;
+    private static EntityManagerFactory noRightsUnit;
+
+    /** Huit connexions : les tests de concurrence ont de vraies transactions simultanées. */
+    private static final Map<String, String> POOL = Map.of("hibernate.connection.pool_size", "8");
 
     private static final String PHC = "$argon2id$v=19$m=19456,t=2,p=1$" + "A".repeat(22) + "$" + "A".repeat(43);
 
@@ -84,10 +92,18 @@ class JdbcPostgresTest {
             unavailable = e.getMessage();
             return;
         }
-        iamDs = db.dataSource("iam");
-        apiDs = db.dataSource("api");
-        iam = JdbcIamStore.on(() -> iamDs);
-        admin = JdbcIamStore.on(() -> db.dataSource("admin"));
+        iamUnit = IamPersistence.open(db.jdbcUrl(), db.user("iam"), db.password(), POOL);
+        adminUnit = IamPersistence.open(db.jdbcUrl(), db.user("admin"), db.password(), POOL);
+        apiUnit = revocationUnit(db.user("api"));
+        noRightsUnit = revocationUnit(db.user("aucun"));
+        iam = new RepositoryIamStore(() -> iamUnit);
+        admin = new RepositoryIamStore(() -> adminUnit);
+    }
+
+    /** Unité « revocation » (celle d'api et des filtres d'iam) pour un compte donné. */
+    private static EntityManagerFactory revocationUnit(String user) {
+        return IamPersistence.open("revocation", IamPersistence.REVOCATION_ENTITIES, db.jdbcUrl(), user,
+                db.password(), POOL);
     }
 
     @org.junit.jupiter.api.BeforeEach
@@ -97,6 +113,11 @@ class JdbcPostgresTest {
 
     @AfterAll
     static void close() throws Exception {
+        for (EntityManagerFactory emf : new EntityManagerFactory[] {iamUnit, adminUnit, apiUnit, noRightsUnit}) {
+            if (emf != null) {
+                emf.close();
+            }
+        }
         if (db != null) {
             db.close();
         }
@@ -126,10 +147,10 @@ class JdbcPostgresTest {
         ThrottlePolicy.State s = new ThrottlePolicy.State(3, now(), 1, now().plus(Duration.ofMinutes(1)));
         iam.saveThrottle(id, s);
         assertEquals(s, iam.findAccount(id).orElseThrow().throttle());
-        assertThrows(JdbcIamStore.IamStoreException.class, () -> iam.createAccount(new Account(UUID.randomUUID(),
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> iam.createAccount(new Account(UUID.randomUUID(),
                 "it-compte-b", PHC, null, false, null, 0, List.of("clinicien"), "H1", ThrottlePolicy.State.CLEAR)),
                 "iam_app n'a pas le droit INSERT sur account");
-        assertThrows(JdbcIamStore.IamStoreException.class, () -> newAccount("it-compte-a"), "login unique");
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> newAccount("it-compte-a"), "login unique");
     }
 
     @Test
@@ -215,8 +236,8 @@ class JdbcPostgresTest {
     @Test
     @DisplayName("Révocation (core) : iam écrit, api lit ; api ne peut pas écrire ; base injoignable → révoqué")
     void revocationList() {
-        JdbcTokenRevocationList writer = new JdbcTokenRevocationList(iamDs);
-        JdbcTokenRevocationList reader = new JdbcTokenRevocationList(apiDs);
+        RepositoryTokenRevocationList writer = new RepositoryTokenRevocationList(() -> iamUnit);
+        RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
         String jti = "jti-revoque-" + UUID.randomUUID().toString().substring(0, 12);
         assertFalse(reader.isRevoked(jti));
         writer.revoke(jti, now().plusSeconds(300));
@@ -224,12 +245,16 @@ class JdbcPostgresTest {
         assertTrue(reader.isRevoked(jti));
         assertThrows(IllegalStateException.class, () -> reader.revoke("jti-par-api-0000000001", now()),
                 "revocation_reader n'écrit pas");
-        PGSimpleDataSource down = new PGSimpleDataSource();
-        down.setURL("jdbc:postgresql://127.0.0.1:1/absente");
-        down.setConnectTimeout(1);
-        assertTrue(new JdbcTokenRevocationList(down).isRevoked("jti-quelconque-00000001"), "échec fermé");
-        PGSimpleDataSource noRights = db.dataSource("aucun");
-        assertTrue(new JdbcTokenRevocationList(noRights).isRevoked("jti-quelconque-00000001"),
+        org.postgresql.ds.PGSimpleDataSource absent = new org.postgresql.ds.PGSimpleDataSource();
+        absent.setURL("jdbc:postgresql://127.0.0.1:1/absente");
+        absent.setConnectTimeout(1);
+        try (EntityManagerFactory down = IamPersistence.configuration("revocation",
+                IamPersistence.REVOCATION_ENTITIES).property("hibernate.connection.datasource", absent)
+                .createEntityManagerFactory()) {
+            assertTrue(new RepositoryTokenRevocationList(() -> down).isRevoked("jti-quelconque-00000001"),
+                    "échec fermé");
+        }
+        assertTrue(new RepositoryTokenRevocationList(() -> noRightsUnit).isRevoked("jti-quelconque-00000001"),
                 "rôle sans droit : échec fermé");
     }
 
@@ -240,9 +265,9 @@ class JdbcPostgresTest {
         java.time.Clock clock = java.time.Clock.systemUTC();
         TestSigningKeyProvider keys = new TestSigningKeyProvider(Instant.now().minus(Duration.ofDays(1)));
         java.security.SecureRandom random = new java.security.SecureRandom();
-        JdbcTokenRevocationList writer = new JdbcTokenRevocationList(iamDs);
-        JdbcTokenRevocationList apiReader = new JdbcTokenRevocationList(apiDs);
-        JdbcAuditSink audit = new JdbcAuditSink(() -> iamDs);
+        RepositoryTokenRevocationList writer = new RepositoryTokenRevocationList(() -> iamUnit);
+        RepositoryTokenRevocationList apiReader = new RepositoryTokenRevocationList(() -> apiUnit);
+        RepositoryAuditSink audit = new RepositoryAuditSink(() -> iamUnit);
         java.util.function.Supplier<java.util.Optional<tn.medimagetrust.common.audit.AuditSink>> auditSupplier =
                 () -> java.util.Optional.of(audit);
         java.util.Map<String, String> props = java.util.Map.of(OAuthSettings.ISSUER, "https://iam.medimage.test",
@@ -324,7 +349,7 @@ class JdbcPostgresTest {
             rs.next();
             before = rs.getLong(1);
         }
-        JdbcAuditSink sink = new JdbcAuditSink(() -> iamDs);
+        RepositoryAuditSink sink = new RepositoryAuditSink(() -> iamUnit);
         sink.record(new AuditEvent(AuditEventType.LOGIN_SUCCESS, now(), "none", "u-1", null, AuditOutcome.SUCCESS,
                 "amr_pwd_otp_mfa"));
         ExecutorService pool = Executors.newFixedThreadPool(4);
@@ -357,8 +382,13 @@ class JdbcPostgresTest {
             }
             assertEquals(before + 41 + 1, expected, "41 entrées de plus, seq contigus depuis 1");
         }
-        JdbcAuditSink noRights = new JdbcAuditSink(() -> apiDs);
+        RepositoryAuditSink noRights = new RepositoryAuditSink(() -> revocationUnitWithAudit(db.user("api")));
         assertThrows(IllegalStateException.class, () -> noRights.record(new AuditEvent(AuditEventType.LOGIN_SUCCESS,
                 now(), "none", "u-1", null, AuditOutcome.SUCCESS, "x")), "écriture refusée : exception, jamais silence");
+    }
+
+    /** Fabrique de l'unité iam (entité d'audit comprise) sur le compte d'api, qui n'a aucun droit sur audit_log. */
+    private static EntityManagerFactory revocationUnitWithAudit(String user) {
+        return IamPersistence.open(db.jdbcUrl(), user, db.password(), Map.of());
     }
 }

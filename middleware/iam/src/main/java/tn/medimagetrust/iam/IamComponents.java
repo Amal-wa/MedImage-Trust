@@ -1,10 +1,12 @@
 package tn.medimagetrust.iam;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.PersistenceUnit;
 import tn.medimagetrust.common.audit.AuditSink;
-import tn.medimagetrust.common.security.JdbcTokenRevocationList;
+import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.common.security.TokenRevocationList;
-import tn.medimagetrust.iam.audit.JdbcAuditSink;
+import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.keys.KeyStoreSigningKeyProvider;
 import tn.medimagetrust.iam.keys.SigningKeyProvider;
 import tn.medimagetrust.iam.mfa.MfaService;
@@ -15,12 +17,9 @@ import tn.medimagetrust.iam.oauth.OAuthSettings;
 import tn.medimagetrust.iam.oauth.TokenIssuer;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.store.IamStore;
-import tn.medimagetrust.iam.store.jdbc.JdbcIamStore;
+import tn.medimagetrust.iam.store.data.RepositoryIamStore;
 import tn.medimagetrust.iam.throttle.MemoryThrottle;
 
-import javax.naming.InitialContext;
-import javax.naming.NamingException;
-import javax.sql.DataSource;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.Objects;
@@ -28,19 +27,25 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * Assemblage d'iam. En production (bean CDI) : réglages des propriétés système ({@link OAuthSettings}), source de
- * données JNDI {@value #DATASOURCE} (cherchée à la première requête), clés du
- * magasin PKCS#12 ({@link KeyStoreSigningKeyProvider}), liste de révocation JDBC de core. Les tests sans serveur
- * construisent le même assemblage avec des dépendances en mémoire ({@link #of}).
+ * Assemblage d'iam. En production (bean CDI) : réglages des propriétés système ({@link OAuthSettings}), unité de
+ * persistance {@value #UNIT} (source JNDI {@code java:jboss/datasources/MedImageIamDS}, compte membre de
+ * {@code iam_app} et de {@code app_role}, déclarée dans {@code META-INF/persistence.xml}), clés du magasin PKCS#12
+ * ({@link KeyStoreSigningKeyProvider}), dépôts Jakarta Data (comptes, audit, liste de révocation de core). Les tests
+ * sans serveur construisent le même assemblage avec des dépendances en mémoire ({@link #of}).
  *
  * <p>Tout est construit à la première requête, jamais au déploiement : un réglage absent rend chaque opération OAuth
- * indisponible (503), sans empêcher le déploiement ni la sonde {@code https://iam.<domaine>/health}.</p>
+ * indisponible (503), sans empêcher le déploiement ni la sonde {@code https://iam.<domaine>/health}. L'unité de
+ * persistance ne se connecte pas au déploiement ({@code hibernate.boot.allow_jdbc_metadata_access=false}) : une base
+ * absente fait échouer la première requête (refus), pas le déploiement.</p>
  */
 @ApplicationScoped
 public class IamComponents {
 
-    /** Nom JNDI de la source de données d'iam (compte membre de iam_app et de app_role). */
-    public static final String DATASOURCE = "java:jboss/datasources/MedImageIamDS";
+    /** Unité de persistance d'écriture d'iam (source {@code MedImageIamDS}). */
+    public static final String UNIT = "iam";
+
+    @PersistenceUnit(unitName = UNIT)
+    EntityManagerFactory iamUnit;
 
     /** Services prêts à l'emploi. */
     public record Services(OAuthService oauth, MfaService mfa, SigningKeyProvider keys, OAuthSettings settings) {
@@ -48,8 +53,8 @@ public class IamComponents {
 
     private volatile Services services;
     private final SigningKeyProvider keyProvider = new KeyStoreSigningKeyProvider();
-    private final JdbcAuditSink auditSink = new JdbcAuditSink(IamComponents::dataSource);
-    private final TokenRevocationList revocations = new JdbcTokenRevocationList(IamComponents::dataSource);
+    private final RepositoryAuditSink auditSink = new RepositoryAuditSink(this::unit);
+    private final TokenRevocationList revocations = new RepositoryTokenRevocationList(this::unit);
 
     /** Bean CDI. */
     public IamComponents() {
@@ -68,8 +73,8 @@ public class IamComponents {
     }
 
     /**
-     * Écriture dans la liste de révocation unique ({@code revoked_token}) : même classe que le bean de core, sur la
-     * source d'iam (rôle {@code iam_app}, droit INSERT). La lecture par les filtres passe par le bean de core.
+     * Écriture dans la liste de révocation unique ({@code revoked_token}) : même classe que le bean de core, sur
+     * l'unité {@code iam} (rôle {@code iam_app}, droit INSERT). La lecture par les filtres passe par le bean de core.
      */
     public TokenRevocationList revocations() {
         return revocations;
@@ -97,7 +102,7 @@ public class IamComponents {
         Supplier<Optional<AuditSink>> audit = () -> Optional.of(auditSink);
         Clock clock = Clock.systemUTC();
         SecureRandom random = new SecureRandom();
-        IamStore store = JdbcIamStore.on(IamComponents::dataSource);
+        IamStore store = new RepositoryIamStore(this::unit);
         PasswordHasher hasher = PasswordHasher.specification();
         TotpSecretCipher cipher = new TotpSecretCipher(keyProvider::totpKey, random);
         LoginService login = new LoginService(store, hasher, cipher, new MemoryThrottle(), new MemoryThrottle(),
@@ -109,12 +114,12 @@ public class IamComponents {
         return Optional.of(new Services(oauth, mfa, keyProvider, settings.get()));
     }
 
-    /** Source de données JNDI ; introuvable : exception (opération refusée). */
-    static DataSource dataSource() {
-        try {
-            return InitialContext.doLookup(DATASOURCE);
-        } catch (NamingException e) {
-            throw new IllegalStateException("Source de données d'iam introuvable");
+    /** Unité de persistance injectée ; absente (hors serveur) : exception, donc opération refusée. */
+    private EntityManagerFactory unit() {
+        EntityManagerFactory emf = iamUnit;
+        if (emf == null) {
+            throw new IllegalStateException("Unité de persistance d'iam absente");
         }
+        return emf;
     }
 }

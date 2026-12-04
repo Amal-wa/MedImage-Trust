@@ -5,8 +5,10 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.api.rest.HealthResource;
+import tn.medimagetrust.archfixture.DataSourceJdbc;
 import tn.medimagetrust.archfixture.Dcm4cheOutsideDicom;
 import tn.medimagetrust.archfixture.JulOutsideLog;
+import tn.medimagetrust.archfixture.ManualJdbc;
 import tn.medimagetrust.archfixture.SystemLoggerOutsideLog;
 import tn.medimagetrust.archfixture.UnsecuredResource;
 import tn.medimagetrust.dicom.ArchFixtureDicomToCrypto;
@@ -15,7 +17,7 @@ import tn.medimagetrust.stego.ArchFixtureStegoToWatermark;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Test du test : les règles 1, 10, 11, 12 et 13 de {@link ArchitectureTest} détectent bien une violation. */
+/** Test du test : les règles 1, 4, 10, 11, 12, 13 et 14 de {@link ArchitectureTest} détectent bien une violation. */
 class ArchitectureRuleSelfTest {
 
     @Test
@@ -75,6 +77,31 @@ class ArchitectureRuleSelfTest {
     void systemLoggerOutsideLogIsDetected() {
         JavaClasses fixture = new ClassFileImporter().importClasses(SystemLoggerOutsideLog.class);
         assertThrows(AssertionError.class, () -> ArchitectureTest.R13_JOURNAL_PAR_SAFELOG.check(fixture));
+    }
+
+    @Test
+    @DisplayName("Règle 14 : DriverManager et Connection.prepareStatement hors d'un dépôt Jakarta Data sont détectés")
+    void manualJdbcIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(ManualJdbc.class);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> ArchitectureTest.R14_DONNEES_PAR_JAKARTA_DATA.check(fixture));
+        assertTrue(e.getMessage().contains("DriverManager"), e.getMessage());
+        assertTrue(e.getMessage().contains("prepareStatement"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("Règle 14 : DataSource.getConnection et Statement, sans DriverManager, sont détectés")
+    void dataSourceJdbcIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(DataSourceJdbc.class);
+        assertThrows(AssertionError.class, () -> ArchitectureTest.R14_DONNEES_PAR_JAKARTA_DATA.check(fixture));
+    }
+
+    @Test
+    @DisplayName("Règle 14 : la liste de révocation de core (dépôt Jakarta Data) est acceptée")
+    void repositoryAccepted() {
+        ArchitectureTest.R14_DONNEES_PAR_JAKARTA_DATA.check(new ClassFileImporter().importClasses(
+                tn.medimagetrust.common.security.RepositoryTokenRevocationList.class,
+                tn.medimagetrust.common.data.DataSessions.class));
     }
 
     @Test

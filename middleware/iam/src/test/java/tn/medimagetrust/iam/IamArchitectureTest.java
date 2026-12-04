@@ -21,8 +21,12 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 
+import javax.sql.DataSource;
 import java.lang.annotation.Annotation;
 import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Random;
 
@@ -36,8 +40,8 @@ import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_
 
 /**
  * Tests d'architecture du module iam : règles 1 (refus par défaut), 6 (rien ne dépend de iam ; iam ne dépend que de
- * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard), 8 (pas de {@code java.util.Random}) et 13
- * (journal par SafeLog seulement) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut
+ * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard), 8 (pas de {@code java.util.Random}), 13
+ * (journal par SafeLog seulement) et 14 (données par Jakarta Data seulement) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut
  * pas dépendre des tests d'un autre WAR.
  */
 @AnalyzeClasses(packages = "tn.medimagetrust", importOptions = ImportOption.DoNotIncludeTests.class)
@@ -135,4 +139,24 @@ class IamArchitectureTest {
             })
             .orShould().callMethod(System.class, "getLogger", String.class)
             .because("toute écriture de journal passe par SafeLog (anti-injection CRLF, secrets masqués, SEC07)");
+
+    /**
+     * Règle 14 — tout accès aux données passe par un dépôt Jakarta Data : ni {@code DriverManager}, ni
+     * {@code Connection} ({@code prepareStatement}), ni {@code Statement}, ni {@code DataSource} dans le code de
+     * production, outil CLI de création de compte compris. Ce que JDQL ne sait pas exprimer (verrou de la chaîne
+     * d'audit) passe par la session du dépôt. Aucune exception.
+     */
+    @ArchTest
+    static final ArchRule R14_DONNEES_PAR_JAKARTA_DATA = noClasses().that().resideInAPackage("tn.medimagetrust..")
+            .should().dependOnClassesThat(new DescribedPredicate<JavaClass>("sont java.sql.DriverManager, "
+                    + "java.sql.Connection, java.sql.Statement (PreparedStatement, CallableStatement) ou "
+                    + "javax.sql.DataSource") {
+                @Override
+                public boolean test(JavaClass c) {
+                    return c.isEquivalentTo(DriverManager.class) || c.isAssignableTo(Connection.class)
+                            || c.isAssignableTo(Statement.class) || c.isAssignableTo(DataSource.class);
+                }
+            })
+            .because("tout accès aux données passe par un dépôt Jakarta Data : requêtes paramétrées, échec fermé, "
+                    + "aucune connexion JDBC ouverte à la main");
 }

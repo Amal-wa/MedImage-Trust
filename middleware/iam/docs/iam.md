@@ -10,15 +10,16 @@ PASETO `v4.public` que vérifient api et iam par `AccessTokenVerifier` de core. 
 tn.medimagetrust.iam
 ├── IamApplication           racine de l'hôte iam-host (iam.<domaine>) : émetteur https://iam.<domaine>
 ├── HealthResource           GET /health (sonde https://iam.<domaine>/health du test de fumée)
-├── IamComponents            assemblage (propriétés système, sources JNDI, clés) construit à la première requête
+├── IamComponents            assemblage (propriétés système, unité de persistance iam, clés) construit à la première requête
 ├── IamProducers             AuditSink (audit_log) pour les filtres de core (aucune liste de révocation propre)
 ├── IamSecurityConfiguration filtre de core dans iam : clés locales publiées, audience medimage-iam
 ├── password/   PasswordPolicy (NFKC, longueur, liste NCSC, mots du service), PasswordHasher (Argon2id, PHC)
 ├── mfa/        Totp (RFC 6238), TotpSecretCipher (AES-256-GCM), RecoveryCodes, MfaService (enrôlement)
 ├── throttle/   ThrottlePolicy, MemoryThrottle (IP, identifiants inconnus), ClientAddress
 ├── keys/       SigningKeyProvider, KeySchedule (publication puis activation), KeyStoreSigningKeyProvider (PKCS#12)
-├── store/      Account, IamStore ; jdbc/JdbcIamStore (JDBC simple, sans JPA)
-├── audit/      JdbcAuditSink (table audit_log, format common.audit.AuditChainFormat)
+├── data/       IamPersistence (unité iam hors serveur : CLI, tests), NoJsonFormatMapper
+├── store/      Account, IamStore ; data/ : entités, IamRepository (Jakarta Data), RepositoryIamStore
+├── audit/      data/ : AuditLogEntry, AuditRepository (Jakarta Data), RepositoryAuditSink (audit_log, AuditChainFormat)
 ├── oauth/      OAuthSettings, Pkce, LoginService, TokenIssuer, OAuthService, OAuthError
 ├── rest/       OAuthResource, LogoutResource, ReauthResource, MfaResource, WellKnownResource, HttpSupport
 └── cli/        CreateAccount (outil de création de compte, scripts/iam/create-account.sh)
@@ -163,9 +164,52 @@ Premier jeton signé par une nouvelle clé : événement `KEY_ROTATION` (refus d
 `iam/db/001_iam.sql` : `account`, `auth_code`, `refresh_token`, `recovery_code`, `revoked_token`, fonction
 `iam_purge_expired()` (`SECURITY DEFINER`). Rôles `NOLOGIN` : `iam_owner` (propriétaire), `iam_app` (lecture, mises à
 jour des seules colonnes de connexion, aucun `DELETE`), `iam_admin` (création de compte, rôles), `revocation_reader`
-(api : lecture de `revoked_token`). Sources JNDI : `java:jboss/datasources/MedImageDS` (api) et
-`java:jboss/datasources/MedImageIamDS` (iam, compte membre de `iam_app` et `app_role`), cherchées à la première
-requête : une source absente fait refuser les opérations, sans bloquer le déploiement.
+(api : lecture de `revoked_token`).
+
+### Accès aux données : Jakarta Data
+
+Tout l'accès aux données passe par des dépôts Jakarta Data 1.0 (`@Repository`), dont `hibernate-processor` génère
+l'implémentation à la compilation, sur des entités Jakarta Persistence. Fournisseur : Hibernate ORM de WildFly 42.
+Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
+
+| Composant | Version | Où |
+|---|---|---|
+| Hibernate ORM (WildFly 42.0.0.Final) | 7.4.13.Final | `version.org.hibernate.orm` du BOM `org.wildfly.bom:wildfly-ee` |
+| `hibernate-processor` (build) | 7.4.13.Final | `hibernate.version` du POM parent : toujours égale à celle de WildFly |
+| Jakarta Data (WildFly) | 1.0.2 | `version.jakarta.data` du même BOM (compilation : 1.0.1, apportée par `jakartaee-api` 11.0.0) |
+| Jakarta Persistence (WildFly) | 3.2.0 | `version.jakarta.persistence` du même BOM |
+
+| Dépôt | Entités | Utilisé par |
+|---|---|---|
+| `IamRepository` | `AccountEntity`, `AuthCodeEntity`, `RefreshTokenEntity`, `RecoveryCodeEntity` | `RepositoryIamStore` (WAR et outil CLI) |
+| `AuditRepository` | `AuditLogEntry` | `RepositoryAuditSink` |
+| `RevokedTokenRepository` (core) | `RevokedToken` | `RepositoryTokenRevocationList` (api, filtres d'iam, écriture par iam) |
+
+- **Requêtes.** JDQL paramétrée (`@Query`, `@Find`, `@Insert`). Les protections contre le rejeu sont des
+  `update … where` conditionnels : la seconde transaction attend le verrou de ligne, réévalue la condition et ne
+  modifie rien. Ce que JDQL ne sait pas exprimer passe par la méthode d'accès à la ressource du dépôt
+  (`StatelessSession session()`) : verrou `pg_advisory_xact_lock(hashtext(:key))` de la chaîne d'audit (SQL natif, clé
+  liée) et `insert … on conflict do nothing` de la liste de révocation (HQL). Aucune connexion JDBC ouverte à la main
+  (règle ArchUnit 14).
+- **Une session par opération.** L'implémentation générée est un bean `@Dependent` qui garde une seule
+  `StatelessSession` ; injectée dans un bean `@ApplicationScoped`, elle serait partagée entre les fils de requête.
+  `common.data.DataSessions` construit donc le dépôt généré sur une session neuve (`new IamRepository_(session)`),
+  dans sa propre transaction, puis la ferme.
+- **Unités de persistance** (`META-INF/persistence.xml`, `transaction-type="JTA"`, mêmes sources JNDI qu'avant) :
+  `iam` (`java:jboss/datasources/MedImageIamDS`, compte membre de `iam_app` et `app_role` : écriture) et
+  `revocation` (`java:jboss/datasources/MedImageDS`, compte membre de `revocation_reader` : lecture seule de
+  `revoked_token`, dans api comme dans iam). Les rôles SQL restent distincts. Chaque dépôt nomme son unité
+  (`@Repository(dataStore = …)`).
+- **Schéma.** Géré par les fichiers SQL versionnés (`db/0xx_*.sql`) : `hibernate.hbm2ddl.auto=none` et
+  `jakarta.persistence.schema-generation.database.action=none`. `SchemaValidationTest` valide les entités contre ce
+  schéma sur PostgreSQL 18 (`validate`), avec le compte de chaque application.
+- **Base absente au démarrage.** Dialecte déclaré, `hibernate.boot.allow_jdbc_metadata_access=false` : l'unité se
+  construit sans connexion ; la première requête échoue, et l'opération est refusée (exception, jeton révoqué).
+  Une source de données **non déclarée** dans WildFly, elle, fait échouer le déploiement (dépendance de l'unité) :
+  les deux sources sont créées par `scripts/wildfly/iam-datasources.cli`.
+- **Outil CLI.** `CreateAccount` passe par `RepositoryIamStore`, sur l'unité `iam` décrite par `IamPersistence`
+  (transactions locales). Hibernate et les API Jakarta, fournis par WildFly au WAR, sont copiés dans
+  `iam/target/cli-lib` par `mvn package` ; `scripts/iam/create-account.sh` les ajoute au classpath.
 
 ## Tests
 
@@ -179,8 +223,11 @@ requête : une source absente fait refuser les opérations, sans bloquer le dép
 | `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe |
 | `EndToEndTest` | chaîne complète et tous les refus génériques ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
 | `BypassAttemptsTest` | une méthode par alerte CodeQL `java/user-controlled-bypass` de la PR #27 : paramètres absents, vides, en double, autre casse, compte inconnu ou en attente, second facteur absent, code, verifier, `redirect_uri`, client et cookie modifiés : aucun code ni jeton ; TOTP non consommé par une requête invalide ; code et jeton consommés par un essai faux |
-| `JdbcPostgresTest` (groupe `postgres`) | PostgreSQL 18 réel : droits, anti-rejeu concurrent, codes, familles, révocation, audit chaîné |
-| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13 d'iam |
+| `PostgresRepositoriesTest` (groupe `postgres`) | dépôts Jakarta Data sur PostgreSQL 18 réel, avec les comptes de chaque rôle : droits, anti-rejeu concurrent (8 transactions simultanées), codes, familles, révocation, audit chaîné ; parcours `/oauth` puis `/logout` vu par api |
+| `SchemaValidationTest` (groupe `postgres`) | unités `iam` et `revocation` validées contre le schéma SQL (`validate`) ; une entité fautive fait échouer la validation |
+| `PersistenceXmlTest` | `persistence.xml` d'iam et d'api : unités, JTA, sources JNDI, réglages identiques à `IamPersistence` ; toute `@Entity` du code de production est déclarée |
+| `NoDatabaseAtStartupTest` | base absente : unités construites sans connexion, puis magasin, audit et révocation refusent |
+| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13 et 14 d'iam |
 
 `mvn -B -f middleware/pom.xml -pl iam -am test -Dgroups=postgres` : Testcontainers (`postgres:18`), ou la grappe de
 `MEDIMAGE_TEST_PG_URL` ; sans l'un ni l'autre, les tests sont sautés avec un message (et le job CI échoue).
@@ -191,7 +238,11 @@ SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh`.
 - Découverte CDI, ressource Elytron, sources de données, hôte `iam-host` et scripts `.cli` d'iam sont branchés dans
   `install-wildfly.sh` et vérifiés sur un WildFly 42 réel par le job CD de dev (sondes `https://iam.<domaine>/health`,
   `/.well-known/jwks.json`, métadonnées RFC 8414, 404 croisés entre les hôtes api et iam). Le parcours OAuth complet
-  (connexion, cookies) n'est testé que sans serveur (`EndToEndTest`) et avec PostgreSQL (`JdbcPostgresTest`).
+  (connexion, cookies) n'est testé que sans serveur (`EndToEndTest`) et avec PostgreSQL (`PostgresRepositoriesTest`).
+- Jakarta Data dans WildFly : **non vérifié sur un serveur réel**. Les dépôts, les entités et le schéma sont testés
+  hors serveur (transactions locales, PostgreSQL 18). Restent à voir au premier déploiement : transaction JTA ouverte
+  par `StatelessSession.beginTransaction()`, injection des unités (`@PersistenceUnit`), découverte des dépôts générés,
+  et déploiement sans base.
 - Compteurs par IP et par identifiant inconnu en mémoire : propres à chaque nœud (le dossier ne prévoit qu'un nœud).
 - L'alerte au 20e échec en 1 h (A1B) est calculée par le moteur d'alertes d'api, en mémoire : les échecs écrits par
   iam dans `audit_log` ne l'alimentent pas encore (persistance de la chaîne d'api au prompt 14).

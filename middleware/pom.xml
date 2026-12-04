@@ -44,6 +44,15 @@
     -->
     <testcontainers.version>1.21.4</testcontainers.version>
     <postgresql.version>42.7.15</postgresql.version>
+    <!--
+      Jakarta Data (dépôts) et Jakarta Persistence (entités) : fournisseur de WildFly 42.0.0.Final, Hibernate ORM
+      7.4.13.Final (propriété version.org.hibernate.orm du BOM org.wildfly.bom:wildfly-ee:42.0.0.Final ; Jakarta Data
+      1.0.2, Jakarta Persistence 3.2.0). hibernate-core est « provided » (module org.hibernate de WildFly, ajouté par le
+      sous-système JPA à tout déploiement qui a un persistence.xml) ; hibernate-processor, de la MÊME version, génère à
+      la compilation les implémentations des dépôts (@Repository) et le métamodèle. Les deux versions doivent rester
+      égales à celle de WildFly : à changer ensemble avec scripts/wildfly/versions.properties.
+    -->
+    <hibernate.version>7.4.13.Final</hibernate.version>
   </properties>
 
   <!--
@@ -127,6 +136,12 @@
         <scope>test</scope>
       </dependency>
       <dependency>
+        <groupId>org.hibernate.orm</groupId>
+        <artifactId>hibernate-core</artifactId>
+        <version>${hibernate.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
         <groupId>org.testcontainers</groupId>
         <artifactId>postgresql</artifactId>
         <version>${testcontainers.version}</version>
@@ -172,6 +187,20 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-compiler-plugin</artifactId>
           <version>3.15.0</version>
+          <!--
+            Processeur d'annotations d'Hibernate (dépôts Jakarta Data et métamodèle), seul processeur du build : chemin
+            explicite, car Java 23 et plus n'exécutent plus les processeurs trouvés sur le classpath. Sans effet dans un
+            module sans entité ni dépôt (api).
+          -->
+          <configuration>
+            <annotationProcessorPaths>
+              <path>
+                <groupId>org.hibernate.orm</groupId>
+                <artifactId>hibernate-processor</artifactId>
+                <version>${hibernate.version}</version>
+              </path>
+            </annotationProcessorPaths>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>

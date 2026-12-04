@@ -21,6 +21,11 @@
       <groupId>jakarta.platform</groupId>
       <artifactId>jakarta.jakartaee-api</artifactId>
     </dependency>
+    <!-- Dépôts Jakarta Data : StatelessSession d'Hibernate (méthode d'accès à la ressource). Fourni par WildFly. -->
+    <dependency>
+      <groupId>org.hibernate.orm</groupId>
+      <artifactId>hibernate-core</artifactId>
+    </dependency>
     <!-- BLAKE2b (identifiant de clé PASERK k4.pid) : compile, donc embarqué dans WEB-INF/lib des deux WAR. -->
     <dependency>
       <groupId>org.bouncycastle</groupId>
