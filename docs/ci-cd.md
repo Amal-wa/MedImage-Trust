@@ -7,6 +7,7 @@ flowchart LR
     push["push (toute branche)<br/>PR vers main<br/>lancement manuel"] --> CI
 
     subgraph CI["ci.yml"]
+        mcache["cache Maven<br/>préchargement, seul job<br/>qui enregistre le cache"]
         build["build<br/>clean verify : tests, ArchUnit,<br/>vecteurs NIST, puis tag memory"]
         fournis["fournis<br/>check-fournis.sh"]
         gitleaks["gitleaks<br/>tout l'historique"]
@@ -16,6 +17,7 @@ flowchart LR
         shell["ShellCheck"]
         alint["actionlint<br/>binaire épinglé, somme vérifiée"]
         attack["banc de robustesse<br/>attribution, PSNR, faux positifs"]
+        mcache --> build
         build --> attack
         build --> sbom
     end
@@ -83,7 +85,8 @@ exige avant de lire `skip`), et seul api le réactive.
   (lecture, marquage, copie)` (relevé par l'API GitHub le 01/12/2026 ; le relevé du 29/11/2026 n'avait pas encore
   `corpus réel`). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont produits par
   l'événement `pull_request`, comme avant. `actionlint`, `schéma du journal d'audit (PostgreSQL 18)` et `iam (PostgreSQL)` ne
-  sont pas des checks requis.
+  sont pas des checks requis. `cache Maven (préchargement)` non plus, mais `build` en dépend : s'il échoue, `build` ne
+  s'exécute pas et le check requis reste rouge.
 - **`deploy-dev`** (`cd.yml`, job « dev (runner, ports 80/443) ») : après `workflow_run` du workflow CI réussi sur
   un push vers `main`, et sur chaque `pull_request` **interne** (condition
   `github.event.pull_request.head.repo.full_name == github.repository` : jamais le code d'un fork). Une PR qui casse
@@ -102,28 +105,60 @@ exige avant de lire `skip`), et seul api le réactive.
 Maven Central limite le débit des clients (réponses `429 Too Many Requests`). Les mesures suivantes réduisent le
 nombre de requêtes sans affaiblir l'intégrité des artefacts.
 
-- **Cache** : chaque job qui lance Maven (`build`, `sbom`, `attack-bench`, `corpus`, `deploy-dev`) utilise
-  `actions/setup-java` avec `cache: maven`. La clé est le condensat de tous les `pom.xml` (comportement par défaut de
-  setup-java) ; le cache est restauré au début du job et enregistré à la fin s'il n'existait pas.
-- **Un seul enregistrement par clé** : setup-java n'enregistre le cache que pour le premier job terminé avec cette clé.
-  `sbom`, `attack-bench` et `corpus` dépendent donc de `build` (`needs: build`) : ils restaurent le cache complet de `build`
-  au lieu d'en enregistrer un partiel. Déclarer le plugin CycloneDX dans le `pluginManagement` épingle sa version et
-  permet le préfixe court `cyclonedx:makeAggregateBom`.
-- **Plugins hors de `verify`** : `verify` ne charge ni `exec-maven-plugin` (bancs) ni `cyclonedx-maven-plugin`
-  (`sbom`), qui n'entreraient donc jamais dans le cache enregistré par `build`. Une étape de `build` les charge sans
-  rien produire : `exec:help` et `cyclonedx:makeAggregateBom -Dcyclonedx.skip=true` (CycloneDX n'a pas de goal
-  `help`). Aucun job n'appelle plus `install` (absent de `verify`) : les bancs passent par le réacteur, et `cd.yml`
-  construit les WAR par `package`. Vérifié localement en rejouant `build` sur un dépôt Maven vide : ensuite, le banc
-  d'attaques, `package` et le banc de charge passent **hors ligne** (`-o`) ; `sbom`, qui exige le mode en ligne
-  (« Goal requires online mode »), ne télécharge plus que 2 jars de dépendances que seule la nomenclature complète
-  résout (`jakarta.el-api`, `junit-platform-engine`), contre 47 fichiers sans cache.
-- **Réessais** (`middleware/.mvn/maven.config`) : `-Daether.connector.http.retryHandler.count=5` (défaut 3),
-  `-Daether.connector.http.retryHandler.serviceUnavailable=429,500,502,503,504` et
-  `-Daether.connector.http.retryHandler.interval=5000` (en ms, valeur par défaut rendue explicite). Par défaut, Maven
-  Resolver ne réessaie que `429` et `503` (constantes vérifiées dans `maven-resolver-api` 1.9.27, livré avec
-  Maven 3.9.13). Attente avant l'essai n (lue dans le code de `HttpTransporter` du même jar) : la valeur de l'en-tête
-  `Retry-After` si le serveur l'envoie, sinon n × `interval`, soit 5, 10, 15, 20 puis 25 s ; au-delà de `intervalMax`
-  (300 s par défaut), l'essai est abandonné.
+- **Cause des échecs du 02/12/2026** (journaux des runs) : la clé du cache était le condensat des `pom.xml`, commun à
+  tous les jobs, et `actions/setup-java` (`cache: maven`) enregistre le cache du **premier job terminé**. Dans le run CI
+  de 07:51 sur `main`, `iam (PostgreSQL)` (`-pl iam -am test` : ni `clean`, ni `jar`, ni `war`) a fini en premier et a
+  enregistré le cache ; `build` a reçu « Unable to reserve cache ». Tous les jobs suivants ont restauré ce cache
+  incomplet et retéléchargé `maven-clean-plugin`, `maven-jar-plugin` et `maven-war-plugin` : `429` dans `deploy-dev`.
+  Les réessais ont bien eu lieu (5, 10, 15, 20 puis 25 s, soit les 76 s mesurées sur le module `core`) ; Maven Central
+  refusait encore.
+- **Un seul cache, un seul job qui l'enregistre** (`.github/actions/maven-cache`, action commune à la CI et au CD) :
+  - Clé unique, calculée dans l'action : `maven-<OS>-<condensat>` des `pom.xml`, de `middleware/.mvn/`, de
+    `scripts/ci/maven-preload.sh` et de l'action elle-même. Chemin : `~/.m2/repository`.
+  - Job `maven-cache` (« cache Maven (préchargement) ») de `ci.yml` : si la clé n'a pas de cache, il précharge tout,
+    puis enregistre (`actions/cache/save`). Il n'enregistre qu'après un préchargement réussi.
+  - Les jobs Maven (`build`, `iam-postgres`, `sbom`, `attack-bench`, `corpus`, `deploy-dev`) ne font que restaurer
+    (`actions/cache/restore`) : aucun ne peut plus enregistrer un cache partiel. Ceux de la CI dépendent de
+    `maven-cache` (directement ou par `build`). Si le cache manque malgré tout (`deploy-dev` d'une PR qui change un POM,
+    lancé avant la fin de la CI), le job lance lui-même le préchargement, sans enregistrer.
+  - `setup-java` n'a plus `cache: maven`, et affiche la progression (`show-download-progress: true`). Sinon il ajoute
+    `-ntp` à `MAVEN_ARGS`, qui masque les lignes « Downloading from » : un téléchargement passerait inaperçu.
+- **Préchargement** (`scripts/ci/maven-preload.sh`) :
+  1. `dependency:go-offline` : dépendances de tous les modules et plugins du build, déclarés ou liés au cycle de vie.
+  2. `clean verify -Dgroups=prechargement-aucun-test` : le cycle de vie complet sans exécuter de test. Il charge ce
+     que les plugins ne résolvent qu'à l'exécution, comme le fournisseur JUnit Platform de surefire. Les profils
+     `groupes-explicites` d'api et d'iam (activés par `-Dgroups`) n'ajoutent pas de plugin.
+  3. `cyclonedx:makeAggregateBom` et `exec:help` : plugins appelés par leur préfixe, hors du cycle de vie.
+- **Hors ligne** : ensuite, chaque commande Maven des jobs tourne avec `-o`. Un artefact absent du cache fait échouer
+  le job ; aucun téléchargement depuis Maven Central n'a lieu pendant les tests. Seule exception : `sbom`, car
+  `cyclonedx:makeAggregateBom` refuse le mode hors ligne (« Goal requires online mode ») ; le préchargement l'a déjà
+  exécuté, donc rien n'est téléchargé.
+- **Versions de plugins épinglées** (`pluginManagement` de `middleware/pom.xml`) : `clean` 3.2.0, `resources` 3.4.0,
+  `compiler` 3.15.0, `jar` 3.5.0, `install` et `deploy` 3.1.4, `site` 3.12.1, `dependency` 3.7.0. Ce sont les
+  versions que lient Maven 3.9.13 (poste) et 3.9.15 (runners), relevées dans `default-bindings.xml` de `maven-core` et
+  dans le super-POM de `maven-model-builder`. Sans elles, une mise à jour de Maven sur les runners changerait les plugins
+  utilisés sans changer la clé du cache. `surefire`, `war`, `exec` et `cyclonedx` étaient déjà épinglés.
+- **Réessais** (`middleware/.mvn/maven.config`) :
+  - `-Daether.connector.http.retryHandler.count=8` (défaut 3) ;
+  - `-Daether.connector.http.retryHandler.serviceUnavailable=429,500,502,503,504` (défaut `429,503`) ;
+  - `-Daether.connector.http.retryHandler.interval=10000` (en ms, défaut 5000) ;
+  - `-Daether.connector.http.retryHandler.intervalMax=300000` (en ms, valeur par défaut rendue explicite).
+
+  Noms vérifiés dans `maven-resolver-api` 1.9.27 (classe `ConfigurationProperties`). Les runners ont Maven 3.9.15
+  (`mvn -v`, première étape de l'action de cache). Maven 3.9.13 (poste) et 3.9.15 livrent tous deux Maven
+  Resolver 1.9.27 (propriété `resolverVersion` du POM `org.apache.maven:maven:3.9.15`) : mêmes noms.
+
+  Attente avant l'essai n, lue dans le code de `HttpTransporter` (`maven-resolver-transport-http` 1.9.27) : la valeur de
+  l'en-tête `Retry-After` si le serveur l'envoie, sinon n × `interval`. Cela donne 10, 20, 30… puis 80 s, soit 6 min au
+  plus par fichier. Si l'attente dépasse `intervalMax`, le résolveur abandonne.
+- **Vérifier qu'aucun job Maven ne télécharge** (PowerShell). Le premier run d'une nouvelle clé télécharge dans
+  `cache Maven (préchargement)` seulement ; les runs suivants doivent afficher 0 :
+
+  ```powershell
+  gh run list --workflow CI --branch <branche> --event pull_request --status completed --limit 2 --json databaseId --jq '.[].databaseId' | ForEach-Object { $n = (gh run view $_ --log | Select-String -Pattern '^(cache Maven|build|iam \(PostgreSQL\)|SBOM CycloneDX|banc de robustesse|corpus r.el)\t.*Downloading from').Count; "run ${_} : $n ligne(s) Downloading from" }
+  ```
+
+  Même contrôle pour `deploy-dev` : `--workflow CD` et le motif `'^dev \(runner.*Downloading from'`.
 - **Sommes de contrôle strictes** (`--strict-checksums`, équivalent de `-C`) : par défaut, un condensat faux ne produit
   qu'un avertissement et l'artefact est installé quand même. Vérifié localement avec un dépôt `file://` dont le `.sha1`
   est faux : sous `middleware/`, le build échoue ; hors du projet (politique par défaut), il se poursuit et le jar est

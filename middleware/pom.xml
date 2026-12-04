@@ -150,6 +150,54 @@
   <build>
     <pluginManagement>
       <plugins>
+        <!--
+          Plugins liés au cycle de vie par défaut, épinglés aux versions que lie Maven 3.9.13 (poste) et 3.9.15 (runners),
+          relevées dans default-bindings.xml de maven-core et dans le super-POM de maven-model-builder. Sans version
+          ici, une mise à jour de Maven sur les runners changerait les plugins chargés sans changer les POM, donc sans
+          changer la clé du cache Maven (.github/actions/maven-cache) : le cache restauré n'aurait plus les bons plugins
+          et chaque job les retéléchargerait depuis Maven Central (échecs 429). maven-dependency-plugin sert au
+          préchargement (scripts/ci/maven-preload.sh).
+        -->
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-clean-plugin</artifactId>
+          <version>3.2.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-resources-plugin</artifactId>
+          <version>3.4.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-compiler-plugin</artifactId>
+          <version>3.15.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-jar-plugin</artifactId>
+          <version>3.5.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-install-plugin</artifactId>
+          <version>3.1.4</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-deploy-plugin</artifactId>
+          <version>3.1.4</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-site-plugin</artifactId>
+          <version>3.12.1</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-dependency-plugin</artifactId>
+          <version>3.7.0</version>
+        </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
