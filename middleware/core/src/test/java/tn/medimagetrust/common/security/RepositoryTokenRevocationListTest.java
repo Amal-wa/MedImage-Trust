@@ -54,6 +54,18 @@ class RepositoryTokenRevocationListTest {
         for (String jti : new String[] {null, "", "court", "A".repeat(65), "jti avec espace 0000", "jti';DROP--0000"}) {
             assertTrue(list.isRevoked(jti), String.valueOf(jti));
             assertThrows(IllegalArgumentException.class, () -> list.revoke(jti, Instant.now()));
+            assertThrows(IllegalArgumentException.class, () -> list.markUsed(jti, Instant.now()));
         }
+    }
+
+    @Test
+    @DisplayName("Usage unique (markUsed) : base injoignable ou unité absente → exception (code ou rafraîchissement refusé)")
+    void markUsedFailsClosed() {
+        RepositoryTokenRevocationList down = new RepositoryTokenRevocationList(
+                RepositoryTokenRevocationListTest::broken);
+        assertThrows(IllegalStateException.class, () -> down.markUsed("AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+        assertThrows(IllegalStateException.class,
+                () -> new RepositoryTokenRevocationList().markUsed("AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+        assertThrows(IllegalArgumentException.class, () -> down.markUsed("AAAAAAAAAAAAAAAAAAAAAA", null));
     }
 }

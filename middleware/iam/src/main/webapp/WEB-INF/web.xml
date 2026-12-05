@@ -3,6 +3,11 @@
   Active le filtre de rôles de RESTEasy : @RolesAllowed, @PermitAll et @DenyAll sont appliqués d'après le
   SecurityContext installé par AuthenticationFilter (module core, jeton PASETO v4.public). Une requête sans jeton
   vers une méthode @RolesAllowed reçoit 401 (WebApplicationExceptionMapper de core).
+
+  iam est sans état : aucune session HTTP. NoHttpSessionFilter, sur toutes les requêtes et tous les types de
+  répartition, rend la création d'une session impossible (getSession lève, aucun cookie JSESSIONID) ; la
+  configuration de session ci-dessous est réduite au minimum au cas où une bibliothèque en demanderait une malgré
+  tout : suivi par cookie seulement (jamais d'identifiant dans l'URL), cookie Secure et HttpOnly, durée d'une minute.
 -->
 <web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -13,4 +18,28 @@
     <param-name>resteasy.role.based.security</param-name>
     <param-value>true</param-value>
   </context-param>
+
+  <filter>
+    <filter-name>sans-session</filter-name>
+    <filter-class>tn.medimagetrust.iam.web.NoHttpSessionFilter</filter-class>
+    <async-supported>true</async-supported>
+  </filter>
+  <filter-mapping>
+    <filter-name>sans-session</filter-name>
+    <url-pattern>/*</url-pattern>
+    <dispatcher>REQUEST</dispatcher>
+    <dispatcher>FORWARD</dispatcher>
+    <dispatcher>INCLUDE</dispatcher>
+    <dispatcher>ERROR</dispatcher>
+    <dispatcher>ASYNC</dispatcher>
+  </filter-mapping>
+
+  <session-config>
+    <session-timeout>1</session-timeout>
+    <cookie-config>
+      <http-only>true</http-only>
+      <secure>true</secure>
+    </cookie-config>
+    <tracking-mode>COOKIE</tracking-mode>
+  </session-config>
 </web-app>

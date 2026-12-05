@@ -36,6 +36,8 @@ import java.util.regex.Pattern;
  * @param amr      méthodes d'authentification ({@code pwd}, {@code otp}…)
  * @param fph      condensat de l'empreinte anti-vol (SHA-256 en base64url du cookie {@code __Secure-Fgp})
  * @param etab     établissement (attribut ABAC ; null si absent)
+ * @param fam      famille de jetons d'iam (connexion) à laquelle appartient le jeton : un jeton dont la famille est
+ *                 inscrite dans la liste de révocation est refusé ({@link AccessTokenVerifier}) ; null si absent
  */
 public record AccessTokenClaims(
         String iss,
@@ -49,20 +51,34 @@ public record AccessTokenClaims(
         Instant authTime,
         List<String> amr,
         String fph,
-        String etab) {
+        String etab,
+        String fam) {
 
     /** Taille maximale d'un message de jeton lu. */
     static final int MAX_BYTES = 4096;
 
     private static final Pattern PSEUDONYM = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
 
+    /** Identifiant de famille : même forme qu'un {@code jti} de la liste de révocation. */
+    private static final Pattern FAMILY = Pattern.compile("[A-Za-z0-9_-]{16,64}");
+
     public AccessTokenClaims {
         if (sub == null || !PSEUDONYM.matcher(sub).matches()) {
             throw new IllegalArgumentException("sub doit être un identifiant pseudonyme");
         }
+        if (fam != null && !FAMILY.matcher(fam).matches()) {
+            throw new IllegalArgumentException("fam invalide");
+        }
         aud = aud == null ? List.of() : List.copyOf(aud);
         roles = roles == null ? List.of() : List.copyOf(roles);
         amr = amr == null ? List.of() : List.copyOf(amr);
+    }
+
+    /** Revendications sans famille (jetons émis hors d'une connexion OAuth, tests). */
+    public AccessTokenClaims(String iss, String sub, List<String> aud, Instant iat, Instant nbf, Instant exp,
+                             String jti, List<String> roles, Instant authTime, List<String> amr, String fph,
+                             String etab) {
+        this(iss, sub, aud, iat, nbf, exp, jti, roles, authTime, amr, fph, etab, null);
     }
 
     /**
@@ -84,7 +100,8 @@ public record AccessTokenClaims(
                 optionalInstant(StrictJson.optionalString(o, "auth_time")),
                 StrictJson.stringList(o, "amr"),
                 StrictJson.optionalString(o, "fph"),
-                StrictJson.optionalString(o, "etab"));
+                StrictJson.optionalString(o, "etab"),
+                StrictJson.optionalString(o, "fam"));
     }
 
     /** Message JSON compact (émission par iam, tests). Les dates sont tronquées à la seconde. */
@@ -109,6 +126,9 @@ public record AccessTokenClaims(
         }
         if (etab != null) {
             b.add("etab", etab);
+        }
+        if (fam != null) {
+            b.add("fam", fam);
         }
         return b.build().toString().getBytes(StandardCharsets.UTF_8);
     }

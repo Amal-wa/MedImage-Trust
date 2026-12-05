@@ -3,6 +3,7 @@ package tn.medimagetrust.iam.throttle;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import tn.medimagetrust.iam.testsupport.InMemoryThrottleStore;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -57,17 +58,20 @@ class ThrottleTest {
     }
 
     @Test
-    @DisplayName("Par adresse : une IP bloquée ne bloque pas les autres ; succès : la clé est oubliée")
-    void memoryThrottle() {
-        MemoryThrottle m = new MemoryThrottle();
+    @DisplayName("Par adresse : une IP bloquée ne bloque pas les autres, ni le même texte dans l'autre portée ; "
+            + "succès : la clé est remise à zéro")
+    void sharedThrottleStore() {
+        ThrottleStore m = new InMemoryThrottleStore();
         for (int i = 0; i < 5; i++) {
-            m.failure("192.0.2.1", T0);
+            m.failure(ThrottleStore.Scope.IP, "192.0.2.1", T0);
         }
-        assertEquals(Duration.ofMinutes(1), m.waitRemaining("192.0.2.1", T0).orElseThrow());
-        assertTrue(m.waitRemaining("192.0.2.2", T0).isEmpty(), "autre adresse");
-        assertTrue(m.waitRemaining("192.0.2.1", T0.plus(Duration.ofSeconds(61))).isEmpty(), "attente écoulée");
-        m.success("192.0.2.1");
-        assertTrue(m.waitRemaining("192.0.2.1", T0).isEmpty());
+        assertEquals(Duration.ofMinutes(1), m.waitRemaining(ThrottleStore.Scope.IP, "192.0.2.1", T0).orElseThrow());
+        assertTrue(m.waitRemaining(ThrottleStore.Scope.IP, "192.0.2.2", T0).isEmpty(), "autre adresse");
+        assertTrue(m.waitRemaining(ThrottleStore.Scope.LOGIN, "192.0.2.1", T0).isEmpty(), "autre portée");
+        assertTrue(m.waitRemaining(ThrottleStore.Scope.IP, "192.0.2.1", T0.plus(Duration.ofSeconds(61))).isEmpty(),
+                "attente écoulée");
+        m.success(ThrottleStore.Scope.IP, "192.0.2.1");
+        assertTrue(m.waitRemaining(ThrottleStore.Scope.IP, "192.0.2.1", T0).isEmpty());
     }
 
     @Test

@@ -32,7 +32,8 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises (prompt 13), domaine du cookie d'empreinte |
 | `wildfly/iam-keys.cli` | ressource Elytron `key-store=medimage-iam-keys` (PKCS#12 : clés Ed25519 et clé AES du TOTP) ; mot de passe passé par le fichier temporaire de `install-wildfly.sh`, comme pour `tls.cli` |
 | `wildfly/iam-datasources.cli` | pilote `postgresql` (module `org.postgresql`) et sources `MedImageDS` (api et filtres de core : lecture de `revoked_token`) et `MedImageIamDS` (iam) ; mots de passe par le fichier temporaire |
-| `wildfly/iam-rotate-key.sh <magasin> [--init]` | rotation de la clé de signature : publiée tout de suite, active dans 10 min (tous les 30 jours, dossier v2.6 §8.2) |
+| `wildfly/iam-rotate-key.sh <magasin> [--init]` | rotation des clés d'iam (signature Ed25519 et clé symétrique `v4.local` des codes et jetons de rafraîchissement) : publiées tout de suite, actives dans 10 min (tous les 30 jours, dossier v2.6 §8.2) ; travaille sur une copie du magasin, inscrit l'événement `KEY_ROTATION` dans l'audit d'iam (`IAM_JDBC_URL`, `IAM_DB_USER`, `IAM_DB_PASSWORD_FILE`, `PG_JDBC_JAR`), puis remplace le magasin ; tout échec le laisse inchangé. `--init` : premier magasin, sans audit |
+| `wildfly/iam-migrate-keys.sh <magasin>` | migration **idempotente** d'un magasin de clés d'iam antérieur à iam sans état : ajoute seulement la clé symétrique `mit-local-…` et la clé HMAC `mit-throttle-hmac` qui manquent (clés de signature et du TOTP inchangées), un `KEY_ROTATION` par clé ajoutée, renommage atomique ; magasin complet : rien, sans base. Appelée par `install-wildfly.sh` et `deploy.sh` (fonction `migrate_iam_keys`) avant le test de fumée ; audit impossible : magasin inchangé, arrêt |
 | `iam/create-account.sh` | création d'un compte iam (premier administrateur) : mots de passe saisis au clavier, TOTP obligatoire à la première connexion |
 | `dev/iam-keys.sh`, `dev/iam-keys.ps1` | magasin de clés d'iam de **développement** dans `.dev/iam/` (ignoré par git, vérifié avant d'écrire) |
 | `wildfly/dev.properties`, `prod.properties` | toutes les propriétés des `.cli` ; en prod, `@MIT_DOMAIN@` est remplacé à l'exécution |
@@ -44,7 +45,7 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec, avec son test de fumée |
 | `prod/smoke-public.sh <domaine>` | test de fumée de prod par internet (runner ou poste), tableau markdown des résultats |
 | `install-wildfly.sh <env>` | installation et configuration complète |
-| `deploy.sh <env>` | déploiement des WAR et de la PWA, rechargement, test de fumée |
+| `deploy.sh <env>` | migration du magasin de clés d'iam si besoin, déploiement des WAR et de la PWA, rechargement, test de fumée |
 | `update-wildfly.sh <env>` | mise à jour automatique de WildFly, avec retour arrière |
 | `check-fournis.sh` | échoue si un script de `wildfly/fournis/` a changé (CI) |
 | `ci/maven-preload.sh` | précharge le dépôt Maven local pour le cache commun de la CI et du CD (`.github/actions/maven-cache`) : ensuite, les jobs Maven tournent hors ligne ; voir [`docs/ci-cd.md`](../docs/ci-cd.md) |

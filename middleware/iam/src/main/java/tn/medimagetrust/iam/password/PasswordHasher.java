@@ -90,7 +90,9 @@ public final class PasswordHasher {
 
     /**
      * Nombre de calculs Argon2id faits par cet objet depuis sa construction (vérifications factices comprises) :
-     * permet de prouver qu'un refus de longueur n'en déclenche aucun.
+     * permet de prouver qu'un refus de longueur n'en déclenche aucun. <b>Lu par les tests seulement</b> : aucun code de
+     * production ne le lit, il n'a aucun effet sur une décision ; compteur propre à l'objet (pas un état de session ni
+     * de connexion), sans conséquence quand plusieurs instances d'iam tournent.
      */
     public long computations() {
         return computations.get();

@@ -9,6 +9,7 @@ import tn.medimagetrust.iam.archfixture.IamToDicom;
 import tn.medimagetrust.iam.archfixture.IamToFuturePackage;
 import tn.medimagetrust.iam.archfixture.IamManualJdbc;
 import tn.medimagetrust.iam.archfixture.IamToStego;
+import tn.medimagetrust.iam.archfixture.IamUsesHttpSession;
 import tn.medimagetrust.reporting.IamArchFixtureFuturePackage;
 import tn.medimagetrust.stego.IamArchFixtureStego;
 
@@ -68,6 +69,23 @@ class IamArchitectureRuleSelfTest {
     @DisplayName("Règle 6 : les classes de production d'iam, qui ne dépendent que de core, sont acceptées")
     void iamProductionClassesAccepted() {
         IamArchitectureTest.R6_IAM_NE_DEPEND_PAS_DE_API.check(new ClassFileImporter()
+                .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .importPackages("tn.medimagetrust"));
+    }
+
+    @Test
+    @DisplayName("Règle 15 : une classe d'iam qui demande une session HTTP est détectée")
+    void httpSessionIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(IamUsesHttpSession.class);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> IamArchitectureTest.R15_SANS_SESSION_HTTP.check(fixture));
+        assertTrue(e.getMessage().contains("getSession"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("Règle 15 : le code de production d'iam et de core, filtre sans session compris, est accepté")
+    void productionHasNoHttpSession() {
+        IamArchitectureTest.R15_SANS_SESSION_HTTP.check(new ClassFileImporter()
                 .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
                 .importPackages("tn.medimagetrust"));
     }

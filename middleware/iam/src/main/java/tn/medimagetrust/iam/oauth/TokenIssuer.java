@@ -1,11 +1,5 @@
 package tn.medimagetrust.iam.oauth;
 
-import tn.medimagetrust.common.audit.Audit;
-import tn.medimagetrust.common.audit.AuditEvent;
-import tn.medimagetrust.common.audit.AuditEventType;
-import tn.medimagetrust.common.audit.AuditOutcome;
-import tn.medimagetrust.common.audit.AuditSink;
-import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.common.security.FingerprintCookie;
 import tn.medimagetrust.common.token.AccessTokenClaims;
 import tn.medimagetrust.common.token.AccessTokenVerifier;
@@ -21,18 +15,18 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.function.Supplier;
 
 /**
  * Émission des jetons d'accès PASETO {@code v4.public} : signés par la clé courante ({@link SigningKeyProvider}),
  * pied {@code {"kid": paserkId}} ({@link Footer}), revendications de {@link AccessTokenClaims} : {@code iss},
  * {@code sub} pseudonyme (uuid du compte), {@code aud} ({@code medimage-api} et {@code medimage-iam}), {@code iat},
  * {@code nbf}, {@code exp ≤ iat + 5 min}, {@code jti} aléatoire de 128 bits, {@code roles}, {@code auth_time},
- * {@code amr}, {@code fph} (empreinte d'un cookie {@code __Secure-Fgp} neuf) et {@code etab}.
+ * {@code amr}, {@code fph} (empreinte d'un cookie {@code __Secure-Fgp} neuf), {@code etab} et {@code fam} (famille de
+ * la connexion : un rejeu ou une déconnexion l'inscrit dans la liste de révocation, et le jeton est refusé).
  *
- * <p><b>Rotation.</b> Quand la clé courante change, un événement {@code KEY_ROTATION} est écrit avant le premier
- * jeton signé par la nouvelle clé ; si l'audit échoue, aucun jeton n'est émis (échec fermé).</p>
+ * <p><b>Sans état.</b> Aucun souvenir de la clé précédente : l'événement {@code KEY_ROTATION} est écrit par le script
+ * de rotation ({@code scripts/wildfly/iam-rotate-key.sh}, outil {@code iam.cli.RecordKeyRotation}) avant que la
+ * nouvelle clé n'entre dans le magasin. Un journal tenu par une instance serait faux à plusieurs instances.</p>
  */
 public final class TokenIssuer {
 
@@ -46,25 +40,24 @@ public final class TokenIssuer {
 
     private final OAuthSettings settings;
     private final SigningKeyProvider keys;
-    private final Supplier<Optional<AuditSink>> audit;
     private final Clock clock;
     private final SecureRandom random;
-    private volatile String lastKey;
 
-    public TokenIssuer(OAuthSettings settings, SigningKeyProvider keys, Supplier<Optional<AuditSink>> audit,
-                       Clock clock, SecureRandom random) {
+    public TokenIssuer(OAuthSettings settings, SigningKeyProvider keys, Clock clock, SecureRandom random) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.keys = Objects.requireNonNull(keys, "keys");
-        this.audit = Objects.requireNonNull(audit, "audit");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.random = Objects.requireNonNull(random, "random");
     }
 
-    /** Jeton d'accès pour le compte, avec l'instant et les méthodes de la dernière authentification forte. */
-    public Issued issue(Account account, Instant authTime, List<String> amr) {
+    /**
+     * Jeton d'accès pour le compte, avec l'instant et les méthodes de la dernière authentification forte.
+     *
+     * @param family famille de la connexion ({@code fam}), ou null
+     */
+    public Issued issue(Account account, Instant authTime, List<String> amr, String family) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         SigningKeyProvider.SigningKey key = keys.current(now);
-        recordRotation(key.paserkId());
         Instant exp = now.plus(settings.accessTtl());
         if (exp.isAfter(now.plus(AccessTokenVerifier.MAX_LIFETIME))) {
             throw new IllegalStateException("Durée de vie du jeton trop longue");
@@ -73,7 +66,7 @@ public final class TokenIssuer {
         FingerprintCookie.Fingerprint fingerprint = FingerprintCookie.generate();
         AccessTokenClaims claims = new AccessTokenClaims(settings.issuer(), account.id().toString(),
                 settings.audiences(), now, now, exp, jti, account.roles(), authTime, amr, fingerprint.hash(),
-                account.etab());
+                account.etab(), family);
         String token = PasetoV4Public.sign(claims.toJson(), new Footer(key.paserkId()).toBytes(),
                 AccessTokenVerifier.IMPLICIT_ASSERTION, key.privateKey());
         return new Issued(token, jti, exp, fingerprint.cookieValue());
@@ -84,18 +77,5 @@ public final class TokenIssuer {
         byte[] b = new byte[bytes];
         random.nextBytes(b);
         return Base64Url.encode(b);
-    }
-
-    private synchronized void recordRotation(String paserkId) {
-        if (paserkId.equals(lastKey)) {
-            return;
-        }
-        boolean written = Audit.record(audit.get(), AuditEvent.of(AuditEventType.KEY_ROTATION, "system", null,
-                AuditOutcome.SUCCESS, lastKey == null ? "key_loaded" : "key_activated", clock));
-        if (!written) {
-            throw new IllegalStateException("Rotation de clé non auditée : émission refusée");
-        }
-        SafeLog.info("Clé de signature des jetons active : {0}", paserkId);
-        lastKey = paserkId;
     }
 }

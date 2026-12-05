@@ -5,7 +5,8 @@
 #   MIT_DOMAIN=<domaine> bash /opt/medimage/releases/<sha>/scripts/prod/activate.sh <sha>
 #
 # Disposition :
-#   /opt/medimage/releases/<sha>/   scripts/ et middleware/{api,iam}/target/*.war de la version <sha>
+#   /opt/medimage/releases/<sha>/   scripts/, middleware/{api,iam}/target/*.war et middleware/iam/target/cli-lib/
+#                                   (outil de migration du magasin de clés d'iam) de la version <sha>
 #   /opt/medimage/current           lien vers la version active
 #   /opt/medimage/previous          lien vers la version active avant la dernière bascule (retour arrière)
 #
@@ -62,6 +63,8 @@ main() {
     api_war="${TARGET}/middleware/api/target/api-1.0.war"
     iam_war="${TARGET}/middleware/iam/target/iam-1.0.war"
     [[ -f "$api_war" && -f "$iam_war" ]] || die "version incomplète : WAR absent dans $TARGET"
+    compgen -G "${TARGET}/middleware/iam/target/cli-lib/hibernate-core-*.jar" > /dev/null \
+        || die "version incomplète : bibliothèques de l'outil d'iam (cli-lib) absentes dans $TARGET"
     [[ -x "${MIT_BASE}/wildfly/bin/jboss-cli.sh" ]] || die "WildFly absent : lancer d'abord install-wildfly.sh prod"
 
     old="$(readlink -f "$CURRENT" 2>/dev/null || true)"

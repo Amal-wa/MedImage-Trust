@@ -4,6 +4,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tn.medimagetrust.common.log.SafeLog;
 
 import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -32,8 +33,21 @@ import java.util.function.Function;
  * <ul>
  *   <li>une entrée {@code PrivateKeyEntry} Ed25519 par clé de signature, alias {@code mit-sign-<activation>}
  *       ({@link KeySchedule}) ;</li>
- *   <li>une entrée {@code SecretKeyEntry} AES-256, alias {@value #TOTP_ALIAS}, pour le secret TOTP.</li>
+ *   <li>une entrée {@code SecretKeyEntry} de 256 bits par clé symétrique des jetons {@code v4.local} (code
+ *       d'autorisation, jeton de rafraîchissement), alias {@code mit-local-<activation>} ({@link LocalKeySchedule}) ;
+ *       seuls ses 32 octets servent (l'algorithme {@code AES} inscrit par keytool n'est qu'une étiquette) ;</li>
+ *   <li>une entrée {@code SecretKeyEntry} AES-256, alias {@value #TOTP_ALIAS}, pour le secret TOTP ;</li>
+ *   <li>une entrée {@code SecretKeyEntry} de 256 bits, alias {@value #THROTTLE_ALIAS}, clé HMAC-SHA256 des compteurs
+ *       de ralentissement ({@code login_throttle}) : adresse IP et identifiant pseudonymisés par clé.</li>
  * </ul>
+ *
+ * <p>Clé symétrique et clé HMAC absentes d'un magasin créé avant iam sans état : ajoutées par
+ * {@code scripts/wildfly/iam-migrate-keys.sh} ({@code iam.cli.MigrateKeyStore}), à l'installation et à chaque
+ * déploiement.</p>
+ *
+ * <p><b>Plusieurs instances.</b> Ce qui est gardé en mémoire (le magasin lu et l'instant du dernier contrôle) n'est
+ * qu'un cache de configuration, relu depuis le fichier commun : deux instances qui lisent le même magasin ont les
+ * mêmes clés, et aucune n'a d'information que l'autre n'a pas.</p>
  *
  * <p>Chemin : propriété système {@value #PATH_PROPERTY}. Mot de passe : variable d'environnement
  * {@value #PASSWORD_ENV}, la même que la {@code credential-reference} de la ressource Elytron ; jamais dans un fichier
@@ -45,7 +59,7 @@ import java.util.function.Function;
  * dans le journal sans aucun détail sur les clés.</p>
  */
 @ApplicationScoped
-public class KeyStoreSigningKeyProvider implements SigningKeyProvider {
+public class KeyStoreSigningKeyProvider implements SigningKeyProvider, LocalKeyProvider {
 
     /** Propriété système : chemin du magasin PKCS#12. */
     public static final String PATH_PROPERTY = "medimage.iam.keystore.path";
@@ -53,10 +67,15 @@ public class KeyStoreSigningKeyProvider implements SigningKeyProvider {
     public static final String PASSWORD_ENV = "MEDIMAGE_IAM_KEYSTORE_PASSWORD";
     /** Alias de la clé AES du TOTP. */
     public static final String TOTP_ALIAS = "mit-totp-aes";
+    /** Alias de la clé HMAC-SHA256 des compteurs de ralentissement. */
+    public static final String THROTTLE_ALIAS = "mit-throttle-hmac";
+    /** Algorithme de la clé de ralentissement (seuls ses 32 octets comptent, quelle que soit l'étiquette). */
+    public static final String THROTTLE_ALGORITHM = "HmacSHA256";
     /** Intervalle minimal entre deux contrôles du fichier. */
     static final int RELOAD_SECONDS = 10;
 
-    private record Loaded(FileTime modified, KeySchedule schedule, SecretKey totpKey) {
+    private record Loaded(FileTime modified, KeySchedule schedule, LocalKeySchedule local, SecretKey totpKey,
+                          SecretKey throttleKey) {
     }
 
     private final Function<String, String> properties;
@@ -95,10 +114,30 @@ public class KeyStoreSigningKeyProvider implements SigningKeyProvider {
     }
 
     @Override
+    public LocalKey currentLocal(Instant now) {
+        return load().local().current(now)
+                .orElseThrow(() -> new IllegalStateException("Aucune clé symétrique active"));
+    }
+
+    @Override
+    public Optional<LocalKey> findLocal(String localKeyId, Instant now) {
+        return localKeyId == null ? Optional.empty() : load().local().accepted(localKeyId, now);
+    }
+
+    @Override
     public SecretKey totpKey() {
         SecretKey k = load().totpKey();
         if (k == null) {
             throw new IllegalStateException("Clé AES du TOTP absente du magasin");
+        }
+        return k;
+    }
+
+    @Override
+    public SecretKey throttleKey() {
+        SecretKey k = load().throttleKey();
+        if (k == null) {
+            throw new IllegalStateException("Clé HMAC de ralentissement absente du magasin");
         }
         return k;
     }
@@ -126,6 +165,8 @@ public class KeyStoreSigningKeyProvider implements SigningKeyProvider {
             }
             Loaded fresh = read(path, password.toCharArray(), modified);
             loaded = fresh;
+            SafeLog.info("Magasin de clés d'iam chargé : {0} clé(s) de signature, {1} clé(s) symétrique(s)",
+                    fresh.schedule().entries().size(), fresh.local().entries().size());
             return fresh;
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             loaded = null;
@@ -141,11 +182,25 @@ public class KeyStoreSigningKeyProvider implements SigningKeyProvider {
         }
         KeyStore.PasswordProtection protection = new KeyStore.PasswordProtection(password);
         List<KeySchedule.Entry> entries = new ArrayList<>();
+        List<LocalKeySchedule.Entry> local = new ArrayList<>();
         SecretKey totp = null;
+        SecretKey throttle = null;
         try {
             for (String alias : Collections.list(ks.aliases())) {
                 Optional<Instant> activation = KeySchedule.activation(alias);
-                if (activation.isPresent() && ks.isKeyEntry(alias)) {
+                Optional<Instant> localActivation = LocalKeySchedule.activation(alias);
+                if (localActivation.isPresent()) {
+                    KeyStore.Entry entry = ks.getEntry(alias, protection);
+                    if (entry instanceof KeyStore.SecretKeyEntry s) {
+                        byte[] raw = s.getSecretKey().getEncoded();
+                        if (raw != null && raw.length == 32) {
+                            local.add(LocalKeySchedule.Entry.of(raw, localActivation.get()));
+                        }
+                        if (raw != null) {
+                            Arrays.fill(raw, (byte) 0);
+                        }
+                    }
+                } else if (activation.isPresent() && ks.isKeyEntry(alias)) {
                     Key key = ks.getKey(alias, password);
                     Certificate cert = ks.getCertificate(alias);
                     if (key instanceof PrivateKey priv && cert != null && isEd25519(cert.getPublicKey())) {
@@ -156,12 +211,23 @@ public class KeyStoreSigningKeyProvider implements SigningKeyProvider {
                     if (entry instanceof KeyStore.SecretKeyEntry s) {
                         totp = s.getSecretKey();
                     }
+                } else if (THROTTLE_ALIAS.equals(alias)) {
+                    KeyStore.Entry entry = ks.getEntry(alias, protection);
+                    if (entry instanceof KeyStore.SecretKeyEntry s) {
+                        byte[] raw = s.getSecretKey().getEncoded();
+                        if (raw != null && raw.length == 32) {
+                            throttle = new SecretKeySpec(raw, THROTTLE_ALGORITHM);
+                        }
+                        if (raw != null) {
+                            Arrays.fill(raw, (byte) 0);
+                        }
+                    }
                 }
             }
         } finally {
             Arrays.fill(password, '\0');
         }
-        return new Loaded(modified, new KeySchedule(entries), totp);
+        return new Loaded(modified, new KeySchedule(entries), new LocalKeySchedule(local), totp, throttle);
     }
 
     /** Ed25519 seulement (Ed448 a aussi l'algorithme « EdDSA » : il est écarté). */

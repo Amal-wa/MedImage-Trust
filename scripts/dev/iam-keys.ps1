@@ -1,6 +1,7 @@
 ﻿# Magasin de clés d'iam pour le DÉVELOPPEMENT (Windows) : même contenu que iam-keys.sh.
-# PKCS#12 avec une clé de signature Ed25519 active tout de suite (alias mit-sign-<secondes Unix>) et la clé AES-256
-# du TOTP (alias mit-totp-aes), générées par keytool (JDK).
+# PKCS#12 avec une clé de signature Ed25519 active tout de suite (alias mit-sign-<secondes Unix>), une clé symétrique
+# de 256 bits des codes et jetons de rafraîchissement (alias mit-local-<secondes Unix>), la clé AES-256 du TOTP (alias
+# mit-totp-aes) et la clé HMAC-SHA256 des compteurs de ralentissement (alias mit-throttle-hmac), générées par keytool.
 #
 # Usage : .\scripts\dev\iam-keys.ps1
 #   Dossier : $env:MEDIMAGE_DEV_KEYS_DIR, sinon .dev\iam\ à la racine du dépôt (ignoré par git : vérifié ci-dessous).
@@ -43,6 +44,12 @@ if ($LASTEXITCODE -ne 0) { throw 'keytool -genkeypair a échoué' }
 & $keytool -genseckey -keyalg AES -keysize 256 -alias mit-totp-aes `
     -storetype PKCS12 -keystore $store -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD
 if ($LASTEXITCODE -ne 0) { throw 'keytool -genseckey a échoué' }
+& $keytool -genseckey -keyalg AES -keysize 256 -alias "mit-local-$now" `
+    -storetype PKCS12 -keystore $store -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD
+if ($LASTEXITCODE -ne 0) { throw 'keytool -genseckey (mit-local) a échoué' }
+& $keytool -genseckey -keyalg HmacSHA256 -keysize 256 -alias mit-throttle-hmac `
+    -storetype PKCS12 -keystore $store -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD
+if ($LASTEXITCODE -ne 0) { throw 'keytool -genseckey (mit-throttle-hmac) a échoué' }
 Set-Content -Path $envFile -Value "MEDIMAGE_IAM_KEYSTORE_PASSWORD=$password" -Encoding ascii
 Remove-Item Env:\MEDIMAGE_IAM_KEYSTORE_PASSWORD
 

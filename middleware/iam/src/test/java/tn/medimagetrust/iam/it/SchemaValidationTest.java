@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Les entités correspondent au schéma des fichiers SQL versionnés ({@code api/db/001_audit_log.sql},
- * {@code iam/db/001_iam.sql}) : Hibernate valide chaque unité ({@code hibernate.hbm2ddl.auto=validate}) sur
+ * {@code iam/db/001_iam.sql}, {@code iam/db/002_iam_stateless.sql}) : Hibernate valide chaque unité ({@code hibernate.hbm2ddl.auto=validate}) sur
  * PostgreSQL 18, avec le compte de l'application concernée. Le schéma n'est jamais créé par Hibernate : en production,
  * {@code hbm2ddl.auto=none} ({@code PersistenceXmlTest}).
  */

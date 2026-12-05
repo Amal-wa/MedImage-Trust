@@ -11,8 +11,10 @@ middleware/
 ├── core/            jar     tn.medimage:medimage-core   ← ce qui est commun aux deux WAR
 │   ├── src/main/java/tn/medimagetrust/common/
 │   │   ├── web/         NoStore, NoStoreFilter
-│   │   ├── token/       PASETO v4.public, PAE, PASERK k4.public/k4.pid, pied {"kid"}, JWK Ed25519, vérification des jetons
-│   │   ├── security/    filtre d'authentification, principal, rôles, ABAC, ré-authentification, révocation, empreinte anti-vol
+│   │   ├── token/       PASETO v4.public et v4.local, PAE, PASERK k4.public/k4.pid/k4.lid, pied {"kid"}, JWK Ed25519,
+│   │   │                vérification des jetons (jti et famille fam révoqués : refus)
+│   │   ├── security/    filtre d'authentification, principal, rôles, ABAC, ré-authentification, révocation et usage
+│   │   │                unique (UsedTokenList), empreinte anti-vol
 │   │   ├── error/       Problem Details RFC 9457, ExceptionMappers, no-store sur les erreurs
 │   │   ├── log/         SafeLog (anti-CRLF, contrôles et bidi échappés, troncature, masquage), corrélation
 │   │   └── audit/       événements d'audit, AuditSink (interface), AuditChainFormat (format de audit_log pour iam)
@@ -33,8 +35,9 @@ middleware/
 │   └── docs/        crypto.md, embedding.md, dicom.md, stego.md, fingerprint.md, watermark.md, audit.md
 └── iam/             war     tn.medimage:medimage-iam    → iam-1.0.war   ← fournisseur d'identité (prompt 13)
     ├── src/main/java/tn/medimagetrust/iam/   IamApplication (hôte iam.<domaine>), password, mfa, throttle, keys,
-    │                                         store, audit, oauth, rest, cli (voir iam/docs/iam.md)
-    ├── db/          001_iam.sql (comptes, codes, jetons, révocations), test/run.sh
+    │                                         store, audit, oauth, rest, web, cli (voir iam/docs/iam.md) ; sans état
+    ├── db/          001_iam.sql (comptes, révocations), 002_iam_stateless.sql (iam sans état : plus de codes ni de
+    │                jetons stockés, compteurs de ralentissement partagés), test/run.sh
     └── docs/        iam.md
 ```
 
@@ -46,7 +49,7 @@ Responsables d'après la répartition du dossier (§10.1 : stéganographie et co
 |---|---|---|
 | `core` | jar | Code commun aux deux WAR, embarqué dans leur `WEB-INF/lib` : filtre `@NoStore`, et le socle de sécurité (jetons PASETO, authentification, RBAC/ABAC, erreurs RFC 9457, journal sûr, événements d'audit). Voir « Socle de sécurité ». |
 | `api` | war (`api-1.0.war`) | Tout le code développé : les cinq anciens modules devenus packages, `dicom` et `stego`, et l'API REST `/api`. |
-| `iam` | war (`iam-1.0.war`) | Fournisseur d'identité : OAuth 2.1 + PKCE `S256`, Argon2id (politique NIST appliquée par le serveur), TOTP, émission des jetons PASETO `v4.public`, `jwks.json`, rotation des clés ([`iam/docs/iam.md`](iam/docs/iam.md)). |
+| `iam` | war (`iam-1.0.war`) | Fournisseur d'identité **sans état** : OAuth 2.1 + PKCE `S256`, Argon2id (politique NIST appliquée par le serveur), TOTP, émission des jetons PASETO `v4.public`, codes et jetons de rafraîchissement PASETO `v4.local`, aucune session HTTP, `jwks.json`, rotation des clés ([`iam/docs/iam.md`](iam/docs/iam.md)). |
 
 ### Règle : ce qui est partagé par iam et api va dans core
 
@@ -92,10 +95,11 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 12 | Seul `dicom` utilise `org.dcm4che3` : tout fichier DICOM passe par la lecture sûre | api |
 | 13 | Seul `common.log` utilise `System.Logger` (y compris `System.getLogger`), `java.util.logging` ou `org.jboss.logging` : tout le reste écrit ses journaux par `SafeLog` | api, iam |
 | 14 | Aucune classe de production n'utilise `java.sql.DriverManager`, `java.sql.Connection` (donc `prepareStatement`), `java.sql.Statement` (et sous-types) ni `javax.sql.DataSource` : tout accès aux données passe par un dépôt Jakarta Data, outil CLI compris ; ce que JDQL ne sait pas exprimer passe par la session du dépôt. Aucune exception | api, iam |
+| 15 | Aucune classe n'appelle `getSession` ni `changeSessionId` d'une requête servlet, ni ne dépend de `HttpSession`, hors de `NoHttpSessionFilter` (qui les rend impossibles) : iam sans état | iam |
 
 Les règles 1, 10, 11, 12, 13 et 14 sont aussi vérifiées sur des classes de test qui les violent volontairement
-(`ArchitectureRuleSelfTest`) ; les règles 6 et 14 d'iam aussi, sur des classes factices de stego, de dicom, d'un
-package futur et d'un accès JDBC direct (`IamArchitectureRuleSelfTest`).
+(`ArchitectureRuleSelfTest`) ; les règles 6, 14 et 15 d'iam aussi, sur des classes factices de stego, de dicom, d'un
+package futur, d'un accès JDBC direct et d'une session HTTP (`IamArchitectureRuleSelfTest`).
 
 Le simulateur de collusions (`CollusionSimulator`, `SimulationReport`, `SimulationMain`) est dans les **sources de
 test** d'api : outil de CI, absent du WAR, ce qui garde les règles 7 et 8 sans exception.
@@ -128,7 +132,8 @@ Dans cet ordre, la moindre erreur donnant `InvalidTokenException` (message uniqu
 3. signature Ed25519 (JCA) sur `PAE("v4.public.", m, f, i)`, assertion implicite vide ;
 4. `iss` égal à `medimage.iam.issuer` ; 5. `aud` contient `medimage.token.audience` ;
 6. `nbf` ≤ maintenant + 30 s et `exp` > maintenant − 30 s ; 7. `exp − iat` ≤ 5 min ;
-8. `jti` présent et non révoqué (`TokenRevocationList`).
+8. `jti` présent et non révoqué (`TokenRevocationList`) ; si le jeton porte une famille (`fam`, jetons d'iam), elle
+   n'est pas révoquée non plus (rejeu d'un code ou d'un jeton de rafraîchissement, déconnexion).
 
 Puis le filtre compare en temps constant `SHA-256(cookie __Secure-Fgp)` à la revendication `fph` (empreinte
 anti-vol ; `FingerprintCookie` fournit à iam la génération et le cookie `HttpOnly; Secure; SameSite=Strict; Path=/`).
@@ -175,7 +180,8 @@ obligatoire absente ou invalide rend toute opération OAuth indisponible (503), 
 `medimage.iam.issuer` est commune à api et iam. Sources de données (`scripts/wildfly/iam-datasources.cli`) :
 `java:jboss/datasources/MedImageDS` pour api (compte membre de `revocation_reader`, lecture de `revoked_token` par
 `common.security.RepositoryTokenRevocationList`, bean CDI de core, sur l'unité de persistance `revocation`) et
-`java:jboss/datasources/MedImageIamDS` pour iam (unité `iam` : écriture dans `revoked_token`, comptes, jetons, audit) :
+`java:jboss/datasources/MedImageIamDS` pour iam (unité `iam` : écriture dans `revoked_token` — révocations, usages
+uniques des codes et jetons de rafraîchissement, familles —, comptes, compteurs de ralentissement, audit) :
 une seule liste de révocation, lue par le bean de core avec le rôle `revocation_reader` dans api comme dans iam.
 Accès aux données par des dépôts Jakarta Data (Hibernate ORM 7.4.13.Final de WildFly 42, `hibernate-processor` de la
 même version) : voir `iam/docs/iam.md`, « Accès aux données : Jakarta Data ». Mots de passe :
@@ -198,10 +204,14 @@ Téléchargés le 30/11/2026, branche `master` :
 |---|---|---|
 | `v4.json` | https://raw.githubusercontent.com/paseto-standard/test-vectors/master/v4.json | `0b72948b65d1f73f574c9ad2aa3481ec27bf8c632f5f6e1596cd41f5b9703387` |
 | `k4.pid.json` | https://raw.githubusercontent.com/paseto-standard/test-vectors/master/PASERK/k4.pid.json | `b5735e8734e17afe2da884b7ce76aa79e2d34b6be27834c7f1d6b7c1304d911d` |
+| `k4.lid.json` (iam sans état) | https://raw.githubusercontent.com/paseto-standard/test-vectors/master/PASERK/k4.lid.json | `f538636eb121dfa6568f8c71fd567128d1ac29cd6bbdd9849424960c6153741d` |
 
 Le dépôt `paseto-standard/paserk` ne contient pas de dossier de vecteurs : ses vecteurs sont publiés dans
 `paseto-standard/test-vectors`, dossier `PASERK/`. Tous les cas `v4.public` (4-S-1 à 4-S-3, vérifiés et re-signés à
-l'identique) et tous les cas `expect-fail` (4-F-1 à 4-F-5) passent, ainsi que les 5 vecteurs `k4.pid`.
+l'identique) et tous les cas `expect-fail` (4-F-1 à 4-F-5) passent, ainsi que les 5 vecteurs `k4.pid`. Pour
+`v4.local` (`PasetoV4LocalVectorsTest`) : les 9 cas 4-E-1 à 4-E-9 se déchiffrent et se rechiffrent à l'identique
+(nonce du vecteur), les 5 cas `expect-fail` sont refusés ; les 5 vecteurs `k4.lid` passent (`PaserkLidVectorsTest`).
+Licence des vecteurs du dépôt `paseto-standard/test-vectors` : ISC.
 
 ## Commandes
 

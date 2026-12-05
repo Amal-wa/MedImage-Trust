@@ -11,6 +11,7 @@
 #      (défi DNS-01 chez Cloudflare), converti en PKCS#12 ;
 #   3. iam : secrets (mot de passe du magasin de clés, comptes de base) et magasin PKCS#12 de dev ou de prod dans
 #      $MIT_BASE/iam (700/600, hors dépôt), créés s'ils n'existent pas ; module du pilote PostgreSQL vérifié ;
+#      magasin existant d'un format antérieur complété par wildfly/iam-migrate-keys.sh (idempotent, audité) ;
 #   4. démarre WildFly, puis applique dans l'ordre tls.cli, limits.cli, default-host.cli, add-host.cli (admin),
 #      hsts.cli, add-api.cli (hôtes api.<domaine> et iam.<domaine>), api-properties.cli,
 #      iam-datasources.cli, iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties ;
@@ -93,6 +94,7 @@ main() {
     home="$(install_version "$WILDFLY_VERSION" "$WILDFLY_URL" "$WILDFLY_SHA256")"
     prepare_tls
     prepare_iam "$ENV_NAME"
+    migrate_iam_keys "$home" "$ENV_NAME"
     prepare_sites
     start_wildfly "$home"
     configure_wildfly "$home" "$ENV_NAME"

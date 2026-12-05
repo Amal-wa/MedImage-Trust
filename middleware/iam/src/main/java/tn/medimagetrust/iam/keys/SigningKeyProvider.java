@@ -10,7 +10,7 @@ import java.util.Optional;
 
 /**
  * Clés d'iam : clé privée Ed25519 courante qui signe les jetons d'accès, clés publiques publiées dans
- * {@code /.well-known/jwks.json}, et clé AES-256 du secret TOTP. Aucune clé n'est jamais en base ni dans le dépôt.
+ * {@code /.well-known/jwks.json}, clé AES-256 du secret TOTP et clé HMAC des compteurs de ralentissement. Aucune clé n'est jamais en base ni dans le dépôt.
  *
  * <p>Implémentation de production : {@link KeyStoreSigningKeyProvider} (PKCS#12 géré par Elytron). Implémentation de
  * test : dans {@code src/test} seulement.</p>
@@ -51,4 +51,11 @@ public interface SigningKeyProvider {
 
     /** Clé AES-256 du secret TOTP. */
     SecretKey totpKey();
+
+    /**
+     * Clé HMAC-SHA256 de 256 bits des compteurs de ralentissement : l'adresse IP et l'identifiant inconnu ne sont
+     * jamais écrits en base, seulement {@code HMAC(clé, "<portée>:<valeur>")}. Sans la clé, une valeur ne se retrouve
+     * pas en parcourant l'espace des adresses.
+     */
+    SecretKey throttleKey();
 }

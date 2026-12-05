@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Déploie les deux WAR et la PWA sur l'instance WildFly active, recharge, puis lance le test de fumée.
+# Complète au besoin le magasin de clés d'iam (migrate_iam_keys, idempotent), déploie les deux WAR et la PWA sur
+# l'instance WildFly active, recharge, puis lance le test de fumée.
 #
 # Usage : scripts/deploy.sh <dev|prod>
 #
 # Variables : MIT_BASE (défaut /opt/medimage), MIT_WILDFLY_HOME (défaut $MIT_BASE/wildfly), MIT_DOMAIN (prod),
 # MIT_API_WAR et MIT_IAM_WAR (défaut : middleware/api/target/api-1.0.war et middleware/iam/target/iam-1.0.war),
+# MIT_IAM_CLI_LIB (défaut : middleware/iam/target/cli-lib, outil de migration du magasin de clés d'iam),
 # MIT_FRONTEND_DIST (défaut : frontend/dist).
 # Le test de fumée échoue au premier écart (code de sortie 1).
 set -euo pipefail
@@ -293,6 +295,8 @@ check_prod_only() {
 main() {
     [[ -x "${HOME_WF}/bin/jboss-cli.sh" ]] || die "WildFly introuvable : $HOME_WF (lancer d'abord install-wildfly.sh)"
     log "déploiement ${ENV_NAME} sur $HOME_WF (domaine ${DOMAIN})"
+    # Magasin de clés d'iam au format d'iam sans état avant le test de fumée (idempotent ; rien à faire en général).
+    migrate_iam_keys "$HOME_WF" "$ENV_NAME"
     deploy_wars
     deploy_frontend
     reload_wildfly "$HOME_WF"

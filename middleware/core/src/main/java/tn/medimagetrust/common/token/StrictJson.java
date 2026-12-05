@@ -27,7 +27,7 @@ import java.util.Map;
  * double refusées (contrôle explicite, plus {@link JsonConfig.KeyStrategy#NONE} demandé au parseur), profondeur
  * limitée à 8. Toute anomalie lève {@link IllegalArgumentException}.
  */
-final class StrictJson {
+public final class StrictJson {
 
     private static final JsonParserFactory FACTORY =
             Json.createParserFactory(Map.of(JsonConfig.KEY_STRATEGY, JsonConfig.KeyStrategy.NONE));
@@ -36,7 +36,7 @@ final class StrictJson {
     }
 
     /** Objet JSON lu depuis des octets UTF-8 d'au plus {@code maxBytes} octets. */
-    static JsonObject object(byte[] utf8, int maxBytes) {
+    public static JsonObject object(byte[] utf8, int maxBytes) {
         if (utf8 == null || utf8.length == 0 || utf8.length > maxBytes) {
             throw new IllegalArgumentException("JSON invalide");
         }
@@ -122,7 +122,7 @@ final class StrictJson {
     }
 
     /** Chaîne obligatoire. */
-    static String string(JsonObject o, String name) {
+    public static String string(JsonObject o, String name) {
         JsonValue v = o.get(name);
         if (!(v instanceof JsonString s)) {
             throw new IllegalArgumentException("Champ invalide");
@@ -131,7 +131,7 @@ final class StrictJson {
     }
 
     /** Chaîne facultative (null si absente) ; un autre type est refusé. */
-    static String optionalString(JsonObject o, String name) {
+    public static String optionalString(JsonObject o, String name) {
         JsonValue v = o.get(name);
         if (v == null) {
             return null;
@@ -143,7 +143,7 @@ final class StrictJson {
     }
 
     /** Liste de chaînes facultative (vide si absente) ; tout élément non chaîne est refusé. */
-    static List<String> stringList(JsonObject o, String name) {
+    public static List<String> stringList(JsonObject o, String name) {
         JsonValue v = o.get(name);
         if (v == null) {
             return List.of();

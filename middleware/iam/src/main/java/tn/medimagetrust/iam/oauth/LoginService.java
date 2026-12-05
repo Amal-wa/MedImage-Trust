@@ -12,8 +12,8 @@ import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.password.PasswordPolicy;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.store.IamStore;
-import tn.medimagetrust.iam.throttle.MemoryThrottle;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
+import tn.medimagetrust.iam.throttle.ThrottleStore;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -43,9 +43,13 @@ import java.util.regex.Pattern;
  * <p><b>Aucune énumération de comptes.</b> Compte inconnu, mauvais mot de passe, compte en attente, TOTP faux ou
  * rejoué, second facteur absent : le résultat est le même {@link Result.Refused}, que l'appelant traduit en une seule
  * réponse. Pour une saisie de bonne longueur, chaque chemin calcule exactement un Argon2id avec les paramètres courants
- * (sur une entrée factice si le compte n'existe pas), et un compte inconnu suit les mêmes compteurs (en mémoire, par
+ * (sur une entrée factice si le compte n'existe pas), et un compte inconnu suit les mêmes compteurs (en base, par
  * condensat de l'identifiant). Seul le ralentissement par IP a une réponse propre (429), qui ne dit rien d'un
  * compte.</p>
+ *
+ * <p><b>Sans état.</b> Tous les compteurs sont en base ({@link ThrottleStore} pour les adresses et les identifiants
+ * inconnus, ligne du compte pour un compte existant), mis à jour atomiquement : deux instances voient les mêmes. Le
+ * dernier pas TOTP accepté est une donnée du compte, en base.</p>
  *
  * <p><b>Décision à refus par défaut.</b> {@code decide} part d'un refus. Le compte est toujours cherché (un
  * identifiant absent ou mal formé cherche une valeur qu'aucun compte ne peut porter), Argon2id est toujours calculé
@@ -95,19 +99,16 @@ public final class LoginService {
     private final IamStore store;
     private final PasswordHasher hasher;
     private final TotpSecretCipher cipher;
-    private final MemoryThrottle ipThrottle;
-    private final MemoryThrottle unknownThrottle;
+    private final ThrottleStore throttle;
     private final Supplier<Optional<AuditSink>> audit;
     private final Clock clock;
 
-    public LoginService(IamStore store, PasswordHasher hasher, TotpSecretCipher cipher,
-                        MemoryThrottle ipThrottle, MemoryThrottle unknownThrottle,
+    public LoginService(IamStore store, PasswordHasher hasher, TotpSecretCipher cipher, ThrottleStore throttle,
                         Supplier<Optional<AuditSink>> audit, Clock clock) {
         this.store = Objects.requireNonNull(store, "store");
         this.hasher = Objects.requireNonNull(hasher, "hasher");
         this.cipher = Objects.requireNonNull(cipher, "cipher");
-        this.ipThrottle = Objects.requireNonNull(ipThrottle, "ipThrottle");
-        this.unknownThrottle = Objects.requireNonNull(unknownThrottle, "unknownThrottle");
+        this.throttle = Objects.requireNonNull(throttle, "throttle");
         this.audit = Objects.requireNonNull(audit, "audit");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
@@ -135,7 +136,7 @@ public final class LoginService {
     public Result login(String login, String password, String totp, String recoveryCode, String clientIp,
                         boolean admissible) {
         Instant now = clock.instant();
-        Optional<Duration> ipWait = ipThrottle.waitRemaining(clientIp, now);
+        Optional<Duration> ipWait = throttle.waitRemaining(ThrottleStore.Scope.IP, clientIp, now);
         if (ipWait.isPresent()) {
             return new Result.IpThrottled(ipWait.get()); // avant tout calcul : protection contre le déni de service
         }
@@ -156,7 +157,7 @@ public final class LoginService {
     public Result reauthenticate(UUID accountId, String password, String totp, String recoveryCode,
                                  String clientIp) {
         Instant now = clock.instant();
-        Optional<Duration> ipWait = ipThrottle.waitRemaining(clientIp, now);
+        Optional<Duration> ipWait = throttle.waitRemaining(ThrottleStore.Scope.IP, clientIp, now);
         if (ipWait.isPresent()) {
             return new Result.IpThrottled(ipWait.get());
         }
@@ -174,7 +175,7 @@ public final class LoginService {
 
     /** Longueur hors de 12 à 128 : refus générique, sans Argon2id ni recherche du compte ; échec pour l'IP. */
     private Result badLength(String clientIp, Instant now) {
-        ipThrottle.failure(clientIp, now);
+        throttle.failure(ThrottleStore.Scope.IP, clientIp, now);
         record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
         return new Result.Refused();
     }
@@ -203,28 +204,28 @@ public final class LoginService {
                 store.updatePassword(account.id(), hasher.hash(input));
             }
             store.saveThrottle(account.id(), ThrottlePolicy.onSuccess());
-            ipThrottle.success(clientIp);
+            throttle.success(ThrottleStore.Scope.IP, clientIp);
             boolean written = record(AuditEventType.LOGIN_SUCCESS, account.id().toString(), AuditOutcome.SUCCESS,
                     "amr_" + String.join("_", amr));
             decision = written ? new Result.Success(account, now, amr) : new Result.Unavailable();
         } else {
-            ipThrottle.failure(clientIp, now);
+            throttle.failure(ThrottleStore.Scope.IP, clientIp, now);
             String actor = account == null ? null : account.id().toString();
             if (!admissible) {
                 record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "invalid_request");
             } else if (account == null) {
                 String key = loginKey(login);
-                if (unknownThrottle.waitRemaining(key, now).isEmpty()) {
-                    unknownThrottle.failure(key, now);
+                if (throttle.waitRemaining(ThrottleStore.Scope.LOGIN, key, now).isEmpty()) {
+                    throttle.failure(ThrottleStore.Scope.LOGIN, key, now);
                 }
                 record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
             } else if (waiting) {
                 record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "throttled");
             } else if (!passwordOk) {
-                store.saveThrottle(account.id(), ThrottlePolicy.onFailure(account.throttle(), now));
+                store.recordFailure(account.id(), now); // atomique : ligne du compte verrouillée
                 record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "bad_credentials");
             } else {
-                store.saveThrottle(account.id(), ThrottlePolicy.onFailure(account.throttle(), now));
+                store.recordFailure(account.id(), now);
                 record(AuditEventType.MFA_FAILURE, actor, AuditOutcome.FAILURE, "mfa_refused");
             }
         }

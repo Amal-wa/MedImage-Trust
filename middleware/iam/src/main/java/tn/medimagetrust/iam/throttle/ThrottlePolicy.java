@@ -7,7 +7,8 @@ import java.util.Optional;
 /**
  * Ralentissement progressif des essais (dossier v2.6, SEC02) : <b>5 échecs en 5 min</b> imposent une attente de
  * <b>1 min</b>, doublée à chaque nouvelle série jusqu'à <b>15 min</b>, sans verrouillage définitif. Les compteurs sont
- * remis à zéro au succès. La même règle s'applique par compte (compteurs en base) et par adresse IP (en mémoire).
+ * remis à zéro au succès. La même règle s'applique par compte, par adresse IP et par identifiant inconnu, toujours
+ * avec des compteurs <b>en base</b> ({@link ThrottleStore}, colonnes du compte) : deux instances voient les mêmes.
  *
  * <p>Écart avec le prompt (3 échecs, délai doublé jusqu'à 30 s, verrouillage de 15 min après 10 échecs) : le dossier
  * fait foi. Pendant l'attente, tout essai est refusé avec la réponse générique, même avec le bon mot de passe.</p>

@@ -2,6 +2,7 @@ package tn.medimagetrust.iam;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -14,6 +15,8 @@ import com.tngtech.archunit.lang.SimpleConditionEvent;
 import jakarta.annotation.security.DenyAll;
 import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
@@ -29,6 +32,7 @@ import java.sql.DriverManager;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Random;
+import tn.medimagetrust.iam.web.NoHttpSessionFilter;
 
 import static com.tngtech.archunit.base.DescribedPredicate.not;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
@@ -42,7 +46,7 @@ import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_
  * Tests d'architecture du module iam : règles 1 (refus par défaut), 6 (rien ne dépend de iam ; iam ne dépend que de
  * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard), 8 (pas de {@code java.util.Random}), 13
  * (journal par SafeLog seulement) et 14 (données par Jakarta Data seulement) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut
- * pas dépendre des tests d'un autre WAR.
+ * pas dépendre des tests d'un autre WAR. Règle 15, propre à iam : aucune session HTTP (iam sans état).
  */
 @AnalyzeClasses(packages = "tn.medimagetrust", importOptions = ImportOption.DoNotIncludeTests.class)
 class IamArchitectureTest {
@@ -159,4 +163,31 @@ class IamArchitectureTest {
             })
             .because("tout accès aux données passe par un dépôt Jakarta Data : requêtes paramétrées, échec fermé, "
                     + "aucune connexion JDBC ouverte à la main");
+
+    /**
+     * Règle 15 — iam est sans état : aucune classe n'appelle {@code getSession} ni {@code changeSessionId} d'une
+     * requête servlet, ni ne dépend de {@code HttpSession}. Seule exception : {@link NoHttpSessionFilter}, qui
+     * redéfinit ces méthodes pour les rendre impossibles. Prouvée par {@code IamArchitectureRuleSelfTest}.
+     */
+    @ArchTest
+    static final ArchRule R15_SANS_SESSION_HTTP = noClasses().that(new DescribedPredicate<JavaClass>(
+                    "sont du projet, hors de NoHttpSessionFilter") {
+                @Override
+                public boolean test(JavaClass c) {
+                    return c.getPackageName().startsWith("tn.medimagetrust")
+                            && !c.getName().startsWith(NoHttpSessionFilter.class.getName());
+                }
+            })
+            .should().dependOnClassesThat().areAssignableTo(HttpSession.class)
+            .orShould().callMethodWhere(new DescribedPredicate<JavaMethodCall>(
+                    "getSession ou changeSessionId d'une requête servlet") {
+                @Override
+                public boolean test(JavaMethodCall call) {
+                    String name = call.getTarget().getName();
+                    return (name.equals("getSession") || name.equals("changeSessionId"))
+                            && call.getTargetOwner().isAssignableTo(ServletRequest.class);
+                }
+            })
+            .because("iam est sans état : tout l'état d'une connexion est dans les jetons chiffrés et dans la base, "
+                    + "jamais dans une session HTTP d'une instance");
 }

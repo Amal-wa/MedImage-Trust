@@ -6,6 +6,7 @@ import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.TokenRevocationList;
+import tn.medimagetrust.common.security.UsedTokenList;
 import tn.medimagetrust.common.token.AccessTokenClaims;
 import tn.medimagetrust.common.token.AccessTokenVerifier;
 import tn.medimagetrust.common.token.InvalidTokenException;
@@ -15,30 +16,33 @@ import tn.medimagetrust.iam.store.IamStore;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * OAuth 2.1 avec PKCE pour le client public unique (la PWA) : code d'autorisation, échange, rafraîchissement par
- * rotation, révocation (RFC 7009) et ré-authentification.
+ * rotation, révocation (RFC 7009) et ré-authentification. <b>Sans état</b> : deux instances d'iam sur la même base
+ * et les mêmes clés sont interchangeables.
  *
  * <ul>
- *   <li>Code d'autorisation : 256 bits, usage unique, 60 s, stocké en SHA-256, lié au client, à la
- *       {@code redirect_uri} (égalité exacte) et au challenge {@code S256}. Un code rejoué est refusé et révoque tout ce
- *       qu'il a émis (RFC 9700 §2.1.2).</li>
- *   <li>Jeton de rafraîchissement : opaque, 256 bits, stocké en SHA-256, rotation à chaque usage ; réutilisation d'un
- *       ancien jeton : toute la famille est révoquée, avec les jetons d'accès qu'elle a émis (RFC 9700 §4.14.2).
- *       Famille fermée après 15 min d'inactivité et 8 h au plus (dossier v2.6).</li>
+ *   <li>Code d'autorisation : PASETO {@code v4.local} ({@link GrantTokens}), 60 s, lié au client et à la
+ *       {@code redirect_uri} (assertion implicite et revendications) et au challenge {@code S256}. Usage unique : son
+ *       {@code jti} est inscrit dans la liste partagée ({@code revoked_token}) au premier échange ; un {@code jti}
+ *       déjà inscrit est un rejeu : la famille {@code fam} que le code a ouverte est inscrite à son tour, et tout
+ *       jeton de cette famille est refusé (RFC 9700 §2.1.2).</li>
+ *   <li>Jeton de rafraîchissement : PASETO {@code v4.local}, rotation à chaque usage, même règle d'usage unique ;
+ *       réutilisation d'un ancien jeton : la famille est inscrite, avec les jetons d'accès qui la portent
+ *       (RFC 9700 §4.14.2). 15 min d'inactivité, 8 h au plus après la connexion (dossier v2.6).</li>
+ *   <li>Seule donnée côté serveur pour ces jetons : la liste partagée, purgée de ses entrées expirées.</li>
  *   <li>Erreurs au format RFC 6749 §5.2, sans détail qui distingue les causes d'un même refus.</li>
  * </ul>
  *
@@ -48,15 +52,15 @@ import java.util.regex.Pattern;
  * de toute condition sur la requête ({@code issueCode}, {@code issueTokens}). À {@code /oauth/authorize}, la
  * connexion est toujours vérifiée (Argon2id une fois), même si le client, la {@code redirect_uri} ou PKCE sont
  * invalides ; la redirection utilise la {@code redirect_uri} enregistrée dans la configuration, jamais la valeur
- * reçue. À {@code /oauth/token}, le code ou le jeton de
- * rafraîchissement bien formé est toujours consommé : un essai invalide le rend inutilisable.</p>
+ * reçue. À {@code /oauth/token}, un code ou un jeton de rafraîchissement authentique est toujours inscrit comme
+ * utilisé : un essai invalide (mauvais {@code code_verifier}, autre client) le rend inutilisable ; un jeton authentique
+ * qui n'aboutit pas à une émission fait révoquer sa famille, même rejoué après la purge de son {@code jti}.</p>
  */
 public final class OAuthService {
 
     /** Durée de vie d'un code d'autorisation. */
     public static final Duration CODE_TTL = Duration.ofSeconds(60);
 
-    private static final Pattern OPAQUE = Pattern.compile("[A-Za-z0-9_-]{43}");
     private static final Pattern STATE = Pattern.compile("[A-Za-z0-9._~-]{16,128}");
 
     /** Paramètres de {@code POST /oauth/authorize}. */
@@ -123,12 +127,12 @@ public final class OAuthService {
         record Refuse(TokenResult result) implements TokenDecision {
         }
 
-        /** Code d'autorisation valide (le condensat sert à lier les jetons émis au code). */
-        record FromCode(Account account, IamStore.AuthCode code, byte[] codeHash) implements TokenDecision {
+        /** Code d'autorisation valide : il ouvre sa famille. */
+        record FromCode(Account account, GrantTokens.Code code) implements TokenDecision {
         }
 
         /** Jeton de rafraîchissement valide : rotation dans la même famille. */
-        record FromRefresh(Account account, IamStore.RefreshToken token) implements TokenDecision {
+        record FromRefresh(Account account, GrantTokens.Refresh token) implements TokenDecision {
         }
     }
 
@@ -136,24 +140,26 @@ public final class OAuthService {
     private final IamStore store;
     private final LoginService login;
     private final TokenIssuer issuer;
+    private final GrantTokens grants;
     private final SigningKeyProvider keys;
     private final TokenRevocationList revocations;
+    private final UsedTokenList used;
     private final Supplier<Optional<AuditSink>> audit;
     private final Clock clock;
-    private final SecureRandom random;
 
     public OAuthService(OAuthSettings settings, IamStore store, LoginService login, TokenIssuer issuer,
-                        SigningKeyProvider keys, TokenRevocationList revocations,
-                        Supplier<Optional<AuditSink>> audit, Clock clock, SecureRandom random) {
+                        GrantTokens grants, SigningKeyProvider keys, TokenRevocationList revocations,
+                        UsedTokenList used, Supplier<Optional<AuditSink>> audit, Clock clock) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.store = Objects.requireNonNull(store, "store");
         this.login = Objects.requireNonNull(login, "login");
         this.issuer = Objects.requireNonNull(issuer, "issuer");
+        this.grants = Objects.requireNonNull(grants, "grants");
         this.keys = Objects.requireNonNull(keys, "keys");
         this.revocations = Objects.requireNonNull(revocations, "revocations");
+        this.used = Objects.requireNonNull(used, "used");
         this.audit = Objects.requireNonNull(audit, "audit");
         this.clock = Objects.requireNonNull(clock, "clock");
-        this.random = Objects.requireNonNull(random, "random");
     }
 
     public OAuthSettings settings() {
@@ -202,10 +208,10 @@ public final class OAuthService {
     /** Émission du code : seulement après une décision d'accord. */
     private AuthorizeResult issueCode(CodeDecision.Grant g, AuthorizeRequest r) {
         LoginService.Result.Success s = g.login();
-        String code = issuer.randomId(32);
-        Instant now = clock.instant();
-        store.insertAuthCode(new IamStore.AuthCode(sha256(code), s.account().id(), settings.clientId(),
-                g.redirectUri(), r.codeChallenge(), s.authTime(), s.amr(), now.plus(CODE_TTL), null, null, null, null));
+        Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        String code = grants.sealCode(new GrantTokens.Code(Tenant.DEFAULT, s.account().id(), settings.clientId(),
+                g.redirectUri(), r.codeChallenge(), issuer.randomId(16), issuer.randomId(16), s.authTime(), s.amr(),
+                now, now.plus(CODE_TTL)));
         return new AuthorizeResult.Redirect(g.redirectUri() + (g.redirectUri().contains("?") ? "&" : "?")
                 + "code=" + code + "&state=" + enc(r.state()) + "&iss=" + enc(settings.issuer()));
     }
@@ -223,30 +229,34 @@ public final class OAuthService {
     // ----------------------------------------------------------------- /oauth/token
 
     /**
-     * {@code grant_type=authorization_code} : code, {@code redirect_uri}, client et {@code code_verifier}. Un code bien
-     * formé est toujours consommé, même si un autre paramètre est faux.
+     * {@code grant_type=authorization_code} : code, {@code redirect_uri}, client et {@code code_verifier}. Un code
+     * authentique est toujours inscrit comme utilisé, même si le {@code code_verifier} est faux ; s'il n'aboutit pas à
+     * une émission, sa famille est révoquée. Ainsi un code déjà échangé, rejoué après la purge de son {@code jti}
+     * (expiration + 1 min), révoque encore la famille qu'il a ouverte (expiré, donc refusé ; famille inscrite).
      */
     public TokenResult exchange(String clientId, String code, String redirectUri, String codeVerifier) {
         Instant now = clock.instant();
         boolean clientOk = settings.clientId().equals(clientId);
-        boolean codeWellFormed = code != null && OPAQUE.matcher(code).matches();
-        byte[] hash = sha256(codeWellFormed ? code : ""); // "" : aucun code stocké n'a ce condensat
-        IamStore.CodeUse use = store.consumeAuthCode(hash, now); // jamais sauté
+        Optional<GrantTokens.Code> opened = grants.openCode(code, clientId, redirectUri);
+        // Usage unique : inscrit avant toute autre vérification (jamais sauté pour un code authentique).
+        boolean fresh = opened.isPresent() && used.markUsed(opened.get().jti(), opened.get().exp());
 
         TokenDecision decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_GRANT));
-        switch (use) {
-            case IamStore.CodeUse.Replayed replayed -> revokeIssuedBy(replayed.code());
-            case IamStore.CodeUse.Unknown u -> {
-                // refus par défaut
-            }
-            case IamStore.CodeUse.Fresh fresh -> {
-                IamStore.AuthCode c = fresh.code();
-                boolean valid = clientOk & now.isBefore(c.expiresAt()) & c.clientId().equals(clientId)
-                        & c.redirectUri().equals(redirectUri) & Pkce.matches(codeVerifier, c.codeChallenge());
-                Optional<Account> account = store.findAccount(c.accountId());
-                if (valid & account.isPresent()) {
-                    decision = new TokenDecision.FromCode(account.get(), c, hash);
-                }
+        if (opened.isPresent() && !fresh) {
+            GrantTokens.Code c = opened.get();
+            revokeFamily(c.fam(), c.sub(), c.authTime(), "code_replay"); // rejeu : la famille ouverte par le code
+        } else if (fresh) {
+            GrantTokens.Code c = opened.get();
+            boolean familyRevoked = revocations.isRevoked(c.fam()); // liste illisible : vrai (échec fermé)
+            boolean valid = clientOk & now.isBefore(c.exp()) & c.clientId().equals(clientId)
+                    & c.redirectUri().equals(redirectUri) & Pkce.matches(codeVerifier, c.codeChallenge())
+                    & Tenant.DEFAULT.equals(c.tid()) & !familyRevoked;
+            Optional<Account> account = store.findAccount(c.sub());
+            if (valid & account.isPresent()) {
+                decision = new TokenDecision.FromCode(account.get(), c);
+            } else if (!familyRevoked) {
+                // code authentique refusé (expiré, rejoué après purge, mauvais code_verifier…) : famille inscrite
+                revokeFamily(c.fam(), c.sub(), c.authTime(), "code_rejected");
             }
         }
         if (!clientOk) {
@@ -256,32 +266,30 @@ public final class OAuthService {
     }
 
     /**
-     * {@code grant_type=refresh_token} : jeton du cookie {@code __Host-mit-refresh}, rotation. Un jeton bien formé est
-     * toujours utilisé ; présenté hors délai ou avec un autre client, sa famille est révoquée.
+     * {@code grant_type=refresh_token} : jeton du cookie {@code __Host-mit-refresh}, rotation. Un jeton authentique est
+     * toujours inscrit comme utilisé ; présenté hors délai ou avec un autre client, sa famille est révoquée.
      */
     public TokenResult refresh(String clientId, String refreshToken) {
         Instant now = clock.instant();
         boolean clientOk = settings.clientId().equals(clientId);
-        boolean tokenWellFormed = refreshToken != null && OPAQUE.matcher(refreshToken).matches();
-        IamStore.RefreshUse use = store.useRefreshToken(sha256(tokenWellFormed ? refreshToken : ""), now);
+        Optional<GrantTokens.Refresh> opened = grants.openRefresh(refreshToken);
+        boolean fresh = opened.isPresent() && used.markUsed(opened.get().jti(), opened.get().exp());
 
         TokenDecision decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_GRANT));
-        switch (use) {
-            case IamStore.RefreshUse.Reused reused ->
-                    revokeFamily(reused.token().familyId(), reused.token().accountId(), "refresh_reuse");
-            case IamStore.RefreshUse.Unknown u -> {
-                // refus par défaut
-            }
-            case IamStore.RefreshUse.Fresh fresh -> {
-                IamStore.RefreshToken t = fresh.token();
-                boolean valid = clientOk & now.isBefore(t.expiresAt()) & now.isBefore(t.familyExpiresAt())
-                        & t.clientId().equals(clientId);
-                Optional<Account> account = store.findAccount(t.accountId());
-                if (!valid) {
-                    revokeFamily(t.familyId(), t.accountId(), "refresh_expired");
-                } else if (account.isPresent()) {
-                    decision = new TokenDecision.FromRefresh(account.get(), t);
-                }
+        if (opened.isPresent() && !fresh) {
+            GrantTokens.Refresh t = opened.get();
+            revokeFamily(t.fam(), t.sub(), t.authTime(), "refresh_reuse");
+        } else if (fresh) {
+            GrantTokens.Refresh t = opened.get();
+            boolean familyRevoked = revocations.isRevoked(t.fam()); // liste illisible : vrai (échec fermé)
+            boolean valid = clientOk & now.isBefore(t.exp()) & now.isBefore(t.authTime().plus(settings.refreshMax()))
+                    & t.clientId().equals(clientId) & Tenant.DEFAULT.equals(t.tid()) & !familyRevoked;
+            Optional<Account> account = store.findAccount(t.sub());
+            if (valid & account.isPresent()) {
+                decision = new TokenDecision.FromRefresh(account.get(), t);
+            } else if (!familyRevoked) {
+                // jeton authentique refusé (hors délai, autre client, rejoué après purge, compte absent) : famille
+                revokeFamily(t.fam(), t.sub(), t.authTime(), valid ? "refresh_rejected" : "refresh_expired");
             }
         }
         if (!clientOk) {
@@ -294,55 +302,44 @@ public final class OAuthService {
     private TokenResult issueTokens(TokenDecision decision, Instant now) {
         return switch (decision) {
             case TokenDecision.Refuse x -> x.result();
-            case TokenDecision.FromCode g -> {
-                IamStore.AuthCode c = g.code();
-                UUID family = UUID.randomUUID();
-                Tokens tokens = newTokens(g.account(), family, c.authTime(), c.amr(), now,
-                        c.authTime().plus(settings.refreshMax()));
-                store.recordCodeIssue(g.codeHash(), family, tokens.access().jti(), tokens.access().expiresAt());
-                yield new TokenResult.Issued(tokens);
-            }
-            case TokenDecision.FromRefresh g -> {
-                IamStore.RefreshToken t = g.token();
-                yield new TokenResult.Issued(newTokens(g.account(), t.familyId(), t.authTime(), t.amr(), now,
-                        t.familyExpiresAt()));
-            }
+            case TokenDecision.FromCode g -> new TokenResult.Issued(newTokens(g.account(), g.code().fam(),
+                    g.code().authTime(), g.code().amr(), now));
+            case TokenDecision.FromRefresh g -> new TokenResult.Issued(newTokens(g.account(), g.token().fam(),
+                    g.token().authTime(), g.token().amr(), now));
         };
     }
 
     // ----------------------------------------------------------------- révocation et déconnexion
 
+    /** Inscription à écrire dans la liste partagée : identifiant ({@code jti} ou famille) et fin de conservation. */
+    private record Revocation(String id, Instant until) {
+    }
+
     /**
-     * Révoque le jeton d'accès présenté (son {@code jti}, jusqu'à son expiration) et la famille du jeton de
-     * rafraîchissement ; événement {@code TOKEN_REVOKED} (chaîne : {@code LOGOUT}).
+     * Révoque le jeton d'accès présenté (son {@code jti}, jusqu'à son expiration, et sa famille) et la famille du
+     * jeton de rafraîchissement ; événement {@code TOKEN_REVOKED} (chaîne : {@code LOGOUT}).
+     *
+     * <p><b>Décision unique</b> : les deux jetons sont toujours vérifiés ({@code null}, vide, mal formé, expiré,
+     * révoqué, autre clé : vide), puis la liste des inscriptions est calculée à partir des seuls jetons authentiques,
+     * sans condition sur la présence de l'en-tête ou du cookie. Liste vide (rien d'authentique) : rien à révoquer,
+     * aucun accès accordé ; réponse identique (RFC 7009 §2.2).</p>
      *
      * @return faux si une révocation n'a pas pu être écrite (l'appelant répond 503 : rien n'est annoncé à tort)
      */
     public boolean revoke(String bearerToken, String refreshToken) {
-        Instant now = clock.instant();
-        String actor = null;
+        String actor;
         try {
-            if (bearerToken != null) {
-                Optional<AccessTokenClaims> claims = verifyIamToken(bearerToken);
-                if (claims.isPresent()) {
-                    revocations.revoke(claims.get().jti(), claims.get().exp());
-                    actor = claims.get().sub();
-                }
-            }
-            if (refreshToken != null && OPAQUE.matcher(refreshToken).matches()) {
-                IamStore.RefreshUse use = store.useRefreshToken(sha256(refreshToken), now);
-                IamStore.RefreshToken t = switch (use) {
-                    case IamStore.RefreshUse.Fresh f -> f.token();
-                    case IamStore.RefreshUse.Reused r -> r.token();
-                    case IamStore.RefreshUse.Unknown u -> null;
-                };
-                if (t != null) {
-                    for (IamStore.IssuedAccess a : store.revokeFamily(t.familyId(), now)) {
-                        revocations.revoke(a.jti(), a.exp());
-                    }
-                    actor = actor == null ? t.accountId().toString() : actor;
-                }
-            }
+            Optional<AccessTokenClaims> access = verifyIamToken(bearerToken);
+            Optional<GrantTokens.Refresh> refresh = grants.openRefresh(refreshToken);
+            List<Revocation> targets = Stream.of(
+                            access.map(c -> new Revocation(c.jti(), c.exp())),
+                            access.filter(c -> c.fam() != null).map(c -> new Revocation(c.fam(),
+                                    familyEnd(Objects.requireNonNullElse(c.authTime(), c.iat())))),
+                            refresh.map(t -> new Revocation(t.fam(), familyEnd(t.authTime()))))
+                    .flatMap(Optional::stream)
+                    .toList();
+            targets.forEach(r -> revocations.revoke(r.id(), r.until()));
+            actor = access.map(AccessTokenClaims::sub).or(() -> refresh.map(t -> t.sub().toString())).orElse(null);
         } catch (RuntimeException e) {
             return false;
         }
@@ -368,7 +365,7 @@ public final class OAuthService {
             case LoginService.Result.Refused x -> new TokenResult.Error(OAuthError.ACCESS_DENIED);
             case LoginService.Result.Unavailable x -> new TokenResult.Error(OAuthError.TEMPORARILY_UNAVAILABLE);
             case LoginService.Result.Success s -> {
-                TokenIssuer.Issued issued = issuer.issue(s.account(), s.authTime(), s.amr());
+                TokenIssuer.Issued issued = issuer.issue(s.account(), s.authTime(), s.amr(), current.fam());
                 revocations.revoke(current.jti(), current.exp());
                 yield new TokenResult.Issued(new Tokens(issued, null, null));
             }
@@ -389,47 +386,31 @@ public final class OAuthService {
 
     // ----------------------------------------------------------------- outils
 
-    private Tokens newTokens(Account account, UUID family, Instant authTime, List<String> amr, Instant now,
-                             Instant familyExpiresAt) {
-        TokenIssuer.Issued access = issuer.issue(account, authTime, amr);
-        String refresh = issuer.randomId(32);
-        Instant idle = now.plus(settings.refreshIdle());
+    private Tokens newTokens(Account account, String family, Instant authTime, List<String> amr, Instant now) {
+        TokenIssuer.Issued access = issuer.issue(account, authTime, amr, family);
+        Instant iat = now.truncatedTo(ChronoUnit.SECONDS);
+        Instant familyExpiresAt = authTime.truncatedTo(ChronoUnit.SECONDS).plus(settings.refreshMax());
+        Instant idle = iat.plus(settings.refreshIdle());
         Instant expires = idle.isBefore(familyExpiresAt) ? idle : familyExpiresAt;
-        byte[] hash = sha256(refresh);
-        store.insertRefreshToken(new IamStore.RefreshToken(hash, family, account.id(), settings.clientId(), authTime,
-                amr, now, expires, familyExpiresAt, null, null, null, null));
-        store.recordRefreshAccess(hash, access.jti(), access.expiresAt());
+        String refresh = grants.sealRefresh(new GrantTokens.Refresh(Tenant.DEFAULT, account.id(), settings.clientId(),
+                family, issuer.randomId(16), authTime, amr, iat, expires));
         return new Tokens(access, refresh, familyExpiresAt);
     }
 
-    /** Code rejoué : la famille qu'il a créée et le jeton d'accès qu'il a émis sont révoqués. */
-    private void revokeIssuedBy(IamStore.AuthCode code) {
-        if (code.accessJti() != null && code.accessExp() != null) {
-            revocations.revoke(code.accessJti(), code.accessExp());
-        }
-        if (code.familyId() != null) {
-            revokeFamily(code.familyId(), code.accountId(), "code_replay");
-        } else {
-            Audit.record(audit.get(), AuditEvent.of(AuditEventType.TOKEN_REVOKED, code.accountId().toString(), null,
-                    AuditOutcome.SUCCESS, "code_replay", clock));
-        }
-    }
-
-    private void revokeFamily(UUID family, UUID account, String reason) {
-        for (IamStore.IssuedAccess a : store.revokeFamily(family, clock.instant())) {
-            revocations.revoke(a.jti(), a.exp());
-        }
+    /**
+     * Inscription d'une famille : tout jeton qui la porte (rafraîchissement, accès) est refusé. Gardée jusqu'à la fin
+     * possible de la famille, plus la durée de vie d'un jeton d'accès et la tolérance d'horloge.
+     */
+    private void revokeFamily(String family, UUID account, Instant authTime, String reason) {
+        revocations.revoke(family, familyEnd(authTime));
         Audit.record(audit.get(), AuditEvent.of(AuditEventType.TOKEN_REVOKED, account.toString(), null,
                 AuditOutcome.SUCCESS, reason, clock));
     }
 
-    /** SHA-256 de la valeur ASCII d'un code ou d'un jeton opaque (seul ce condensat est stocké). */
-    static byte[] sha256(String opaque) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(opaque.getBytes(StandardCharsets.US_ASCII));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 indisponible");
-        }
+    /** Fin de la famille ouverte à {@code authTime}, plus la durée de vie d'un jeton d'accès et la tolérance. */
+    private Instant familyEnd(Instant authTime) {
+        return authTime.plus(settings.refreshMax()).plus(AccessTokenVerifier.MAX_LIFETIME)
+                .plus(AccessTokenVerifier.CLOCK_SKEW);
     }
 
     private static String enc(String s) {

@@ -294,7 +294,8 @@ EOF
 # mot de passe du magasin (aléatoire) ; mots de passe des comptes de base (aléatoires en dev, sans base dans le job CD ;
 # en prod, lus dans MEDIMAGE_DB_API_PASSWORD et MEDIMAGE_DB_IAM_PASSWORD, comptes créés par l'administrateur de la
 # base) ; iam.env, lu par bin/standalone.conf ; puis le magasin PKCS#12 (première clé Ed25519 active, clé AES du TOTP)
-# s'il n'existe pas. Rien de tout cela n'est écrit dans le dépôt.
+# s'il n'existe pas (magasin existant : complété ensuite par migrate_iam_keys). Rien de tout cela n'est écrit dans le
+# dépôt.
 prepare_iam() {
     local env="$1" ks="${MIT_IAM_DIR}/iam-keys.p12" name var value old_umask
     old_umask="$(umask)"
@@ -322,6 +323,26 @@ prepare_iam() {
     fi
     chmod 600 "${MIT_IAM_DIR}"/*
     umask "$old_umask"
+}
+
+# Migration idempotente du magasin de clés d'iam (iam sans état, wildfly/iam-migrate-keys.sh) pour l'instance $1 et
+# l'environnement $2 : clé symétrique mit-local-… et clé HMAC des compteurs ajoutées si elles manquent, avec un
+# événement d'audit ; magasin complet : rien n'est fait, la base n'est pas contactée. Appelée par install-wildfly.sh et
+# deploy.sh, avant le test de fumée. Échec (base injoignable, WAR ou bibliothèques absents) : arrêt, magasin inchangé.
+migrate_iam_keys() {
+    local home="$1" env="$2" ks="${MIT_IAM_DIR}/iam-keys.p12" version url user
+    [[ -f "$ks" ]] || die "magasin de clés d'iam absent (${ks}) : lancer d'abord install-wildfly.sh"
+    [[ -s "${MIT_IAM_DIR}/keystore.pass" ]] || die "mot de passe du magasin de clés d'iam absent"
+    version="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_JDBC_VERSION)"
+    url="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.url)"
+    user="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.iam.user)"
+    MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" \
+        IAM_JDBC_URL="$url" IAM_DB_USER="$user" IAM_DB_PASSWORD_FILE="${MIT_IAM_DIR}/db-iam.pass" \
+        PG_JDBC_JAR="${home}/modules/org/postgresql/main/postgresql-${version}.jar" \
+        IAM_WAR="${MIT_IAM_WAR:-${MIT_REPO}/middleware/iam/target/iam-1.0.war}" \
+        IAM_CLI_LIB="${MIT_IAM_CLI_LIB:-${MIT_REPO}/middleware/iam/target/cli-lib}" \
+        bash "${MIT_CLI_DIR}/iam-migrate-keys.sh" "$ks" >&2 \
+        || die "migration du magasin de clés d'iam en échec (magasin inchangé)"
 }
 
 # Crée les dossiers des sites (www, admin) avec une page de remplacement si besoin : les gestionnaires de fichiers et

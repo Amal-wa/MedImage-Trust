@@ -28,7 +28,8 @@ import java.util.Locale;
  *   <li>sinon, les tests sont <b>sautés avec un message</b> (jamais réussis en silence).</li>
  * </ul>
  *
- * <p>Chaque classe de test a sa base neuve ({@code api/db/001_audit_log.sql} puis {@code iam/db/001_iam.sql}) et ses
+ * <p>Chaque classe de test a sa base neuve ({@code api/db/001_audit_log.sql}, {@code iam/db/001_iam.sql} puis
+ * {@code iam/db/002_iam_stateless.sql}) et ses
  * comptes de connexion, membres des rôles du schéma, avec des mots de passe tirés à l'exécution.</p>
  */
 public final class PostgresSupport implements AutoCloseable {
@@ -62,6 +63,7 @@ public final class PostgresSupport implements AutoCloseable {
              Statement st = c.createStatement()) {
             st.execute(read(Path.of("..", "api", "db", "001_audit_log.sql")));
             st.execute(read(Path.of("db", "001_iam.sql")));
+            st.execute(read(Path.of("db", "002_iam_stateless.sql")));
             String[] prefixes = {"iam", "api", "admin", "aucun"};
             String[][] memberOf = {{"iam_app", "app_role"}, {"revocation_reader"}, {"iam_admin"}, {}};
             for (int i = 0; i < prefixes.length; i++) {

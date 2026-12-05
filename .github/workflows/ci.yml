@@ -239,7 +239,8 @@ jobs:
 
   iam-postgres:
     # Fournisseur d'identité (prompt 13) : tests SQL du schéma d'iam (middleware/iam/db, service postgres:18), puis
-    # tests des dépôts Jakarta Data et validation du schéma, groupe « postgres » (Testcontainers, postgres:18).
+    # tests des dépôts Jakarta Data, de l'interchangeabilité de deux instances d'iam et validation du schéma, groupe
+    # « postgres » (Testcontainers, postgres:18).
     name: iam (PostgreSQL)
     needs: maven-cache
     runs-on: ubuntu-latest

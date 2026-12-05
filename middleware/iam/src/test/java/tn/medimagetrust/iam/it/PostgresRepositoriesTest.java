@@ -14,14 +14,11 @@ import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.iam.IamComponents;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
-import tn.medimagetrust.iam.mfa.MfaService;
 import tn.medimagetrust.iam.mfa.Totp;
 import tn.medimagetrust.iam.mfa.TotpSecretCipher;
-import tn.medimagetrust.iam.oauth.LoginService;
-import tn.medimagetrust.iam.oauth.OAuthService;
 import tn.medimagetrust.iam.oauth.OAuthSettings;
 import tn.medimagetrust.iam.oauth.Pkce;
-import tn.medimagetrust.iam.oauth.TokenIssuer;
+import tn.medimagetrust.iam.oauth.PasetoGrantTokens;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.password.PasswordPolicy;
 import tn.medimagetrust.iam.rest.LogoutResource;
@@ -29,16 +26,17 @@ import tn.medimagetrust.iam.rest.OAuthResource;
 import tn.medimagetrust.iam.testsupport.IamFixture;
 import tn.medimagetrust.iam.testsupport.TestSigningKeyProvider;
 import tn.medimagetrust.iam.testsupport.TestSupport;
-import tn.medimagetrust.iam.throttle.MemoryThrottle;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.store.IamStore;
 import tn.medimagetrust.iam.store.data.RepositoryIamStore;
+import tn.medimagetrust.iam.store.data.RepositoryThrottleStore;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
+import tn.medimagetrust.iam.throttle.ThrottleStore;
 
-import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -54,7 +52,6 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -65,7 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code postgres} : exclu de {@code mvn verify}, lancé par le job « iam (PostgreSQL) » ({@code -Dgroups=postgres}).
  */
 @Tag("postgres")
-@DisplayName("PostgreSQL 18 (dépôts Jakarta Data) : comptes, compteurs, codes, rafraîchissement, révocation, audit")
+@DisplayName("PostgreSQL 18 (dépôts Jakarta Data) : comptes, compteurs partagés, usage unique, purge, révocation, audit")
 class PostgresRepositoriesTest {
 
     private static PostgresSupport db;
@@ -127,10 +124,6 @@ class PostgresRepositoriesTest {
         return Instant.now().truncatedTo(ChronoUnit.MICROS);
     }
 
-    private static byte[] sha256(String s) throws Exception {
-        return MessageDigest.getInstance("SHA-256").digest(s.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-    }
-
     private static UUID newAccount(String login) {
         UUID id = UUID.randomUUID();
         admin.createAccount(new Account(id, login, PHC, new byte[48], false, null, 0, List.of("clinicien"), "H1",
@@ -174,50 +167,113 @@ class PostgresRepositoriesTest {
     }
 
     @Test
-    @DisplayName("Code d'autorisation : premier usage, rejeu reconnu, inconnu ; une seule consommation sur 8 simultanées")
-    void authCodes() throws Exception {
-        UUID id = newAccount("it-code");
-        byte[] hash = sha256("code-" + UUID.randomUUID());
-        Instant t = now();
-        iam.insertAuthCode(new IamStore.AuthCode(hash, id, "pwa", "https://www.medimage.test/callback", "A".repeat(43),
-                t, List.of("pwd", "otp", "mfa"), t.plusSeconds(60), null, null, null, null));
+    @DisplayName("Usage unique (codes, rafraîchissement) : un jti inscrit une seule fois sur 8 inscriptions "
+            + "simultanées ; vu par api ; api ne peut pas inscrire")
+    void usedTokens() throws Exception {
+        RepositoryTokenRevocationList writer = new RepositoryTokenRevocationList(() -> iamUnit);
+        RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
+        String jti = "jti-code-" + UUID.randomUUID().toString().substring(0, 16);
+        Instant exp = now().plusSeconds(60);
         ExecutorService pool = Executors.newFixedThreadPool(8);
-        List<Future<IamStore.CodeUse>> results = new ArrayList<>();
+        List<Future<Boolean>> results = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
-            results.add(pool.submit((Callable<IamStore.CodeUse>) () -> iam.consumeAuthCode(hash, now())));
+            results.add(pool.submit((Callable<Boolean>) () -> writer.markUsed(jti, exp)));
         }
         int fresh = 0;
-        for (Future<IamStore.CodeUse> f : results) {
-            fresh += f.get() instanceof IamStore.CodeUse.Fresh ? 1 : 0;
+        for (Future<Boolean> f : results) {
+            fresh += f.get() ? 1 : 0;
         }
         pool.shutdown();
-        assertEquals(1, fresh);
-        UUID family = UUID.randomUUID();
-        iam.recordCodeIssue(hash, family, "jti-code-0000000000001", t.plusSeconds(300));
-        IamStore.CodeUse replay = iam.consumeAuthCode(hash, now());
-        assertEquals(family, assertInstanceOf(IamStore.CodeUse.Replayed.class, replay).code().familyId());
-        assertInstanceOf(IamStore.CodeUse.Unknown.class, iam.consumeAuthCode(sha256("autre"), now()));
+        assertEquals(1, fresh, "un seul premier usage");
+        assertFalse(writer.markUsed(jti, exp), "rejeu reconnu");
+        assertTrue(reader.isRevoked(jti), "inscription vue par api");
+        assertThrows(IllegalStateException.class, () -> reader.markUsed("jti-par-api-0000000002", exp),
+                "revocation_reader n'inscrit pas");
     }
 
     @Test
-    @DisplayName("Rafraîchissement : rotation, réutilisation reconnue, révocation de la famille avec ses jetons d'accès")
-    void refreshFamily() throws Exception {
-        UUID id = newAccount("it-refresh");
-        UUID family = UUID.randomUUID();
+    @DisplayName("Ralentissement en base : 8 échecs simultanés comptent pour 8 (compte, adresse) ; deux magasins "
+            + "distincts voient les mêmes compteurs")
+    void throttleCounters() throws Exception {
+        UUID id = newAccount("it-throttle");
         Instant t = now();
-        byte[] h1 = sha256("r1-" + family);
-        byte[] h2 = sha256("r2-" + family);
-        for (byte[] h : new byte[][] {h1, h2}) {
-            iam.insertRefreshToken(new IamStore.RefreshToken(h, family, id, "pwa", t, List.of("pwd", "otp", "mfa"), t,
-                    t.plus(Duration.ofMinutes(15)), t.plus(Duration.ofHours(8)), null, null, null, null));
+        javax.crypto.SecretKey key = hmacKey();
+        RepositoryThrottleStore a = new RepositoryThrottleStore(() -> iamUnit, () -> key);
+        RepositoryThrottleStore b = new RepositoryThrottleStore(() -> iamUnit, () -> key);
+        String ip = "198.51.100." + (1 + new java.security.SecureRandom().nextInt(200));
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        List<Future<?>> results = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            RepositoryThrottleStore s = i % 2 == 0 ? a : b;
+            results.add(pool.submit(() -> s.failure(ThrottleStore.Scope.IP, ip, t)));
+            results.add(pool.submit(() -> iam.recordFailure(id, t)));
         }
-        iam.recordRefreshAccess(h1, "jti-refresh-000000001", t.plusSeconds(300));
-        iam.recordRefreshAccess(h2, "jti-refresh-000000002", t.plusSeconds(300));
-        assertInstanceOf(IamStore.RefreshUse.Fresh.class, iam.useRefreshToken(h1, now()));
-        assertInstanceOf(IamStore.RefreshUse.Reused.class, iam.useRefreshToken(h1, now()));
-        List<IamStore.IssuedAccess> revoked = iam.revokeFamily(family, now());
-        assertEquals(2, revoked.size());
-        assertInstanceOf(IamStore.RefreshUse.Reused.class, iam.useRefreshToken(h2, now()), "famille révoquée");
+        for (Future<?> f : results) {
+            f.get();
+        }
+        pool.shutdown();
+        // 5 échecs : attente de 1 min (palier 1) ; les 3 suivants ouvrent une nouvelle fenêtre.
+        ThrottlePolicy.State expected = new ThrottlePolicy.State(3, t, 1, t.plus(ThrottlePolicy.FIRST_WAIT));
+        assertEquals(expected, iam.findAccount(id).orElseThrow().throttle(), "compte : aucune mise à jour perdue");
+        assertEquals(ThrottlePolicy.FIRST_WAIT, a.waitRemaining(ThrottleStore.Scope.IP, ip, t).orElseThrow());
+        assertEquals(ThrottlePolicy.FIRST_WAIT, b.waitRemaining(ThrottleStore.Scope.IP, ip, t).orElseThrow(),
+                "même compteur vu par l'autre magasin");
+        assertTrue(a.waitRemaining(ThrottleStore.Scope.LOGIN, ip, t).isEmpty(), "autre portée");
+        b.success(ThrottleStore.Scope.IP, ip);
+        assertTrue(a.waitRemaining(ThrottleStore.Scope.IP, ip, t).isEmpty(), "remise à zéro vue par l'autre");
+        assertTrue(iam.recordFailure(UUID.randomUUID(), t).isEmpty(), "compte inconnu");
+        try (Connection c = db.admin();
+             PreparedStatement keyed = c.prepareStatement("SELECT count(*) FROM login_throttle WHERE scope = 'IP' "
+                     + "AND key_hash = ?");
+             PreparedStatement plain = c.prepareStatement("SELECT count(*) FROM login_throttle WHERE "
+                     + "key_hash = sha256(convert_to(?, 'UTF8')) OR key_hash = sha256(convert_to(?, 'UTF8'))")) {
+            keyed.setBytes(1, RepositoryThrottleStore.keyHash(key, ThrottleStore.Scope.IP, ip));
+            assertEquals(1, count(keyed), "clé = HMAC-SHA256(clé secrète, portée:valeur), une seule ligne");
+            plain.setString(1, "IP:" + ip);
+            plain.setString(2, ip);
+            assertEquals(0, count(plain), "aucun SHA-256 simple de l'adresse en base");
+        }
+        RepositoryThrottleStore otherKey = new RepositoryThrottleStore(() -> iamUnit, PostgresRepositoriesTest::hmacKey);
+        assertTrue(otherKey.waitRemaining(ThrottleStore.Scope.IP, ip, t).isEmpty(),
+                "autre clé : la ligne n'est pas retrouvée");
+        RepositoryThrottleStore down = new RepositoryThrottleStore(() -> {
+            throw new IllegalStateException("unité absente");
+        }, () -> key);
+        assertThrows(RepositoryIamStore.IamStoreException.class,
+                () -> down.waitRemaining(ThrottleStore.Scope.IP, ip, t), "échec fermé");
+        RepositoryThrottleStore noKey = new RepositoryThrottleStore(() -> iamUnit, () -> {
+            throw new IllegalStateException("clé absente");
+        });
+        assertThrows(RepositoryIamStore.IamStoreException.class,
+                () -> noKey.failure(ThrottleStore.Scope.IP, ip, t), "clé HMAC absente : échec fermé");
+    }
+
+    private static long count(PreparedStatement ps) throws java.sql.SQLException {
+        try (ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    private static javax.crypto.SecretKey hmacKey() {
+        try {
+            javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance("HmacSHA256");
+            g.init(256);
+            return g.generateKey();
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    @DisplayName("Purge (rôle iam_app) : révocations expirées et compteurs inactifs supprimés")
+    void purge() throws Exception {
+        try (Connection c = db.admin(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO revoked_token VALUES ('purge-expire-0000000001', now() - interval '1 hour')");
+            st.execute("INSERT INTO login_throttle (key_hash, scope) VALUES (sha256('IP:purge'::bytea), 'IP')");
+        }
+        assertTrue(iam.purgeExpired() >= 2);
+        assertFalse(new RepositoryTokenRevocationList(() -> apiUnit).isRevoked("purge-expire-0000000001"));
     }
 
     @Test
@@ -277,12 +333,10 @@ class PostgresRepositoriesTest {
         OAuthSettings settings = OAuthSettings.load(props::get).orElseThrow();
         PasswordHasher hasher = new PasswordHasher(new PasswordHasher.Params(1024, 1, 1), random);
         TotpSecretCipher cipher = new TotpSecretCipher(keys::totpKey, random);
-        LoginService login = new LoginService(iam, hasher, cipher, new MemoryThrottle(), new MemoryThrottle(),
-                auditSupplier, clock);
-        TokenIssuer issuer = new TokenIssuer(settings, keys, auditSupplier, clock, random);
-        OAuthService oauth = new OAuthService(settings, iam, login, issuer, keys, writer, auditSupplier, clock, random);
-        IamComponents components = IamComponents.of(new IamComponents.Services(oauth,
-                new MfaService(iam, cipher, hasher, auditSupplier, clock, random, "MedImage-Trust"), keys, settings));
+        IamComponents components = IamComponents.of(IamComponents.assemble(new IamComponents.Dependencies(settings,
+                iam, new RepositoryThrottleStore(() -> iamUnit, keys::throttleKey), keys,
+                new PasetoGrantTokens(keys, "pwa", clock, random), writer, writer, hasher, auditSupplier, clock,
+                random)));
 
         // Compte créé par l'outil d'administration (rôle iam_admin).
         UUID id = UUID.randomUUID();
