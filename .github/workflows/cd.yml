@@ -69,7 +69,10 @@ jobs:
         # Hors ligne (-o) : cache Maven commun avec la CI (.github/actions/maven-cache), préchargé.
         run: mvn -B -o -f middleware/pom.xml -DskipTests package
       - name: Sommes SHA-256 des WAR (livrés tels quels en prod)
-        run: sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war > middleware/wars.sha256
+        # cli-lib : bibliothèques de l'outil de migration du magasin de clés d'iam (deploy.sh, migrate_iam_keys).
+        run: |
+          sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war \
+            middleware/iam/target/cli-lib/*.jar > middleware/wars.sha256
       - name: WAR testés en dev, pour deploy-prod
         # Pas pour une PR : deploy-prod ne s'exécute jamais sur une pull request.
         if: github.event_name != 'pull_request'
@@ -79,6 +82,7 @@ jobs:
           path: |
             middleware/api/target/api-1.0.war
             middleware/iam/target/iam-1.0.war
+            middleware/iam/target/cli-lib/
             middleware/wars.sha256
           if-no-files-found: error
           retention-days: 30
@@ -316,10 +320,11 @@ jobs:
           # Les variables des commandes distantes sont développées ici, côté runner, volontairement (valeurs vérifiées).
           # shellcheck disable=SC2029
           {
-            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target'"
+            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target/cli-lib'"
             scp -q -r scripts "prod:$d/"
             scp -q middleware/api/target/api-1.0.war "prod:$d/middleware/api/target/"
             scp -q middleware/iam/target/iam-1.0.war "prod:$d/middleware/iam/target/"
+            scp -q middleware/iam/target/cli-lib/*.jar "prod:$d/middleware/iam/target/cli-lib/"
             scp -q middleware/wars.sha256 "prod:$d/middleware/"
             ssh prod "cd '$d' && sha256sum --check --strict middleware/wars.sha256"
           }

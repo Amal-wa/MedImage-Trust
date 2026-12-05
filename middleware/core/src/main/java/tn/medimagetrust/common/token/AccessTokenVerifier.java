@@ -21,7 +21,8 @@ import java.util.function.Predicate;
  *   <li>{@code aud} contient l'audience configurée ;</li>
  *   <li>{@code nbf} ≤ maintenant + 30 s et {@code exp} > maintenant − 30 s ;</li>
  *   <li>durée de vie {@code exp − iat} ≤ 5 min (et {@code iat} ni postérieur à {@code exp}, ni dans le futur) ;</li>
- *   <li>{@code jti} présent et non révoqué.</li>
+ *   <li>{@code jti} présent et non révoqué ; famille ({@code fam}, si présente) non révoquée : un rejeu détecté par iam
+ *       inscrit la famille, et tous les jetons d'accès qu'elle a émis sont refusés.</li>
  * </ol>
  *
  * La moindre erreur, y compris une exception de la recherche de clé ou de la liste de révocation, lève
@@ -104,6 +105,9 @@ public final class AccessTokenVerifier {
             }
             // 8. Révocation.
             if (claims.jti() == null || claims.jti().isBlank() || revoked.test(claims.jti())) {
+                throw new InvalidTokenException();
+            }
+            if (claims.fam() != null && revoked.test(claims.fam())) {
                 throw new InvalidTokenException();
             }
             return claims;

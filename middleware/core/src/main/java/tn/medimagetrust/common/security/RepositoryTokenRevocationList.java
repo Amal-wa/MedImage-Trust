@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  * réussie à tort).</p>
  */
 @ApplicationScoped
-public class RepositoryTokenRevocationList implements TokenRevocationList {
+public class RepositoryTokenRevocationList implements TokenRevocationList, UsedTokenList {
 
     /** Unité de persistance en lecture seule (rôle {@code revocation_reader}), présente dans api et dans iam. */
     public static final String UNIT = "revocation";
@@ -73,6 +73,23 @@ public class RepositoryTokenRevocationList implements TokenRevocationList {
         } catch (RuntimeException e) {
             SafeLog.error("Révocation impossible : opération refusée");
             throw new IllegalStateException("Révocation impossible");
+        }
+    }
+
+    /**
+     * Premier usage d'un jeton sans état d'iam : {@code insert … on conflict do nothing} sur la clé primaire de
+     * {@code revoked_token} ; la seconde de deux transactions simultanées attend la première, puis n'insère rien.
+     */
+    @Override
+    public boolean markUsed(String jti, Instant exp) {
+        if (jti == null || !JTI.matcher(jti).matches() || exp == null) {
+            throw new IllegalArgumentException("Inscription invalide");
+        }
+        try {
+            return sessions().inTransaction(s -> new RevokedTokenRepository_(s).insertIfAbsent(jti, exp));
+        } catch (RuntimeException e) {
+            SafeLog.error("Liste des jetons utilisés injoignable : opération refusée");
+            throw new IllegalStateException("Liste des jetons utilisés injoignable");
         }
     }
 

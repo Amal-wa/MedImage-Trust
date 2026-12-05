@@ -21,8 +21,7 @@
   <persistence-unit name="iam" transaction-type="JTA">
     <jta-data-source>java:jboss/datasources/MedImageIamDS</jta-data-source>
     <class>tn.medimagetrust.iam.store.data.AccountEntity</class>
-    <class>tn.medimagetrust.iam.store.data.AuthCodeEntity</class>
-    <class>tn.medimagetrust.iam.store.data.RefreshTokenEntity</class>
+    <class>tn.medimagetrust.iam.store.data.LoginThrottleEntity</class>
     <class>tn.medimagetrust.iam.store.data.RecoveryCodeEntity</class>
     <class>tn.medimagetrust.iam.audit.data.AuditLogEntry</class>
     <class>tn.medimagetrust.common.security.data.RevokedToken</class>

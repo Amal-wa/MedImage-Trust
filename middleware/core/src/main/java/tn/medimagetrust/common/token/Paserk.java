@@ -6,8 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.PublicKey;
 
 /**
- * Sérialisation PASERK des clés publiques de version 4 (spécification PASERK, types {@code k4.public} et
- * {@code k4.pid}).
+ * Sérialisation PASERK des clés de version 4 (spécification PASERK, types {@code k4.public}, {@code k4.pid} et
+ * {@code k4.lid}).
  *
  * <pre>
  * k4.public = "k4.public." ‖ b64url(clé publique brute, 32 octets)
@@ -23,6 +23,12 @@ public final class Paserk {
 
     /** Préfixe d'un identifiant de clé publique v4. */
     public static final String K4_PID = "k4.pid.";
+
+    /** Préfixe d'une clé symétrique v4 (jamais émise : sert seulement au calcul de {@code k4.lid}). */
+    static final String K4_LOCAL = "k4.local.";
+
+    /** Préfixe d'un identifiant de clé symétrique v4. */
+    public static final String K4_LID = "k4.lid.";
 
     /** Taille du condensat de l'identifiant : 264 bits (33 octets, 44 caractères base64url). */
     static final int PID_BITS = 264;
@@ -64,14 +70,32 @@ public final class Paserk {
         return pidOf(K4_PUBLIC + Base64Url.encode(rawPublicKey));
     }
 
+    /**
+     * {@code k4.lid.…} d'une clé symétrique v4 (spécification PASERK, type {@code k4.lid}) :
+     * {@code "k4.lid." ‖ b64url(BLAKE2b-264("k4.lid." ‖ "k4.local." ‖ b64url(clé)))}. La clé elle-même n'est jamais
+     * sérialisée hors de ce calcul.
+     *
+     * @throws IllegalArgumentException clé qui ne fait pas exactement 32 octets
+     */
+    public static String k4Lid(byte[] rawSymmetricKey) {
+        if (rawSymmetricKey == null || rawSymmetricKey.length != PasetoV4Local.KEY_LENGTH) {
+            throw new IllegalArgumentException("Clé symétrique v4 de 32 octets attendue");
+        }
+        return idOf(K4_LID, K4_LOCAL + Base64Url.encode(rawSymmetricKey));
+    }
+
     private static String pidOf(String k4Public) {
-        byte[] header = K4_PID.getBytes(StandardCharsets.US_ASCII);
-        byte[] data = k4Public.getBytes(StandardCharsets.US_ASCII);
+        return idOf(K4_PID, k4Public);
+    }
+
+    private static String idOf(String prefix, String paserk) {
+        byte[] header = prefix.getBytes(StandardCharsets.US_ASCII);
+        byte[] data = paserk.getBytes(StandardCharsets.US_ASCII);
         Blake2bDigest digest = new Blake2bDigest(PID_BITS);
         digest.update(header, 0, header.length);
         digest.update(data, 0, data.length);
         byte[] out = new byte[digest.getDigestSize()];
         digest.doFinal(out, 0);
-        return K4_PID + Base64Url.encode(out);
+        return prefix + Base64Url.encode(out);
     }
 }

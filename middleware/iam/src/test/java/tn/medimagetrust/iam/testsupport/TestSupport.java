@@ -7,6 +7,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.TokenRevocationList;
+import tn.medimagetrust.common.security.UsedTokenList;
 
 import java.lang.reflect.Proxy;
 import java.time.Clock;
@@ -74,17 +75,35 @@ public final class TestSupport {
     }
 
     /** Liste de révocation en mémoire (sources de test seulement). */
-    public static final class InMemoryRevocationList implements TokenRevocationList {
+    public static final class InMemoryRevocationList implements TokenRevocationList, UsedTokenList {
+        /** Entrées écrites par {@link #revoke} (jetons d'accès, familles). */
         public final Map<String, Instant> revoked = new ConcurrentHashMap<>();
+        /** Entrées écrites par {@link #markUsed} (codes et jetons de rafraîchissement consommés). */
+        public final Map<String, Instant> used = new ConcurrentHashMap<>();
 
+        /**
+         * Une seule liste, comme la table {@code revoked_token} : un {@code jti} inscrit par l'une ou l'autre voie est
+         * révoqué ; les deux dictionnaires ne servent qu'à distinguer, dans les tests, une révocation d'une
+         * consommation.
+         */
         @Override
-        public boolean isRevoked(String jti) {
-            return revoked.containsKey(jti);
+        public synchronized boolean isRevoked(String jti) {
+            return revoked.containsKey(jti) || used.containsKey(jti);
         }
 
         @Override
-        public void revoke(String jti, Instant exp) {
+        public synchronized void revoke(String jti, Instant exp) {
             revoked.put(jti, exp);
+        }
+
+        /** Usage unique : comme {@code insert … on conflict do nothing} sur {@code revoked_token}. */
+        @Override
+        public synchronized boolean markUsed(String jti, Instant exp) {
+            if (isRevoked(jti)) {
+                return false;
+            }
+            used.put(jti, exp);
+            return true;
         }
     }
 

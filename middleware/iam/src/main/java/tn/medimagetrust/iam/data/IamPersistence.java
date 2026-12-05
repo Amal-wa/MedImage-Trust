@@ -6,9 +6,8 @@ import org.hibernate.jpa.HibernatePersistenceConfiguration;
 import tn.medimagetrust.common.security.data.RevokedToken;
 import tn.medimagetrust.iam.audit.data.AuditLogEntry;
 import tn.medimagetrust.iam.store.data.AccountEntity;
-import tn.medimagetrust.iam.store.data.AuthCodeEntity;
+import tn.medimagetrust.iam.store.data.LoginThrottleEntity;
 import tn.medimagetrust.iam.store.data.RecoveryCodeEntity;
-import tn.medimagetrust.iam.store.data.RefreshTokenEntity;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,8 +28,8 @@ public final class IamPersistence {
     public static final String UNIT = "iam";
 
     /** Entités de l'unité {@value #UNIT}, dans l'ordre du {@code persistence.xml}. */
-    public static final List<Class<?>> ENTITIES = List.of(AccountEntity.class, AuthCodeEntity.class,
-            RefreshTokenEntity.class, RecoveryCodeEntity.class, AuditLogEntry.class, RevokedToken.class);
+    public static final List<Class<?>> ENTITIES = List.of(AccountEntity.class, LoginThrottleEntity.class,
+            RecoveryCodeEntity.class, AuditLogEntry.class, RevokedToken.class);
 
     /** Entités de l'unité {@code revocation} (lecture seule, api et iam). */
     public static final List<Class<?>> REVOCATION_ENTITIES = List.of(RevokedToken.class);

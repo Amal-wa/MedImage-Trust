@@ -2,7 +2,8 @@
 
 iam authentifie (OAuth 2.1, code d'autorisation + PKCE `S256` ; mot de passe + TOTP) et émet les jetons d'accès
 PASETO `v4.public` que vérifient api et iam par `AccessTokenVerifier` de core. Exigences : SEC01, SEC02, SEC07
-(dossier v2.6 §7, §8.2, annexe des exigences). Schéma : [`../db/001_iam.sql`](../db/001_iam.sql).
+(dossier v2.6 §7, §8.2, annexe des exigences). Schéma : [`../db/001_iam.sql`](../db/001_iam.sql) puis
+[`../db/002_iam_stateless.sql`](../db/002_iam_stateless.sql). iam est **sans état** : voir « iam sans état ».
 
 ## Packages
 
@@ -10,19 +11,27 @@ PASETO `v4.public` que vérifient api et iam par `AccessTokenVerifier` de core. 
 tn.medimagetrust.iam
 ├── IamApplication           racine de l'hôte iam-host (iam.<domaine>) : émetteur https://iam.<domaine>
 ├── HealthResource           GET /health (sonde https://iam.<domaine>/health du test de fumée)
-├── IamComponents            assemblage (propriétés système, unité de persistance iam, clés) construit à la première requête
+├── IamComponents            assemblage (propriétés système, unité de persistance iam, clés) construit à la première requête ;
+│                            IamComponents.assemble : le même assemblage pour la production et les tests
+├── ExpiredEntriesPurge      minuterie EJB (5 min, non persistante) : purge de revoked_token et login_throttle
 ├── IamProducers             AuditSink (audit_log) pour les filtres de core (aucune liste de révocation propre)
 ├── IamSecurityConfiguration filtre de core dans iam : clés locales publiées, audience medimage-iam
 ├── password/   PasswordPolicy (NFKC, longueur, liste NCSC, mots du service), PasswordHasher (Argon2id, PHC)
 ├── mfa/        Totp (RFC 6238), TotpSecretCipher (AES-256-GCM), RecoveryCodes, MfaService (enrôlement)
-├── throttle/   ThrottlePolicy, MemoryThrottle (IP, identifiants inconnus), ClientAddress
-├── keys/       SigningKeyProvider, KeySchedule (publication puis activation), KeyStoreSigningKeyProvider (PKCS#12)
+├── throttle/   ThrottlePolicy, ThrottleStore (compteurs en base : IP, identifiants inconnus), ClientAddress
+├── keys/       SigningKeyProvider, KeySchedule (publication puis activation), LocalKeyProvider, LocalKeySchedule
+│               (clés symétriques v4.local), KeyStoreSigningKeyProvider (PKCS#12)
 ├── data/       IamPersistence (unité iam hors serveur : CLI, tests), NoJsonFormatMapper
-├── store/      Account, IamStore ; data/ : entités, IamRepository (Jakarta Data), RepositoryIamStore
+├── store/      Account, IamStore ; data/ : entités, IamRepository (Jakarta Data), RepositoryIamStore,
+│               RepositoryThrottleStore (login_throttle)
 ├── audit/      data/ : AuditLogEntry, AuditRepository (Jakarta Data), RepositoryAuditSink (audit_log, AuditChainFormat)
-├── oauth/      OAuthSettings, Pkce, LoginService, TokenIssuer, OAuthService, OAuthError
+├── oauth/      OAuthSettings, Pkce, LoginService, TokenIssuer, OAuthService, OAuthError, GrantTokens,
+│               PasetoGrantTokens (codes et jetons de rafraîchissement v4.local), Tenant
 ├── rest/       OAuthResource, LogoutResource, ReauthResource, MfaResource, WellKnownResource, HttpSupport
-└── cli/        CreateAccount (outil de création de compte, scripts/iam/create-account.sh)
+├── web/        NoHttpSessionFilter (aucune session HTTP, aucun cookie JSESSIONID)
+└── cli/        CreateAccount (scripts/iam/create-account.sh), RecordKeyRotation (KEY_ROTATION,
+                scripts/wildfly/iam-rotate-key.sh), MigrateKeyStore (migration idempotente du magasin,
+                scripts/wildfly/iam-migrate-keys.sh)
 ```
 
 ## Points d'accès
@@ -118,53 +127,152 @@ CLI) et confirmé par le premier code juste de la première connexion ; `/mfa/en
 ## Ralentissement (dossier v2.6, SEC02)
 
 5 échecs en 5 min : attente de 1 min, doublée à chaque série jusqu'à 15 min, sans verrouillage définitif ; remise à
-zéro au succès. Par compte (colonnes `failed_count`, `failure_window_start`, `lockout_level`, `locked_until`) et par
-adresse IP (en mémoire, réponse 429 avec `Retry-After`). L'adresse est celle de la connexion ; `X-Forwarded-For`
-n'est lu que derrière un mandataire déclaré dans `medimage.iam.trusted-proxies`. Un identifiant inconnu suit les
-mêmes compteurs (en mémoire, par condensat). Pendant l'attente, tout essai reçoit la réponse générique.
+zéro au succès. **Tous les compteurs sont en base**, partagés par toutes les instances d'iam :
+
+- par compte : colonnes `failed_count`, `failure_window_start`, `lockout_level`, `locked_until` de `account` ; un
+  échec est lu sous verrou de ligne, calculé (`ThrottlePolicy.onFailure`) et écrit dans une seule transaction
+  (`IamStore.recordFailure`) ;
+- par adresse IP (réponse 429 avec `Retry-After`) et par identifiant inconnu : table `login_throttle`
+  (`RepositoryThrottleStore`), clé = **HMAC-SHA256** de `"<portée>:<valeur>"` avec la clé secrète de 256 bits
+  `mit-throttle-hmac` du magasin Elytron (ni adresse ni identifiant en clair). C'est une **pseudonymisation par clé** :
+  un SHA-256 simple d'une adresse IPv4 se renverse en parcourant les 2<sup>32</sup> adresses en quelques minutes ; sans
+  la clé, ce parcours ne donne rien, et une fuite de la base seule ne révèle aucune adresse. Les lignes inactives
+  depuis 1 h sont en plus purgées. Clé absente : connexion refusée (échec fermé) ; ligne créée par
+  `insert … on conflict do nothing`, relue sous verrou (`for no key update`), mise à jour dans la même transaction.
+
+Deux échecs simultanés, sur une instance ou sur deux, comptent pour deux (`PostgresRepositoriesTest.throttleCounters`,
+8 échecs concurrents). L'adresse est celle de la connexion ; `X-Forwarded-For` n'est lu que derrière un mandataire
+déclaré dans `medimage.iam.trusted-proxies`. Pendant l'attente, tout essai reçoit la réponse générique. Base
+injoignable : la connexion est refusée (échec fermé).
 
 ## Jetons
 
 - Accès : PASETO `v4.public`, clé courante, pied `{"kid": paserkId}`, `iss`, `sub` (uuid du compte), `aud`
   (`medimage-api` et `medimage-iam`), `iat`, `nbf`, `exp ≤ iat + 5 min`, `jti` de 128 bits, `roles`, `auth_time`,
-  `amr` (`pwd`, `otp`, `mfa` ; code de secours : `pwd`, `mfa`), `fph`, `etab`.
+  `amr` (`pwd`, `otp`, `mfa` ; code de secours : `pwd`, `mfa`), `fph`, `etab`, `fam` (famille : la connexion qui
+  l'a émis). `AccessTokenVerifier` (core, donc api aussi) refuse un jeton dont le `jti` **ou** la famille `fam` est
+  dans la liste de révocation.
 - Empreinte : cookie `__Secure-Fgp` (`FingerprintCookie` de core), `Domain=<domaine>`, `Path=/`, Secure, HttpOnly,
   SameSite=Strict : posé par `iam.<domaine>`, il doit atteindre `api.<domaine>`. Le domaine vient de
   `medimage.iam.cookie-domain` ; il est obligatoire, et l'émetteur, les `redirect_uri` et les origines doivent en
   faire partie (sinon toute opération OAuth est refusée).
-- Rafraîchissement : 256 bits opaques, cookie `__Host-mit-refresh` (HttpOnly, Secure, SameSite=Strict, Path=/,
-  sans Domain : envoyé à `iam.<domaine>` seulement), rotation à chaque usage ; famille fermée après 15 min d'inactivité et 8 h au plus.
-- Code d'autorisation réutilisé : refus et révocation de ce qu'il a émis ; jeton de rafraîchissement réutilisé :
-  révocation de toute la famille et des jetons d'accès qu'elle a émis (RFC 9700).
+- Code d'autorisation : PASETO `v4.local` (voir « iam sans état »), valable 60 s, lié au client et à la
+  `redirect_uri` par l'assertion implicite.
+- Rafraîchissement : PASETO `v4.local`, cookie `__Host-mit-refresh` (HttpOnly, Secure, SameSite=Strict, Path=/,
+  sans Domain : envoyé à `iam.<domaine>` seulement), rotation à chaque usage ; 15 min d'inactivité, 8 h au plus après
+  la connexion.
+- Code d'autorisation rejoué : refus et révocation de sa famille (le jeton d'accès et le jeton de rafraîchissement
+  qu'il a émis) ; jeton de rafraîchissement réutilisé : révocation de toute la famille (RFC 9700).
 - Décision à refus par défaut (`LoginService.decide`, `OAuthService` : `CodeDecision`, `TokenDecision`) : tous les
   contrôles sont faits, sans retour anticipé qui en saute un ; le code ou les jetons ne sont émis qu'après un accord.
   À `/oauth/authorize`, la connexion est vérifiée même si le client, la `redirect_uri` ou PKCE sont invalides
   (Argon2id une fois, second facteur non consommé, refus `invalid_request`) ; la redirection part de la
-  `redirect_uri` de la configuration. À `/oauth/token`, un code ou un jeton de rafraîchissement bien formé est
+  `redirect_uri` de la configuration. À `/oauth/token`, un code ou un jeton de rafraîchissement qui se déchiffre est
   toujours consommé : un essai faux le rend inutilisable ; un jeton de rafraîchissement présenté avec un autre
-  client (ou sans client) révoque sa famille.
+  client (ou sans client) révoque sa famille. Un code présenté avec un autre client ou une autre `redirect_uri` ne
+  se déchiffre pas (assertion implicite) : il est refusé sans être consommé, et reste utilisable par le client
+  légitime pendant ses 60 s.
+
+## iam sans état
+
+Aucune donnée de connexion n'est gardée par une instance : toute instance d'iam sert toute requête, et deux instances
+sur la même base et le même magasin de clés sont interchangeables (`InterchangeabilityTest` en mémoire,
+`PostgresInterchangeabilityTest` sur PostgreSQL avec deux unités de persistance et deux lecteurs du même PKCS#12).
+
+- **Aucune session HTTP.** `NoHttpSessionFilter` (`web.xml`, `/*`, tous les types de répartition) : `getSession()` et
+  `getSession(true)` lèvent, `getSession(false)` rend `null`, un cookie `JSESSIONID` est refusé. Configuration de
+  session réduite au minimum (suivi par cookie seulement, Secure, HttpOnly, 1 min). Aucune classe n'appelle
+  `getSession` (règle ArchUnit 15). `NoHttpSessionTest` appelle chaque point d'accès et compare la liste, par
+  réflexion, à toutes les méthodes de ressource.
+- **Code d'autorisation** : PASETO `v4.local` (XChaCha20 et BLAKE2b, `PasetoV4Local` de core sur les primitives de
+  Bouncy Castle, vérifié contre les vecteurs officiels), 60 s. Revendications : `typ=code`, `tid`, `sub`,
+  `client_id`, `redirect_uri`, `code_challenge`, `jti`, `fam`, `auth_time`, `amr`, `iat`, `exp`. Assertion
+  implicite : `PAE("medimage-iam/code", client_id, redirect_uri)`. Pied : `{"kid":"k4.lid.…"}` (PASERK).
+- **Jeton de rafraîchissement** : PASETO `v4.local`. Revendications : `typ=refresh`, `tid`, `sub`, `client_id`,
+  `fam`, `jti`, `auth_time`, `amr`, `iat`, `exp` (min(`iat` + 15 min, `auth_time` + 8 h)). Assertion implicite :
+  `PAE("medimage-iam/refresh", client enregistré)` ; le `client_id` de la requête est comparé à la revendication.
+- **`tid`** (tenant) : prévu dans les deux jetons, valeur unique `default` (`Tenant.DEFAULT`) ; toute autre valeur est
+  refusée. Aucune logique de tenant avant la phase 3.
+- **Usage unique et rejeu, sans stocker les jetons.** La seule donnée côté serveur est la liste partagée
+  `revoked_token`. À chaque échange, le `jti` présenté y est inscrit jusqu'à son expiration
+  (`UsedTokenList.markUsed` : `insert … on conflict do nothing`, vrai au premier usage seulement, atomique entre
+  instances). `jti` déjà inscrit = rejeu : la famille `fam` est inscrite à son tour (jusqu'à `auth_time` + 8 h +
+  durée de vie maximale d'un jeton d'accès + tolérance d'horloge), et tout jeton de cette famille est refusé : codes,
+  jetons de rafraîchissement (`OAuthService`) et jetons d'accès (`AccessTokenVerifier`, dans api comme dans iam).
+  `/logout` et `/oauth/revoke` inscrivent le `jti` du jeton d'accès et la famille.
+- **Purge automatique** : `ExpiredEntriesPurge` (minuterie EJB non persistante, toutes les 5 min, sur chaque instance)
+  appelle `iam_purge_expired()` : entrées expirées de `revoked_token` (1 min de marge) et compteurs inactifs de
+  `login_throttle` (1 h). Idempotente : deux instances qui purgent ensemble ne se gênent pas.
+- **TOTP** : le dernier pas accepté (`totp_last_step`) reste une donnée du compte, en base.
+- **Plus de tables `auth_code` ni `refresh_token`** (supprimées par `002_iam_stateless.sql`, avec leur code). À la
+  migration, les connexions en cours doivent être refaites (les jetons d'accès déjà émis restent valables jusqu'à leur
+  expiration, 5 min au plus).
+
+### Ce qui est en mémoire, et pourquoi c'est sans risque à plusieurs instances
+
+| En mémoire | Nature | Pourquoi c'est sans risque |
+|---|---|---|
+| Cache du magasin de clés (`KeyStoreSigningKeyProvider`) | configuration relue quand le fichier change (au plus toutes les 10 s) | chaque instance relit le même fichier ; une clé nouvelle est publiée (signature) ou acceptée (déchiffrement) avant d'être active : deux instances qui ne l'ont pas encore relue au même instant produisent et acceptent les mêmes jetons |
+| Assemblage `IamComponents` (services construits à la première requête) | objets de service, réglages lus dans les propriétés système | reconstructible à l'identique sur toute instance ; aucune donnée de requête ni de connexion |
+| Compteur `PasswordHasher.computations` | nombre de calculs Argon2id de l'objet | lu par les tests seulement ; aucun code de production ne le lit, il ne pèse sur aucune décision |
+| Liste NCSC (`PasswordPolicy`) | ressource du WAR, chargée une fois | identique sur toutes les instances, en lecture seule |
+
+Rien d'autre : codes, jetons de rafraîchissement, usages, familles révoquées et compteurs de ralentissement sont en
+base ou dans les jetons chiffrés. Le journal de rotation des clés n'est plus déduit de la mémoire d'une instance
+(l'ancien `TokenIssuer.lastKey` est supprimé) : `KEY_ROTATION` est écrit par l'outil de rotation (voir « Clés »).
 
 ## Clés (Elytron)
 
 Magasin **PKCS#12** géré par la ressource Elytron `key-store=medimage-iam-keys` (`scripts/wildfly/iam-keys.cli`).
 Le `credential-store` d'Elytron a été écarté : son opération `generate-key-pair` ne propose que RSA, DSA et EC (pas
 Ed25519). Un PKCS#12 contient des paires Ed25519 (keytool, JDK 15 et plus) et la clé secrète AES du TOTP, et iam le lit
-par la JCA seule. Mot de passe : `$MIT_BASE/iam/keystore.pass` (aléatoire, 600), passé à la `credential-reference`
+par la JCA seule. Il contient aussi les clés symétriques de 256 bits des jetons `v4.local` (entrées `SecretKeyEntry`,
+alias `mit-local-<activation>`, identifiant PASERK `k4.lid`) et la clé HMAC-SHA256 de 256 bits des compteurs de
+ralentissement (alias `mit-throttle-hmac`). Mot de passe : `$MIT_BASE/iam/keystore.pass` (aléatoire, 600), passé à la `credential-reference`
 Elytron par le fichier temporaire d'`install-wildfly.sh` (comme le magasin TLS) et à iam par la variable
 `MEDIMAGE_IAM_KEYSTORE_PASSWORD` (`$MIT_BASE/iam/iam.env`, lu par `bin/standalone.conf`). Vérifié par le job CD de
 dev seulement (aucun WildFly en local).
 
-Rotation (`scripts/wildfly/iam-rotate-key.sh`) : nouvelle paire sous l'alias `mit-sign-<activation>`, activation dans
-10 min ; publiée tout de suite, active ensuite ; l'ancienne reste publiée 10 min (durée de vie d'un jeton + 5 min).
-Premier jeton signé par une nouvelle clé : événement `KEY_ROTATION` (refus d'émettre si l'audit échoue). Dev :
-`scripts/dev/iam-keys.sh` ou `.ps1`, dans `.dev/iam/` (ignoré par git, vérifié par `git check-ignore`).
+Rotation (`scripts/wildfly/iam-rotate-key.sh`), comme pour la clé de signature : nouvelle paire sous l'alias
+`mit-sign-<activation>` et nouvelle clé symétrique `mit-local-<activation>`, activation dans 10 min. La clé de
+signature est publiée tout de suite et active ensuite ; l'ancienne reste publiée 10 min (durée de vie d'un jeton +
+5 min). La clé symétrique est acceptée au déchiffrement dès son ajout ; l'ancienne reste acceptée 8 h 05 après son
+remplacement (durée d'une famille de rafraîchissement + 5 min).
+
+**Migration d'un magasin antérieur** (`scripts/wildfly/iam-migrate-keys.sh`, outil `iam.cli.MigrateKeyStore`). Un
+magasin créé avant iam sans état n'a ni clé symétrique ni clé HMAC : iam répondrait 503 et le test de fumée échouerait.
+La migration est appelée par `install-wildfly.sh` et par `deploy.sh` (donc par `scripts/prod/activate.sh`), avant le
+test de fumée, par la fonction `migrate_iam_keys` de `scripts/lib/common.sh`. Elle est **idempotente** :
+
+- magasin complet (cas normal, et tout magasin créé par `--init` depuis iam sans état) : rien n'est fait, aucun
+  fichier n'est écrit, la base n'est pas contactée ;
+- sinon : seules les clés manquantes sont ajoutées (`mit-local-<maintenant>`, active tout de suite ;
+  `mit-throttle-hmac`), les clés de signature et la clé du TOTP sont recopiées telles quelles et contrôlées (mêmes
+  alias, mêmes clés publiques) ; un événement `KEY_ROTATION` (acteur `system`, ressource = alias ajouté, motif
+  `key_migration`) est écrit par clé ajoutée ; le magasin complété, écrit dans une copie (600) et relu, remplace
+  l'ancien par un renommage atomique. Audit impossible (base injoignable, droits) : magasin inchangé, déploiement
+  arrêté avant le test de fumée (échec fermé ; le retour arrière garde l'ancien magasin, que l'ancienne version lit).
+
+Le compte et l'URL de la base viennent de `<env>.properties` (`db.url`, `db.iam.user`), le mot de passe de
+`$MIT_BASE/iam/db-iam.pass`, le pilote du module `org.postgresql` de WildFly ; l'outil a besoin du WAR et de
+`iam/target/cli-lib`, livrés avec chaque version (`cd.yml`, sommes SHA-256 vérifiées sur le serveur).
+
+**Audit de la rotation.** L'événement `KEY_ROTATION` (acteur `system`, ressource `mit-sign-<activation>`, motif
+`key_scheduled`) est écrit par le script, par l'outil `iam.cli.RecordKeyRotation` : les clés sont ajoutées à une
+copie du magasin, l'outil vérifie la copie et écrit l'événement, puis la copie remplace le magasin. Audit
+impossible : le magasin reste inchangé. Variables : `IAM_JDBC_URL`, `IAM_DB_USER` (compte d'iam),
+`IAM_DB_PASSWORD_FILE` (fichier, jamais le mot de passe), `PG_JDBC_JAR`. `--init` (installation) crée toutes les
+clés (signature, symétrique, TOTP, HMAC) et n'écrit pas d'événement : la base peut ne pas exister encore. Dev : `scripts/dev/iam-keys.sh` ou `.ps1`, dans `.dev/iam/` (ignoré
+par git, vérifié par `git check-ignore`).
 
 ## Base de données
 
-`iam/db/001_iam.sql` : `account`, `auth_code`, `refresh_token`, `recovery_code`, `revoked_token`, fonction
-`iam_purge_expired()` (`SECURITY DEFINER`). Rôles `NOLOGIN` : `iam_owner` (propriétaire), `iam_app` (lecture, mises à
-jour des seules colonnes de connexion, aucun `DELETE`), `iam_admin` (création de compte, rôles), `revocation_reader`
-(api : lecture de `revoked_token`).
+`iam/db/001_iam.sql` puis `iam/db/002_iam_stateless.sql` (à appliquer dans cet ordre, une fois chacun, en
+superutilisateur). Après les deux : `account`, `recovery_code`, `revoked_token` (révocations, usages uniques,
+familles), `login_throttle` (compteurs par IP et identifiant inconnu), fonction `iam_purge_expired()`
+(`SECURITY DEFINER`). `auth_code` et `refresh_token` n'existent plus. Rôles `NOLOGIN` : `iam_owner` (propriétaire),
+`iam_app` (lecture, mises à jour des seules colonnes de connexion et des compteurs, aucun `DELETE`), `iam_admin`
+(création de compte, rôles), `revocation_reader` (api : lecture de `revoked_token`).
 
 ### Accès aux données : Jakarta Data
 
@@ -181,7 +289,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 
 | Dépôt | Entités | Utilisé par |
 |---|---|---|
-| `IamRepository` | `AccountEntity`, `AuthCodeEntity`, `RefreshTokenEntity`, `RecoveryCodeEntity` | `RepositoryIamStore` (WAR et outil CLI) |
+| `IamRepository` | `AccountEntity`, `LoginThrottleEntity`, `RecoveryCodeEntity` | `RepositoryIamStore` (WAR et outil CLI), `RepositoryThrottleStore` |
 | `AuditRepository` | `AuditLogEntry` | `RepositoryAuditSink` |
 | `RevokedTokenRepository` (core) | `RevokedToken` | `RepositoryTokenRevocationList` (api, filtres d'iam, écriture par iam) |
 
@@ -189,8 +297,9 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
   `update … where` conditionnels : la seconde transaction attend le verrou de ligne, réévalue la condition et ne
   modifie rien. Ce que JDQL ne sait pas exprimer passe par la méthode d'accès à la ressource du dépôt
   (`StatelessSession session()`) : verrou `pg_advisory_xact_lock(hashtext(:key))` de la chaîne d'audit (SQL natif, clé
-  liée) et `insert … on conflict do nothing` de la liste de révocation (HQL). Aucune connexion JDBC ouverte à la main
-  (règle ArchUnit 14).
+  liée), `insert … on conflict do nothing` de la liste de révocation et des compteurs (HQL), lecture sous verrou de
+  ligne d'un compte ou d'un compteur (`LockMode.PESSIMISTIC_WRITE`, `for no key update`), appel de
+  `iam_purge_expired()` (SQL natif). Aucune connexion JDBC ouverte à la main (règle ArchUnit 14).
 - **Une session par opération.** L'implémentation générée est un bean `@Dependent` qui garde une seule
   `StatelessSession` ; injectée dans un bean `@ApplicationScoped`, elle serait partagée entre les fils de requête.
   `common.data.DataSessions` construit donc le dépôt généré sur une session neuve (`new IamRepository_(session)`),
@@ -219,15 +328,23 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `PasswordPolicyTest` | SHA3-224 : 8 vecteurs NIST CAVP ; repli de casse et NFKC ; 12 à 128 points de code (1 Mio refusé avant NFKC) ; liste NCSC complète, triée, condensats seulement ; « password » et « 123456 » refusés par le serveur sans Argon2id ; liste mal formée refusée ; même fonction pour l'outil et le serveur |
 | `TotpTest` | vecteurs SHA-1 de la RFC 6238 annexe B ; fenêtre ±1 et ±2 ; rejeu ; URI `otpauth` |
 | `TotpSecretCipherTest` | AES-256-GCM lié au compte ; codes de secours |
-| `ThrottleTest` | 1, 2, 4, 8, 15 min ; fenêtre de 5 min ; IP isolée ; adresse de la connexion |
-| `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe |
+| `ThrottleTest` | 1, 2, 4, 8, 15 min ; fenêtre de 5 min ; IP isolée, portées séparées (magasin partagé) ; adresse de la connexion |
+| `ThrottleKeyHashTest` | clé des lignes de `login_throttle` : HMAC-SHA256 déterministe (référence JCA), différent du SHA-256 simple de l'adresse, dépend de la clé ; clé absente ou de 16 octets refusée |
+| `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe ; clés symétriques `mit-local-*` (k4.lid, clé suivante acceptée, magasin sans clé symétrique : refus) |
+| `PasetoGrantTokensTest` | codes et jetons de rafraîchissement `v4.local` : aller-retour, contenu chiffré, liaison au client et à la `redirect_uri`, types séparés, tenant unique, altération de chaque partie, autre clé, rotation (ancienne clé 8 h 05) |
+| `InterchangeabilityTest` | deux instances indépendantes (objets distincts, mêmes données et clés) : code émis par A échangé sur B ; rafraîchissement émis par B utilisé sur A ; rejeu sur l'une détecté par l'autre ; ralentissement partagé ; durées du rafraîchissement (15 min d'inactivité, 8 h au total) sur les deux instances |
+| `NoHttpSessionTest` | chaque point d'accès sans `getSession` ni cookie `JSESSIONID` (liste comparée par réflexion aux méthodes de ressource) ; `NoHttpSessionFilter` |
+| `RecordKeyRotationTest` | événement `KEY_ROTATION` (acteur, ressource, motif) ; audit impossible : exception ; copie du magasin vérifiée ; options et fichier du mot de passe |
+| `MigrateKeyStoreTest` | magasin ancien format : 503 ; migration (clé symétrique et clé HMAC, un `KEY_ROTATION` par clé, clés de signature et du TOTP inchangées) ; 303 puis 200 ; seconde exécution : fichier identique, aucun événement ; audit impossible : magasin inchangé ; seule la clé manquante ajoutée |
+| `WebXmlTest` | filtre de rôles RESTEasy ; filtre sans session sur `/*`, configuration de session minimale |
 | `EndToEndTest` | chaîne complète et tous les refus génériques ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
 | `BypassAttemptsTest` | une méthode par alerte CodeQL `java/user-controlled-bypass` de la PR #27 : paramètres absents, vides, en double, autre casse, compte inconnu ou en attente, second facteur absent, code, verifier, `redirect_uri`, client et cookie modifiés : aucun code ni jeton ; TOTP non consommé par une requête invalide ; code et jeton consommés par un essai faux |
-| `PostgresRepositoriesTest` (groupe `postgres`) | dépôts Jakarta Data sur PostgreSQL 18 réel, avec les comptes de chaque rôle : droits, anti-rejeu concurrent (8 transactions simultanées), codes, familles, révocation, audit chaîné ; parcours `/oauth` puis `/logout` vu par api |
+| `PostgresRepositoriesTest` (groupe `postgres`) | dépôts Jakarta Data sur PostgreSQL 18 réel, avec les comptes de chaque rôle : droits, anti-rejeu TOTP concurrent, usage unique d'un `jti` (8 inscriptions simultanées, une seule réussie), compteurs de ralentissement atomiques (8 échecs simultanés, compte et adresse, deux magasins), purge, révocation, audit chaîné ; parcours `/oauth` puis `/logout` vu par api |
+| `PostgresInterchangeabilityTest` (groupe `postgres`) | deux assemblages complets sur la même base (deux unités de persistance) et le même PKCS#12 (deux lecteurs) : code, rafraîchissement, rejeu et compteurs partagés |
 | `SchemaValidationTest` (groupe `postgres`) | unités `iam` et `revocation` validées contre le schéma SQL (`validate`) ; une entité fautive fait échouer la validation |
 | `PersistenceXmlTest` | `persistence.xml` d'iam et d'api : unités, JTA, sources JNDI, réglages identiques à `IamPersistence` ; toute `@Entity` du code de production est déclarée |
 | `NoDatabaseAtStartupTest` | base absente : unités construites sans connexion, puis magasin, audit et révocation refusent |
-| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13 et 14 d'iam |
+| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13, 14 et 15 (aucune session HTTP) d'iam |
 
 `mvn -B -f middleware/pom.xml -pl iam -am test -Dgroups=postgres` : Testcontainers (`postgres:18`), ou la grappe de
 `MEDIMAGE_TEST_PG_URL` ; sans l'un ni l'autre, les tests sont sautés avec un message (et le job CI échoue).
@@ -243,7 +360,12 @@ SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh`.
   hors serveur (transactions locales, PostgreSQL 18). Restent à voir au premier déploiement : transaction JTA ouverte
   par `StatelessSession.beginTransaction()`, injection des unités (`@PersistenceUnit`), découverte des dépôts générés,
   et déploiement sans base.
-- Compteurs par IP et par identifiant inconnu en mémoire : propres à chaque nœud (le dossier ne prévoit qu'un nœud).
+- iam sans état, **non vérifié sur un serveur réel** : minuterie EJB de purge (`@Schedule` non persistante),
+  `NoHttpSessionFilter` et configuration de session de `web.xml` sous Undertow, verrous de ligne sous JTA. Prouvé hors
+  serveur (deux instances en mémoire, deux unités de persistance sur PostgreSQL 18).
+- Pseudonymes de `login_throttle` : HMAC par clé. Qui détient la base **et** le magasin de clés peut encore tester
+  une adresse donnée (c'est une pseudonymisation, pas une anonymisation) ; la purge limite la durée de conservation
+  (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas tournée : la changer remettrait les compteurs à zéro.
 - L'alerte au 20e échec en 1 h (A1B) est calculée par le moteur d'alertes d'api, en mémoire : les échecs écrits par
   iam dans `audit_log` ne l'alimentent pas encore (persistance de la chaîne d'api au prompt 14).
 - Pas de page de connexion : la PWA (ou une page d'iam à venir) poste vers `/oauth/authorize`.

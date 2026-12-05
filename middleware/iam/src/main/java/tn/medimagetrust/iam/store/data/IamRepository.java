@@ -4,6 +4,7 @@ import jakarta.data.repository.Find;
 import jakarta.data.repository.Insert;
 import jakarta.data.repository.Query;
 import jakarta.data.repository.Repository;
+import org.hibernate.LockMode;
 import org.hibernate.StatelessSession;
 
 import java.time.Instant;
@@ -12,8 +13,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Dépôt Jakarta Data d'iam (comptes, codes d'autorisation, jetons de rafraîchissement, codes de secours) ;
- * implémentation générée par {@code hibernate-processor} ({@code IamRepository_}).
+ * Dépôt Jakarta Data d'iam (comptes, compteurs de ralentissement, codes de secours, purge) ; implémentation générée
+ * par {@code hibernate-processor} ({@code IamRepository_}). Aucun code d'autorisation ni jeton de rafraîchissement
+ * n'est stocké (jetons sans état).
  *
  * <p>Requêtes JDQL paramétrées. Les mises à jour qui protègent contre le rejeu sont des {@code update … where}
  * conditionnels : la ligne est verrouillée par la première transaction, la seconde réévalue la condition après elle et
@@ -23,7 +25,10 @@ import java.util.UUID;
 @Repository(dataStore = "iam")
 public interface IamRepository {
 
-    /** Méthode d'accès à la ressource (Jakarta Data 1.0) : non utilisée ici, gardée pour les besoins hors JDQL. */
+    /**
+     * Méthode d'accès à la ressource (Jakarta Data 1.0), pour ce que JDQL ne sait pas exprimer : verrou de ligne
+     * ({@link #lockedAccount}, {@link #lockedThrottle}), {@code insert … on conflict}, appel de la fonction de purge.
+     */
     StatelessSession session();
 
     // ----------------------------------------------------------------- comptes
@@ -36,6 +41,11 @@ public interface IamRepository {
 
     @Insert
     void insert(AccountEntity account);
+
+    /** Ligne du compte verrouillée jusqu'à la fin de la transaction ({@code select … for no key update}). */
+    default Optional<AccountEntity> lockedAccount(UUID id) {
+        return Optional.ofNullable(session().get(AccountEntity.class, id, LockMode.PESSIMISTIC_WRITE));
+    }
 
     @Query("update Account set failedCount = :failedCount, failureWindowStart = :windowStart, "
             + "lockoutLevel = :lockoutLevel, lockedUntil = :lockedUntil where id = :id")
@@ -58,43 +68,6 @@ public interface IamRepository {
             + "totpLastStep = :step where id = :id and totpPendingEnc = :expected")
     int activatePendingTotp(UUID id, byte[] expected, byte[] active, long step);
 
-    // ----------------------------------------------------------------- codes d'autorisation
-
-    @Insert
-    void insert(AuthCodeEntity code);
-
-    @Find
-    Optional<AuthCodeEntity> authCode(byte[] codeHash);
-
-    @Query("update AuthCode set usedAt = :now where codeHash = :hash and usedAt is null")
-    int markCodeUsed(byte[] hash, Instant now);
-
-    @Query("update AuthCode set familyId = :family, accessJti = :jti, accessExp = :exp where codeHash = :hash")
-    int recordCodeIssue(byte[] hash, UUID family, String jti, Instant exp);
-
-    @Query("from AuthCode where familyId = :family and accessJti is not null")
-    List<AuthCodeEntity> codesIssuingAccess(UUID family);
-
-    // ----------------------------------------------------------------- jetons de rafraîchissement
-
-    @Insert
-    void insert(RefreshTokenEntity token);
-
-    @Find
-    Optional<RefreshTokenEntity> refreshToken(byte[] tokenHash);
-
-    @Query("update RefreshToken set usedAt = :now where tokenHash = :hash and usedAt is null and revokedAt is null")
-    int markRefreshUsed(byte[] hash, Instant now);
-
-    @Query("update RefreshToken set revokedAt = :now where familyId = :family and revokedAt is null")
-    int revokeFamily(UUID family, Instant now);
-
-    @Query("from RefreshToken where familyId = :family and accessJti is not null")
-    List<RefreshTokenEntity> refreshTokensIssuingAccess(UUID family);
-
-    @Query("update RefreshToken set accessJti = :jti, accessExp = :exp where tokenHash = :hash")
-    int recordRefreshAccess(byte[] hash, String jti, Instant exp);
-
     // ----------------------------------------------------------------- codes de secours
 
     @Query("update RecoveryCode set usedAt = :now where accountId = :account and usedAt is null")
@@ -108,4 +81,40 @@ public interface IamRepository {
 
     @Query("update RecoveryCode set usedAt = :now where id = :id and usedAt is null")
     int useRecoveryCode(long id, Instant now);
+
+    // ----------------------------------------------------------------- ralentissement par adresse et identifiant
+
+    /** Crée la ligne du compteur si elle n'existe pas (HQL {@code on conflict do nothing}, clé liée). */
+    default void createThrottleIfAbsent(byte[] keyHash, String scope) {
+        session().createMutationQuery("insert into LoginThrottle (keyHash, scope, failedCount, lockoutLevel) "
+                        + "values (:key, :scope, 0, 0) on conflict do nothing")
+                .setParameter("key", keyHash)
+                .setParameter("scope", scope)
+                .executeUpdate();
+    }
+
+    /** Ligne du compteur verrouillée jusqu'à la fin de la transaction. */
+    default Optional<LoginThrottleEntity> lockedThrottle(byte[] keyHash) {
+        return Optional.ofNullable(session().get(LoginThrottleEntity.class, keyHash, LockMode.PESSIMISTIC_WRITE));
+    }
+
+    @Find
+    Optional<LoginThrottleEntity> throttle(byte[] keyHash);
+
+    @Query("update LoginThrottle set failedCount = :failedCount, windowStart = :windowStart, "
+            + "lockoutLevel = :lockoutLevel, lockedUntil = :lockedUntil where keyHash = :keyHash")
+    int saveThrottle(byte[] keyHash, int failedCount, Instant windowStart, int lockoutLevel, Instant lockedUntil);
+
+    // ----------------------------------------------------------------- purge
+
+    /**
+     * Purge des entrées expirées ({@code revoked_token}, {@code login_throttle}) par la fonction
+     * {@code iam_purge_expired} (SECURITY DEFINER : {@code iam_app} n'a aucun droit DELETE).
+     *
+     * @return nombre d'entrées supprimées
+     */
+    default long purgeExpired() {
+        Long n = session().createNativeQuery("SELECT iam_purge_expired()", Long.class).getSingleResult();
+        return n.longValue();
+    }
 }

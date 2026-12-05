@@ -10,18 +10,14 @@ import tn.medimagetrust.common.security.AuthenticationFilter;
 import tn.medimagetrust.common.security.SecurityConfiguration;
 import tn.medimagetrust.common.token.Base64Url;
 import tn.medimagetrust.iam.IamComponents;
-import tn.medimagetrust.iam.mfa.MfaService;
 import tn.medimagetrust.iam.mfa.RecoveryCodes;
 import tn.medimagetrust.iam.mfa.Totp;
 import tn.medimagetrust.iam.mfa.TotpSecretCipher;
-import tn.medimagetrust.iam.oauth.LoginService;
-import tn.medimagetrust.iam.oauth.OAuthService;
 import tn.medimagetrust.iam.oauth.OAuthSettings;
-import tn.medimagetrust.iam.oauth.TokenIssuer;
+import tn.medimagetrust.iam.oauth.PasetoGrantTokens;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.password.PasswordPolicy;
 import tn.medimagetrust.iam.store.Account;
-import tn.medimagetrust.iam.throttle.MemoryThrottle;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 
 import java.lang.reflect.Proxy;
@@ -37,9 +33,13 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * iam complet sans serveur : mêmes services que la production, avec magasin, révocation, audit et clés en mémoire.
- * Mots de passe, secrets TOTP et clés sont tirés à l'exécution par {@link SecureRandom} : rien n'est écrit dans le
- * dépôt.
+ * iam complet sans serveur : mêmes services que la production ({@link IamComponents#assemble}), avec magasin,
+ * compteurs de ralentissement, révocation, audit et clés en mémoire. Mots de passe, secrets TOTP et clés sont tirés à
+ * l'exécution par {@link SecureRandom} : rien n'est écrit dans le dépôt.
+ *
+ * <p>{@link #sibling()} construit une <b>seconde instance indépendante</b> d'iam (nouveaux objets de service) sur les
+ * mêmes données partagées (comptes, compteurs, liste de révocation, clés, horloge) : comme deux serveurs derrière un
+ * répartiteur, sur la même base et le même magasin de clés.</p>
  */
 public final class IamFixture {
 
@@ -59,24 +59,57 @@ public final class IamFixture {
         }
     }
 
-    public final TestSupport.MutableClock clock = new TestSupport.MutableClock(Instant.parse("2026-12-01T10:00:00Z"));
-    public final TestSupport.RecordingAuditSink audit = new TestSupport.RecordingAuditSink();
-    public final TestSupport.InMemoryRevocationList revocations = new TestSupport.InMemoryRevocationList();
-    public final InMemoryIamStore store = new InMemoryIamStore();
-    public final TestSigningKeyProvider keys = new TestSigningKeyProvider(Instant.parse("2026-11-01T00:00:00Z"));
+    public final TestSupport.MutableClock clock;
+    public final TestSupport.RecordingAuditSink audit;
+    public final TestSupport.InMemoryRevocationList revocations;
+    public final InMemoryIamStore store;
+    public final InMemoryThrottleStore throttle;
+    public final TestSigningKeyProvider keys;
     public final SecureRandom random = new SecureRandom();
     public final PasswordHasher hasher;
     public final OAuthSettings settings;
     public final TotpSecretCipher cipher;
     public final IamComponents components;
-    private final Supplier<Optional<AuditSink>> auditSupplier = () -> Optional.of(audit);
+    private final Supplier<Optional<AuditSink>> auditSupplier;
 
     public IamFixture() {
         this(PasswordHasher.Params.SPECIFICATION);
     }
 
     public IamFixture(PasswordHasher.Params params) {
+        this(params, null);
+    }
+
+    /**
+     * Instance d'iam ; {@code shared} non nul : seconde instance sur les données de {@code shared} (comptes, compteurs,
+     * liste de révocation, clés, audit, horloge), avec des objets de service construits à neuf.
+     */
+    private IamFixture(PasswordHasher.Params params, IamFixture shared) {
+        this.clock = shared != null ? shared.clock
+                : new TestSupport.MutableClock(Instant.parse("2026-12-01T10:00:00Z"));
+        this.audit = shared != null ? shared.audit : new TestSupport.RecordingAuditSink();
+        this.revocations = shared != null ? shared.revocations : new TestSupport.InMemoryRevocationList();
+        this.store = shared != null ? shared.store : new InMemoryIamStore();
+        this.throttle = shared != null ? shared.throttle : new InMemoryThrottleStore();
+        this.keys = shared != null ? shared.keys : new TestSigningKeyProvider(Instant.parse("2026-11-01T00:00:00Z"));
+        this.auditSupplier = () -> Optional.of(audit);
         this.hasher = new PasswordHasher(params, random);
+        this.settings = settings();
+        this.cipher = new TotpSecretCipher(keys::totpKey, random);
+        this.components = IamComponents.of(IamComponents.assemble(new IamComponents.Dependencies(settings, store,
+                throttle, keys, new CountingGrantTokens(new PasetoGrantTokens(keys, CLIENT_ID, clock, random), store),
+                revocations, revocations, hasher, auditSupplier, clock, random)));
+    }
+
+    /**
+     * Seconde instance indépendante d'iam : services, émetteur, chiffrement des codes et des jetons construits à neuf,
+     * sur les comptes, compteurs, liste de révocation, clés, audit et horloge de celle-ci.
+     */
+    public IamFixture sibling() {
+        return new IamFixture(hasher.params(), this);
+    }
+
+    private static OAuthSettings settings() {
         Map<String, String> props = Map.of(
                 OAuthSettings.ISSUER, ISSUER,
                 OAuthSettings.COOKIE_DOMAIN, COOKIE_DOMAIN,
@@ -84,15 +117,7 @@ public final class IamFixture {
                 OAuthSettings.REDIRECT_URIS, REDIRECT + ",https://www.medimage.test/autre",
                 OAuthSettings.ALLOWED_ORIGINS, ORIGIN,
                 OAuthSettings.API_AUDIENCE_PROPERTY, API_AUDIENCE);
-        this.settings = OAuthSettings.load(props::get).orElseThrow();
-        this.cipher = new TotpSecretCipher(keys::totpKey, random);
-        LoginService login = new LoginService(store, hasher, cipher, new MemoryThrottle(), new MemoryThrottle(),
-                auditSupplier, clock);
-        TokenIssuer issuer = new TokenIssuer(settings, keys, auditSupplier, clock, random);
-        OAuthService oauth = new OAuthService(settings, store, login, issuer, keys, revocations, auditSupplier,
-                clock, random);
-        MfaService mfa = new MfaService(store, cipher, hasher, auditSupplier, clock, random, "MedImage-Trust");
-        this.components = IamComponents.of(new IamComponents.Services(oauth, mfa, keys, settings));
+        return OAuthSettings.load(props::get).orElseThrow();
     }
 
     /** Mot de passe aléatoire de 24 caractères (jamais une valeur fixe). */
