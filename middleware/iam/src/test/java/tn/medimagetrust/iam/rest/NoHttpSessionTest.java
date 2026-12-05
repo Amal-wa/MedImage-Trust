@@ -221,11 +221,21 @@ class NoHttpSessionTest {
         assertFalse(req.isRequestedSessionIdValid());
         assertEquals("198.51.100.30", req.getRemoteAddr(), "le reste de la requête est inchangé");
 
-        assertThrows(IllegalStateException.class, () -> res.addCookie(new Cookie("JSESSIONID", "x")));
-        assertThrows(IllegalStateException.class, () -> res.addCookie(new Cookie("jsessionid", "x")));
+        // Cookies fabriqués comme ceux de l'application : Secure et HttpOnly (le filtre refuse sur le seul nom).
+        Cookie upper = new Cookie("JSESSIONID", "x");
+        upper.setSecure(true);
+        upper.setHttpOnly(true);
+        Cookie lower = new Cookie("jsessionid", "x");
+        lower.setSecure(true);
+        lower.setHttpOnly(true);
+        Cookie fingerprint = new Cookie(FingerprintCookie.NAME, "v");
+        fingerprint.setSecure(true);
+        fingerprint.setHttpOnly(true);
+        assertThrows(IllegalStateException.class, () -> res.addCookie(upper));
+        assertThrows(IllegalStateException.class, () -> res.addCookie(lower));
         assertThrows(IllegalStateException.class, () -> res.addHeader("Set-Cookie", "JSESSIONID=x; Path=/"));
         assertThrows(IllegalStateException.class, () -> res.setHeader("set-cookie", " jsessionid=x"));
-        res.addCookie(new Cookie(FingerprintCookie.NAME, "v"));
+        res.addCookie(fingerprint);
         res.addHeader("Set-Cookie", HttpSupport.REFRESH_COOKIE + "=v; Secure");
         res.setHeader("Cache-Control", "no-store");
         assertEquals(List.of("cookie " + FingerprintCookie.NAME, "Set-Cookie: " + HttpSupport.REFRESH_COOKIE

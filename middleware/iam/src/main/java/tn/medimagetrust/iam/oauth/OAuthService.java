@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * OAuth 2.1 avec PKCE pour le client public unique (la PWA) : code d'autorisation, échange, rafraîchissement par
@@ -52,7 +53,8 @@ import java.util.regex.Pattern;
  * connexion est toujours vérifiée (Argon2id une fois), même si le client, la {@code redirect_uri} ou PKCE sont
  * invalides ; la redirection utilise la {@code redirect_uri} enregistrée dans la configuration, jamais la valeur
  * reçue. À {@code /oauth/token}, un code ou un jeton de rafraîchissement authentique est toujours inscrit comme
- * utilisé : un essai invalide (mauvais {@code code_verifier}, autre client) le rend inutilisable.</p>
+ * utilisé : un essai invalide (mauvais {@code code_verifier}, autre client) le rend inutilisable ; un jeton authentique
+ * qui n'aboutit pas à une émission fait révoquer sa famille, même rejoué après la purge de son {@code jti}.</p>
  */
 public final class OAuthService {
 
@@ -228,7 +230,9 @@ public final class OAuthService {
 
     /**
      * {@code grant_type=authorization_code} : code, {@code redirect_uri}, client et {@code code_verifier}. Un code
-     * authentique est toujours inscrit comme utilisé, même si le {@code code_verifier} est faux.
+     * authentique est toujours inscrit comme utilisé, même si le {@code code_verifier} est faux ; s'il n'aboutit pas à
+     * une émission, sa famille est révoquée. Ainsi un code déjà échangé, rejoué après la purge de son {@code jti}
+     * (expiration + 1 min), révoque encore la famille qu'il a ouverte (expiré, donc refusé ; famille inscrite).
      */
     public TokenResult exchange(String clientId, String code, String redirectUri, String codeVerifier) {
         Instant now = clock.instant();
@@ -243,12 +247,16 @@ public final class OAuthService {
             revokeFamily(c.fam(), c.sub(), c.authTime(), "code_replay"); // rejeu : la famille ouverte par le code
         } else if (fresh) {
             GrantTokens.Code c = opened.get();
+            boolean familyRevoked = revocations.isRevoked(c.fam()); // liste illisible : vrai (échec fermé)
             boolean valid = clientOk & now.isBefore(c.exp()) & c.clientId().equals(clientId)
                     & c.redirectUri().equals(redirectUri) & Pkce.matches(codeVerifier, c.codeChallenge())
-                    & Tenant.DEFAULT.equals(c.tid());
+                    & Tenant.DEFAULT.equals(c.tid()) & !familyRevoked;
             Optional<Account> account = store.findAccount(c.sub());
             if (valid & account.isPresent()) {
                 decision = new TokenDecision.FromCode(account.get(), c);
+            } else if (!familyRevoked) {
+                // code authentique refusé (expiré, rejoué après purge, mauvais code_verifier…) : famille inscrite
+                revokeFamily(c.fam(), c.sub(), c.authTime(), "code_rejected");
             }
         }
         if (!clientOk) {
@@ -277,12 +285,11 @@ public final class OAuthService {
             boolean valid = clientOk & now.isBefore(t.exp()) & now.isBefore(t.authTime().plus(settings.refreshMax()))
                     & t.clientId().equals(clientId) & Tenant.DEFAULT.equals(t.tid()) & !familyRevoked;
             Optional<Account> account = store.findAccount(t.sub());
-            if (!valid) {
-                if (!familyRevoked) {
-                    revokeFamily(t.fam(), t.sub(), t.authTime(), "refresh_expired");
-                }
-            } else if (account.isPresent()) {
+            if (valid & account.isPresent()) {
                 decision = new TokenDecision.FromRefresh(account.get(), t);
+            } else if (!familyRevoked) {
+                // jeton authentique refusé (hors délai, autre client, rejoué après purge, compte absent) : famille
+                revokeFamily(t.fam(), t.sub(), t.authTime(), valid ? "refresh_rejected" : "refresh_expired");
             }
         }
         if (!clientOk) {
@@ -304,33 +311,35 @@ public final class OAuthService {
 
     // ----------------------------------------------------------------- révocation et déconnexion
 
+    /** Inscription à écrire dans la liste partagée : identifiant ({@code jti} ou famille) et fin de conservation. */
+    private record Revocation(String id, Instant until) {
+    }
+
     /**
-     * Révoque le jeton d'accès présenté (son {@code jti}, jusqu'à son expiration) et la famille du jeton de
-     * rafraîchissement ; événement {@code TOKEN_REVOKED} (chaîne : {@code LOGOUT}).
+     * Révoque le jeton d'accès présenté (son {@code jti}, jusqu'à son expiration, et sa famille) et la famille du
+     * jeton de rafraîchissement ; événement {@code TOKEN_REVOKED} (chaîne : {@code LOGOUT}).
+     *
+     * <p><b>Décision unique</b> : les deux jetons sont toujours vérifiés ({@code null}, vide, mal formé, expiré,
+     * révoqué, autre clé : vide), puis la liste des inscriptions est calculée à partir des seuls jetons authentiques,
+     * sans condition sur la présence de l'en-tête ou du cookie. Liste vide (rien d'authentique) : rien à révoquer,
+     * aucun accès accordé ; réponse identique (RFC 7009 §2.2).</p>
      *
      * @return faux si une révocation n'a pas pu être écrite (l'appelant répond 503 : rien n'est annoncé à tort)
      */
     public boolean revoke(String bearerToken, String refreshToken) {
-        String actor = null;
+        String actor;
         try {
-            if (bearerToken != null) {
-                Optional<AccessTokenClaims> claims = verifyIamToken(bearerToken);
-                if (claims.isPresent()) {
-                    AccessTokenClaims c = claims.get();
-                    revocations.revoke(c.jti(), c.exp());
-                    if (c.fam() != null) {
-                        revocations.revoke(c.fam(), familyEnd(c.authTime() != null ? c.authTime() : c.iat()));
-                    }
-                    actor = c.sub();
-                }
-            }
-            if (refreshToken != null) {
-                Optional<GrantTokens.Refresh> t = grants.openRefresh(refreshToken);
-                if (t.isPresent()) {
-                    revocations.revoke(t.get().fam(), familyEnd(t.get().authTime()));
-                    actor = actor == null ? t.get().sub().toString() : actor;
-                }
-            }
+            Optional<AccessTokenClaims> access = verifyIamToken(bearerToken);
+            Optional<GrantTokens.Refresh> refresh = grants.openRefresh(refreshToken);
+            List<Revocation> targets = Stream.of(
+                            access.map(c -> new Revocation(c.jti(), c.exp())),
+                            access.filter(c -> c.fam() != null).map(c -> new Revocation(c.fam(),
+                                    familyEnd(Objects.requireNonNullElse(c.authTime(), c.iat())))),
+                            refresh.map(t -> new Revocation(t.fam(), familyEnd(t.authTime()))))
+                    .flatMap(Optional::stream)
+                    .toList();
+            targets.forEach(r -> revocations.revoke(r.id(), r.until()));
+            actor = access.map(AccessTokenClaims::sub).or(() -> refresh.map(t -> t.sub().toString())).orElse(null);
         } catch (RuntimeException e) {
             return false;
         }

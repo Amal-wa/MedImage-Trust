@@ -199,7 +199,11 @@ sur la même base et le même magasin de clés sont interchangeables (`Interchan
   instances). `jti` déjà inscrit = rejeu : la famille `fam` est inscrite à son tour (jusqu'à `auth_time` + 8 h +
   durée de vie maximale d'un jeton d'accès + tolérance d'horloge), et tout jeton de cette famille est refusé : codes,
   jetons de rafraîchissement (`OAuthService`) et jetons d'accès (`AccessTokenVerifier`, dans api comme dans iam).
-  `/logout` et `/oauth/revoke` inscrivent le `jti` du jeton d'accès et la famille.
+  Un code ou un jeton de rafraîchissement authentique qui n'aboutit pas à une émission (expiré, mauvais
+  `code_verifier`, autre client, famille déjà inscrite, compte absent) fait aussi inscrire sa famille : rejoué après la
+  purge de son `jti`, il révoque encore sa famille. `/logout` et `/oauth/revoke` inscrivent le `jti` du jeton d'accès
+  et la famille (décision unique : les deux jetons toujours vérifiés, inscriptions calculées à partir des seuls jetons
+  authentiques).
 - **Purge automatique** : `ExpiredEntriesPurge` (minuterie EJB non persistante, toutes les 5 min, sur chaque instance)
   appelle `iam_purge_expired()` : entrées expirées de `revoked_token` (1 min de marge) et compteurs inactifs de
   `login_throttle` (1 h). Idempotente : deux instances qui purgent ensemble ne se gênent pas.
@@ -333,6 +337,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe ; clés symétriques `mit-local-*` (k4.lid, clé suivante acceptée, magasin sans clé symétrique : refus) |
 | `PasetoGrantTokensTest` | codes et jetons de rafraîchissement `v4.local` : aller-retour, contenu chiffré, liaison au client et à la `redirect_uri`, types séparés, tenant unique, altération de chaque partie, autre clé, rotation (ancienne clé 8 h 05) |
 | `InterchangeabilityTest` | deux instances indépendantes (objets distincts, mêmes données et clés) : code émis par A échangé sur B ; rafraîchissement émis par B utilisé sur A ; rejeu sur l'une détecté par l'autre ; ralentissement partagé ; durées du rafraîchissement (15 min d'inactivité, 8 h au total) sur les deux instances |
+| `StatelessBypassAttemptsTest` | alertes CodeQL 20 à 22 : en-tête `Authorization` et cookie de rafraîchissement absents, vides, en double, mal formés, tronqués, d'un autre client ou d'une autre clé, expirés : rien révoqué ni accordé ; valides : `jti` et famille inscrits (famille gardée au-delà de la purge) ; code et jeton de rafraîchissement : un seul usage, rejeu (même après la purge du `jti`) : famille révoquée |
 | `NoHttpSessionTest` | chaque point d'accès sans `getSession` ni cookie `JSESSIONID` (liste comparée par réflexion aux méthodes de ressource) ; `NoHttpSessionFilter` |
 | `RecordKeyRotationTest` | événement `KEY_ROTATION` (acteur, ressource, motif) ; audit impossible : exception ; copie du magasin vérifiée ; options et fichier du mot de passe |
 | `MigrateKeyStoreTest` | magasin ancien format : 503 ; migration (clé symétrique et clé HMAC, un `KEY_ROTATION` par clé, clés de signature et du TOTP inchangées) ; 303 puis 200 ; seconde exécution : fichier identique, aucun événement ; audit impossible : magasin inchangé ; seule la clé manquante ajoutée |
