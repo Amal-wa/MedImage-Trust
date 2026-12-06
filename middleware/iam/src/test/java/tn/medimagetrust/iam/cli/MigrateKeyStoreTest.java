@@ -23,6 +23,7 @@ import tn.medimagetrust.iam.password.PasswordPolicy;
 import tn.medimagetrust.iam.rest.OAuthResource;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.store.data.RepositoryThrottleStore;
+import tn.medimagetrust.iam.testsupport.IamFixture;
 import tn.medimagetrust.iam.testsupport.InMemoryIamStore;
 import tn.medimagetrust.iam.testsupport.InMemoryThrottleStore;
 import tn.medimagetrust.iam.testsupport.TestSupport;
@@ -180,6 +181,7 @@ class MigrateKeyStoreTest {
     private static final class Iam {
         final OAuthResource oauth;
         final InMemoryIamStore store;
+        final UUID tenant;
         final TotpSecretCipher cipher;
         final PasswordHasher hasher;
         final TestSupport.MutableClock clock;
@@ -195,6 +197,7 @@ class MigrateKeyStoreTest {
             this.clock = clock;
             SecureRandom random = new SecureRandom();
             this.store = previous != null ? previous.store : new InMemoryIamStore();
+            this.tenant = previous != null ? previous.tenant : IamFixture.newTenant(store, "hopital-h1");
             this.hasher = new PasswordHasher(new PasswordHasher.Params(1024, 1, 1), random);
             this.cipher = new TotpSecretCipher(keys::totpKey, random);
             Map<String, String> props = Map.of(OAuthSettings.ISSUER, "https://iam.medimage.test",
@@ -223,7 +226,7 @@ class MigrateKeyStoreTest {
             random.nextBytes(b);
             accountPassword = Base64Url.encode(b).toCharArray();
             totpSecret = Totp.newSecret(random);
-            account = new Account(id, "medecin-migration", hasher.hash(PasswordPolicy.hashInput(
+            account = new Account(tenant, id, "medecin-migration", hasher.hash(PasswordPolicy.hashInput(
                     CharBuffer.wrap(accountPassword))), cipher.seal(id, totpSecret), true, null, 0,
                     List.of(Roles.CLINICIEN), "H1", ThrottlePolicy.State.CLEAR);
             store.createAccount(account);
@@ -233,7 +236,8 @@ class MigrateKeyStoreTest {
         Response authorize(Account a, String verifier) {
             MultivaluedMap<String, String> form = TestSupport.form("response_type", "code", "client_id", CLIENT,
                     "redirect_uri", REDIRECT, "state", "etat-" + UUID.randomUUID(), "code_challenge",
-                    Pkce.challengeOf(verifier), "code_challenge_method", "S256", "username", a.login(),
+                    Pkce.challengeOf(verifier), "code_challenge_method", "S256", "tenant",
+                    a.tenant().toString(), "username", a.login(),
                     "password", new String(accountPassword), "totp",
                     Totp.code(totpSecret, Totp.step(clock.instant())));
             return oauth.authorize(form, TestSupport.connection("198.51.100.20"));

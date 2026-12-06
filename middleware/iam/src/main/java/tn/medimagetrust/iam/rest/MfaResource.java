@@ -50,7 +50,7 @@ public class MfaResource {
     @RequireRecentAuth
     public Response enroll(@Context SecurityContext security) {
         Optional<IamComponents.Services> s = components.services();
-        Optional<UUID> account = account(security);
+        Optional<MedImagePrincipal> account = account(security);
         if (s.isEmpty()) {
             return HttpSupport.unavailable();
         }
@@ -58,7 +58,7 @@ public class MfaResource {
             return HttpSupport.error(OAuthError.ACCESS_DENIED);
         }
         try {
-            return s.get().mfa().enroll(account.get())
+            return s.get().mfa().enroll(account.get().tid(), UUID.fromString(account.get().sub()))
                     .map(uri -> HttpSupport.json(200, "{\"otpauth_uri\":\"" + uri + "\"}").build())
                     .orElseGet(() -> HttpSupport.error(OAuthError.ACCESS_DENIED));
         } catch (RuntimeException e) {
@@ -75,7 +75,7 @@ public class MfaResource {
     @RequireRecentAuth
     public Response confirm(MultivaluedMap<String, String> form, @Context SecurityContext security) {
         Optional<IamComponents.Services> s = components.services();
-        Optional<UUID> account = account(security);
+        Optional<MedImagePrincipal> account = account(security);
         if (s.isEmpty()) {
             return HttpSupport.unavailable();
         }
@@ -83,7 +83,8 @@ public class MfaResource {
             return HttpSupport.error(OAuthError.ACCESS_DENIED);
         }
         try {
-            Optional<List<String>> codes = s.get().mfa().confirm(account.get(), HttpSupport.param(form, "totp"));
+            Optional<List<String>> codes = s.get().mfa().confirm(account.get().tid(),
+                    UUID.fromString(account.get().sub()), HttpSupport.param(form, "totp"));
             if (codes.isEmpty()) {
                 return HttpSupport.error(OAuthError.ACCESS_DENIED);
             }
@@ -96,12 +97,17 @@ public class MfaResource {
         }
     }
 
-    private static Optional<UUID> account(SecurityContext security) {
+    /**
+     * Principal du jeton vérifié dont le {@code sub} est un identifiant de compte ; son tenant ({@code tid}) est celui
+     * de l'opération, jamais une valeur de la requête.
+     */
+    private static Optional<MedImagePrincipal> account(SecurityContext security) {
         if (security == null || !(security.getUserPrincipal() instanceof MedImagePrincipal p)) {
             return Optional.empty();
         }
         try {
-            return Optional.of(UUID.fromString(p.sub()));
+            UUID.fromString(p.sub());
+            return Optional.of(p);
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }

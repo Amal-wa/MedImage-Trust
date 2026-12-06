@@ -10,6 +10,7 @@ import tn.medimagetrust.iam.archfixture.IamToFuturePackage;
 import tn.medimagetrust.iam.archfixture.IamManualJdbc;
 import tn.medimagetrust.iam.archfixture.IamToStego;
 import tn.medimagetrust.iam.archfixture.IamUsesHttpSession;
+import tn.medimagetrust.iam.archfixture.IamTenantBlindVerifier;
 import tn.medimagetrust.reporting.IamArchFixtureFuturePackage;
 import tn.medimagetrust.stego.IamArchFixtureStego;
 
@@ -86,6 +87,23 @@ class IamArchitectureRuleSelfTest {
     @DisplayName("Règle 15 : le code de production d'iam et de core, filtre sans session compris, est accepté")
     void productionHasNoHttpSession() {
         IamArchitectureTest.R15_SANS_SESSION_HTTP.check(new ClassFileImporter()
+                .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .importPackages("tn.medimagetrust"));
+    }
+
+    @Test
+    @DisplayName("Règle 16 : un vérificateur de jetons construit sans tenant (liste de révocation sans tid) est détecté")
+    void tenantBlindVerifierIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(IamTenantBlindVerifier.class);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> IamArchitectureTest.R16_VERIFICATEUR_PAR_TENANT.check(fixture));
+        assertTrue(e.getMessage().contains("AccessTokenVerifier.<init>"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("Règle 16 : le code de production (core compris) construit ses vérificateurs par ofTenants")
+    void productionVerifiersUseTenants() {
+        IamArchitectureTest.R16_VERIFICATEUR_PAR_TENANT.check(new ClassFileImporter()
                 .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
                 .importPackages("tn.medimagetrust"));
     }

@@ -4,6 +4,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -23,6 +24,14 @@ public class AccountEntity {
     @Id
     @Column(name = "id", nullable = false)
     UUID id;
+
+    /**
+     * Tenant de la ligne : posé par Hibernate à l'insertion (tenant de la session, {@code DataSessions}) et ajouté à
+     * toute requête ; la sécurité au niveau des lignes de PostgreSQL l'impose aussi ({@code iam/db/003}).
+     */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, updatable = false)
+    UUID tenantId;
 
     @Column(name = "login", nullable = false)
     String login;

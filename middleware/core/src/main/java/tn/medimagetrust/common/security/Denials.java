@@ -8,6 +8,7 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.tenant.TenantIds;
 
 import java.time.Clock;
 import java.util.Optional;
@@ -24,11 +25,14 @@ final class Denials {
         return sc != null && sc.getUserPrincipal() instanceof MedImagePrincipal p ? p : null;
     }
 
-    /** Audite le refus (l'échec d'écriture est journalisé : la requête est refusée de toute façon) et l'interrompt. */
+    /**
+     * Audite le refus (l'échec d'écriture est journalisé : la requête est refusée de toute façon) et l'interrompt.
+     * Chaîne du tenant du jeton vérifié ; sans principal, chaîne de la plateforme.
+     */
     static void deny(ContainerRequestContext request, Optional<AuditSink> sink, AuditEventType type,
                      MedImagePrincipal principal, String reason, Clock clock, Response response) {
-        Audit.record(sink, AuditEvent.of(type, principal == null ? null : principal.sub(), null,
-                AuditOutcome.FAILURE, reason, clock));
+        Audit.record(sink, AuditEvent.of(principal == null ? TenantIds.PLATFORM : principal.tid(), type,
+                principal == null ? null : principal.sub(), null, AuditOutcome.FAILURE, reason, clock));
         request.abortWith(response);
     }
 }

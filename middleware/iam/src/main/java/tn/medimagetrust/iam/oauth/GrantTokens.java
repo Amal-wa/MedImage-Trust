@@ -21,7 +21,7 @@ public interface GrantTokens {
     /**
      * Revendications d'un code d'autorisation.
      *
-     * @param tid           tenant ({@link Tenant#DEFAULT})
+     * @param tid           tenant du compte (UUID canonique, contrôlé à l'ouverture : {@link Tenant})
      * @param sub           compte
      * @param clientId      client
      * @param redirectUri   {@code redirect_uri} enregistrée
@@ -53,7 +53,7 @@ public interface GrantTokens {
     /**
      * Revendications d'un jeton de rafraîchissement.
      *
-     * @param tid      tenant ({@link Tenant#DEFAULT})
+     * @param tid      tenant du compte (UUID canonique, contrôlé à l'ouverture : {@link Tenant})
      * @param sub      compte
      * @param clientId client auquel le jeton est lié
      * @param fam      famille (une par connexion)

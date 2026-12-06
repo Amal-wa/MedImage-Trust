@@ -192,6 +192,7 @@ class AccessTokenVerifierTest {
     @DisplayName("Message invalide : clé en double, sub en adresse électronique, date sans fuseau, type inattendu")
     void invalidClaims() {
         String base = "\"iss\":\"" + TestTokens.ISSUER + "\",\"aud\":\"medimage-api\",\"jti\":\"j\","
+                + "\"tid\":\"" + TestTokens.TENANT + "\","
                 + "\"iat\":\"2026-11-30T09:59:00Z\",\"exp\":\"2026-11-30T10:03:00Z\"";
         assertRejected(tokens.sign(("{" + base + ",\"sub\":\"u-1\",\"sub\":\"u-2\"}").getBytes(StandardCharsets.UTF_8)));
         assertRejected(tokens.sign(("{" + base + ",\"sub\":\"jean.dupont@hopital.tn\"}")

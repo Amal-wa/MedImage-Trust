@@ -10,6 +10,7 @@ import tn.medimagetrust.archfixture.Dcm4cheOutsideDicom;
 import tn.medimagetrust.archfixture.JulOutsideLog;
 import tn.medimagetrust.archfixture.ManualJdbc;
 import tn.medimagetrust.archfixture.SystemLoggerOutsideLog;
+import tn.medimagetrust.archfixture.TenantBlindVerifier;
 import tn.medimagetrust.archfixture.UnsecuredResource;
 import tn.medimagetrust.dicom.ArchFixtureDicomToCrypto;
 import tn.medimagetrust.stego.ArchFixtureStegoToWatermark;
@@ -109,5 +110,22 @@ class ArchitectureRuleSelfTest {
     void safeLogAccepted() {
         ArchitectureTest.R13_JOURNAL_PAR_SAFELOG.check(new ClassFileImporter()
                 .importClasses(tn.medimagetrust.common.error.ThrowableMapper.class));
+    }
+
+    @Test
+    @DisplayName("Règle 16 : un vérificateur de jetons construit sans tenant (liste de révocation sans tid) est détecté")
+    void tenantBlindVerifierIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(TenantBlindVerifier.class);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> ArchitectureTest.R16_VERIFICATEUR_PAR_TENANT.check(fixture));
+        assertTrue(e.getMessage().contains("AccessTokenVerifier.<init>"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("Règle 16 : le code de production (core compris) construit ses vérificateurs par ofTenants")
+    void productionVerifiersUseTenants() {
+        ArchitectureTest.R16_VERIFICATEUR_PAR_TENANT.check(new ClassFileImporter()
+                .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .importPackages("tn.medimagetrust"));
     }
 }

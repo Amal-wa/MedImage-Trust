@@ -29,6 +29,25 @@ superutilisateur pour effacer la tête, ou tout le journal. Le trigger exige mai
 script, qui reçoit la table et les quatre fonctions en fin d'installation : aucun compte ne se connecte en propriétaire,
 et un `DELETE` direct est refusé même drapeau posé (testé : tête, journal entier, rôle ayant le droit `DELETE`).
 
+## Multi-tenant : une chaîne par tenant
+
+Fichier : [`../db/002_audit_log_multi_tenant.sql`](../db/002_audit_log_multi_tenant.sql), après `001`, une fois, en
+superutilisateur ; tests : `db/test/002_audit_log_multi_tenant_test.sql` et
+[`../db/test/audit_hash_vectors_tenants.tsv`](../db/test/audit_hash_vectors_tenants.tsv) (deux tenants, même vecteur
+pour Java et SQL).
+
+- Registre `tenant` (plateforme = UUID nul, tenant par défaut pour les lignes existantes), propriétaire
+  `platform_owner` (`NOLOGIN`), illisible par `app_role`.
+- `audit_log.tenant_id` non nul, clé `(tenant_id, seq)` : `seq` et `prev_hash` sont propres au tenant ; le trigger
+  `INSERT` vérifie la tête **de la chaîne du tenant**. Première entrée : `prev_hash = audit_genesis(tenant)` =
+  `SHA-256("MIT-LOG-v1" ‖ 0x00 ‖ 0x00×32 ‖ '{"tid":"<uuid>"}')`, comme `AuditChainFormat.genesis` : une entrée
+  recopiée d'une chaîne à l'autre ne se raccroche pas. La chaîne antérieure à la migration reste celle du tenant par
+  défaut, partie de la genèse à zéro (`tenant.legacy_chain`).
+- Sécurité au niveau des lignes `ENABLE` + `FORCE` : `tenant_id = medimage_current_tenant()` (réglage
+  `medimage.tenant_id` posé par transaction ; absent : aucune ligne). Aucun rôle d'application n'a `BYPASSRLS`.
+- Purge : `audit_purge_through(tenant, seq)`, chaîne par chaîne, mêmes garanties (préfixe, jamais la tête).
+- Toute table future d'api suit la même règle : [`../../README.md`](../../README.md), « Multi-tenant ».
+
 ## Rôles
 
 | Rôle | Droits | Utilisé par |

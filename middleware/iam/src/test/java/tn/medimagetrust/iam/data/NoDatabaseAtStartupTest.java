@@ -38,20 +38,23 @@ class NoDatabaseAtStartupTest {
                 .createEntityManagerFactory();
     }
 
+    /** Tenant quelconque (canonique) : sans base, tout est refusé quel que soit le tenant. */
+    private static final UUID T = UUID.fromString("6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04");
+
     @Test
     @DisplayName("Unité iam sans base : construite ; magasin, audit et révocation refusent (exception ou révoqué)")
     void iamUnitWithoutDatabase() {
         try (EntityManagerFactory emf = withoutDatabase(IamPersistence.UNIT, IamPersistence.ENTITIES)) {
             RepositoryIamStore store = new RepositoryIamStore(() -> emf);
-            assertThrows(RepositoryIamStore.IamStoreException.class, () -> store.findAccountByLogin("compte-a"));
+            assertThrows(RepositoryIamStore.IamStoreException.class, () -> store.findAccountByLogin(T, "compte-a"));
             assertThrows(RepositoryIamStore.IamStoreException.class,
-                    () -> store.advanceTotpStep(UUID.randomUUID(), 1));
+                    () -> store.advanceTotpStep(T, UUID.randomUUID(), 1));
             assertThrows(IllegalStateException.class, () -> new RepositoryAuditSink(() -> emf).record(
-                    new AuditEvent(AuditEventType.LOGIN_SUCCESS, Instant.now(), "none", "u-1", null,
+                    new AuditEvent(T, AuditEventType.LOGIN_SUCCESS, Instant.now(), "none", "u-1", null,
                             AuditOutcome.SUCCESS, "x")));
             RepositoryTokenRevocationList list = new RepositoryTokenRevocationList(() -> emf);
-            assertTrue(list.isRevoked("AAAAAAAAAAAAAAAAAAAAAA"));
-            assertThrows(IllegalStateException.class, () -> list.revoke("AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+            assertTrue(list.isRevoked(T, "AAAAAAAAAAAAAAAAAAAAAA"));
+            assertThrows(IllegalStateException.class, () -> list.revoke(T, "AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
         }
     }
 
@@ -59,7 +62,7 @@ class NoDatabaseAtStartupTest {
     @DisplayName("Unité revocation (api) sans base : construite ; tout jeton est révoqué")
     void revocationUnitWithoutDatabase() {
         try (EntityManagerFactory emf = withoutDatabase("revocation", IamPersistence.REVOCATION_ENTITIES)) {
-            assertTrue(new RepositoryTokenRevocationList(() -> emf).isRevoked("AAAAAAAAAAAAAAAAAAAAAA"));
+            assertTrue(new RepositoryTokenRevocationList(() -> emf).isRevoked(T, "AAAAAAAAAAAAAAAAAAAAAA"));
         }
     }
 }

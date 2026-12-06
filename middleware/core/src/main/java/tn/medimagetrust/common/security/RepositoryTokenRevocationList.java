@@ -9,6 +9,7 @@ import tn.medimagetrust.common.security.data.RevokedTokenRepository_;
 
 import java.time.Instant;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -22,7 +23,12 @@ import java.util.regex.Pattern;
  * Supplier)}) sur son unité {@code iam} (source {@code MedImageIamDS}, rôle {@code iam_app}, qui écrit). Aucune
  * connexion au déploiement : une base absente ne bloque pas le déploiement, elle fait refuser les jetons.</p>
  *
- * <p><b>Échec fermé.</b> Unité absente, base injoignable, erreur SQL ou {@code jti} mal formé : {@link #isRevoked}
+ * <p><b>Tenant.</b> Chaque opération ouvre sa transaction dans le tenant donné ({@link DataSessions}) : filtre
+ * Hibernate {@code @TenantId} et Row-Level Security PostgreSQL ({@code medimage.tenant_id}). La clé primaire de
+ * {@code revoked_token} est {@code (tenant_id, jti)}.</p>
+ *
+ * <p><b>Échec fermé.</b> Unité absente, base injoignable, erreur SQL, tenant absent ou {@code jti} mal formé :
+ * {@link #isRevoked}
  * répond <b>vrai</b> (jeton refusé) ; {@link #revoke} lève une exception (la déconnexion est refusée, jamais annoncée
  * réussie à tort).</p>
  */
@@ -51,12 +57,12 @@ public class RepositoryTokenRevocationList implements TokenRevocationList, UsedT
     }
 
     @Override
-    public boolean isRevoked(String jti) {
-        if (jti == null || !JTI.matcher(jti).matches()) {
+    public boolean isRevoked(UUID tenant, String jti) {
+        if (tenant == null || jti == null || !JTI.matcher(jti).matches()) {
             return true;
         }
         try {
-            return sessions().inTransaction(s -> new RevokedTokenRepository_(s).countByJti(jti) > 0);
+            return sessions().inTransaction(tenant, s -> new RevokedTokenRepository_(s).countByJti(jti) > 0);
         } catch (RuntimeException e) {
             SafeLog.error("Liste de révocation illisible : jeton refusé (échec fermé)");
             return true;
@@ -64,12 +70,12 @@ public class RepositoryTokenRevocationList implements TokenRevocationList, UsedT
     }
 
     @Override
-    public void revoke(String jti, Instant exp) {
-        if (jti == null || !JTI.matcher(jti).matches() || exp == null) {
+    public void revoke(UUID tenant, String jti, Instant exp) {
+        if (tenant == null || jti == null || !JTI.matcher(jti).matches() || exp == null) {
             throw new IllegalArgumentException("Révocation invalide");
         }
         try {
-            sessions().inTransaction(s -> new RevokedTokenRepository_(s).insertIfAbsent(jti, exp));
+            sessions().inTransaction(tenant, s -> new RevokedTokenRepository_(s).insertIfAbsent(tenant, jti, exp));
         } catch (RuntimeException e) {
             SafeLog.error("Révocation impossible : opération refusée");
             throw new IllegalStateException("Révocation impossible");
@@ -81,12 +87,13 @@ public class RepositoryTokenRevocationList implements TokenRevocationList, UsedT
      * {@code revoked_token} ; la seconde de deux transactions simultanées attend la première, puis n'insère rien.
      */
     @Override
-    public boolean markUsed(String jti, Instant exp) {
-        if (jti == null || !JTI.matcher(jti).matches() || exp == null) {
+    public boolean markUsed(UUID tenant, String jti, Instant exp) {
+        if (tenant == null || jti == null || !JTI.matcher(jti).matches() || exp == null) {
             throw new IllegalArgumentException("Inscription invalide");
         }
         try {
-            return sessions().inTransaction(s -> new RevokedTokenRepository_(s).insertIfAbsent(jti, exp));
+            return sessions().inTransaction(tenant,
+                    s -> new RevokedTokenRepository_(s).insertIfAbsent(tenant, jti, exp));
         } catch (RuntimeException e) {
             SafeLog.error("Liste des jetons utilisés injoignable : opération refusée");
             throw new IllegalStateException("Liste des jetons utilisés injoignable");

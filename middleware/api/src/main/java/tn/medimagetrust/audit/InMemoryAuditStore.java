@@ -1,22 +1,41 @@
 package tn.medimagetrust.audit;
 
+import tn.medimagetrust.common.audit.AuditChainFormat;
+
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.UUID;
 
-/** Stockage en mémoire pour le développement et les tests. Thread-safe. */
+/** Stockage en mémoire pour le développement et les tests : la chaîne d'un tenant. Thread-safe. */
 public class InMemoryAuditStore implements AuditStore, AuditPurgeStore {
 
     protected final TreeMap<Long, AuditEntry> entries = new TreeMap<>();
+    private final byte[] genesis;
+
+    /** Chaîne historique d'un tenant unique : genèse à zéro ({@link AuditChain#GENESIS}). */
+    public InMemoryAuditStore() {
+        this.genesis = AuditChain.GENESIS.clone();
+    }
+
+    /** Chaîne du tenant donné : genèse {@link AuditChainFormat#genesis(UUID)}. */
+    public InMemoryAuditStore(UUID tenant) {
+        this.genesis = AuditChainFormat.genesis(tenant);
+    }
+
+    @Override
+    public byte[] genesis() {
+        return genesis.clone();
+    }
 
     @Override
     public synchronized void append(AuditEntry entry) {
         Map.Entry<Long, AuditEntry> last = entries.lastEntry();
         if (last == null) {
-            if (entry.seq() != 1 || !MessageDigest.isEqual(entry.prevHash(), AuditChain.GENESIS)) {
+            if (entry.seq() != 1 || !MessageDigest.isEqual(entry.prevHash(), genesis)) {
                 throw new AuditConflictException();
             }
         } else {

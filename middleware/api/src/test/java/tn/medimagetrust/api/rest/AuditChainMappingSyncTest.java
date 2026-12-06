@@ -14,6 +14,7 @@ import tn.medimagetrust.common.audit.AuditOutcome;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @DisplayName("Chaîne d'audit : api et core (iam) produisent les mêmes entrées, octet pour octet")
 class AuditChainMappingSyncTest {
 
+    private static final UUID TENANT = UUID.fromString("6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04");
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00.123Z"), ZoneOffset.UTC);
 
     @Test
@@ -37,7 +39,8 @@ class AuditChainMappingSyncTest {
         for (AuditEventType type : AuditEventType.values()) {
             for (AuditOutcome outcome : AuditOutcome.values()) {
                 for (String resource : new String[] {null, "r-" + "x".repeat(38)}) {
-                    AuditEvent event = AuditEvent.of(type, "u-7f3a9c", resource, outcome, "m".repeat(32), CLOCK);
+                    AuditEvent event = AuditEvent.of(TENANT, type, "u-7f3a9c", resource, outcome,
+                            "m".repeat(32), CLOCK);
                     EventType apiType = AuditChainSink.type(event);
                     Result apiResult = AuditChainSink.result(event);
                     String apiResource = AuditChainSink.resource(event);

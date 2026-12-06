@@ -3,6 +3,7 @@ package tn.medimagetrust.iam.store.data;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.StatelessSession;
 import tn.medimagetrust.common.data.DataSessions;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.keys.SigningKeyProvider;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 import tn.medimagetrust.iam.throttle.ThrottleStore;
@@ -36,6 +37,10 @@ import java.util.function.Supplier;
  *
  * <p>Clé absente ou illisible : exception, donc connexion refusée (échec fermé).</p>
  *
+ * <p><b>Tenant plateforme.</b> Tous les compteurs sont dans le tenant plateforme ({@link TenantIds#PLATFORM}) : un
+ * compteur par adresse vaut pour tous les tenants, et un identifiant inconnu peut viser un tenant qui n'existe pas
+ * (la valeur comptée inclut alors le tenant déclaré, voir {@code LoginService}).</p>
+ *
  * <p>Toute erreur devient {@link RepositoryIamStore.IamStoreException} : la connexion est refusée (échec fermé).</p>
  */
 public final class RepositoryThrottleStore implements ThrottleStore {
@@ -57,7 +62,8 @@ public final class RepositoryThrottleStore implements ThrottleStore {
 
     private <T> T tx(Function<IamRepository, T> work) {
         try {
-            return sessions.inTransaction((StatelessSession s) -> work.apply(new IamRepository_(s)));
+            return sessions.inTransaction(TenantIds.PLATFORM,
+                    (StatelessSession s) -> work.apply(new IamRepository_(s)));
         } catch (RuntimeException e) {
             throw new RepositoryIamStore.IamStoreException();
         }
@@ -73,7 +79,7 @@ public final class RepositoryThrottleStore implements ThrottleStore {
     public void failure(Scope scope, String key, Instant now) {
         byte[] hash = keyHash(scope, key);
         tx(r -> {
-            r.createThrottleIfAbsent(hash, scope.name());
+            r.createThrottleIfAbsent(TenantIds.PLATFORM, hash, scope.name());
             LoginThrottleEntity e = r.lockedThrottle(hash).orElseThrow(IllegalStateException::new);
             ThrottlePolicy.State next = ThrottlePolicy.onFailure(state(e), now);
             return r.saveThrottle(hash, next.failedCount(), next.windowStart(), next.lockoutLevel(),

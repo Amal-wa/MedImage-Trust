@@ -2,8 +2,11 @@
 
 iam authentifie (OAuth 2.1, code d'autorisation + PKCE `S256` ; mot de passe + TOTP) et émet les jetons d'accès
 PASETO `v4.public` que vérifient api et iam par `AccessTokenVerifier` de core. Exigences : SEC01, SEC02, SEC07
-(dossier v2.6 §7, §8.2, annexe des exigences). Schéma : [`../db/001_iam.sql`](../db/001_iam.sql) puis
-[`../db/002_iam_stateless.sql`](../db/002_iam_stateless.sql). iam est **sans état** : voir « iam sans état ».
+(dossier v2.6 §7, §8.2, annexe des exigences). Schéma : [`../db/001_iam.sql`](../db/001_iam.sql),
+[`../db/002_iam_stateless.sql`](../db/002_iam_stateless.sql) puis, après
+[`../../api/db/002_audit_log_multi_tenant.sql`](../../api/db/002_audit_log_multi_tenant.sql),
+[`../db/003_iam_multi_tenant.sql`](../db/003_iam_multi_tenant.sql). iam est **sans état** (voir « iam sans état ») et
+**multi-tenant** : un tenant = un établissement (voir « Multi-tenant »).
 
 ## Packages
 
@@ -22,14 +25,16 @@ tn.medimagetrust.iam
 ├── keys/       SigningKeyProvider, KeySchedule (publication puis activation), LocalKeyProvider, LocalKeySchedule
 │               (clés symétriques v4.local), KeyStoreSigningKeyProvider (PKCS#12)
 ├── data/       IamPersistence (unité iam hors serveur : CLI, tests), NoJsonFormatMapper
-├── store/      Account, IamStore ; data/ : entités, IamRepository (Jakarta Data), RepositoryIamStore,
+├── store/      Account (tenant compris), IamStore ; data/ : entités (@TenantId), TenantEntity (registre),
+│               IamRepository (Jakarta Data), RepositoryIamStore,
 │               RepositoryThrottleStore (login_throttle)
 ├── audit/      data/ : AuditLogEntry, AuditRepository (Jakarta Data), RepositoryAuditSink (audit_log, AuditChainFormat)
 ├── oauth/      OAuthSettings, Pkce, LoginService, TokenIssuer, OAuthService, OAuthError, GrantTokens,
-│               PasetoGrantTokens (codes et jetons de rafraîchissement v4.local), Tenant
+│               PasetoGrantTokens (codes et jetons de rafraîchissement v4.local), Tenant (« default » de la phase 2,
+│               refusé)
 ├── rest/       OAuthResource, LogoutResource, ReauthResource, MfaResource, WellKnownResource, HttpSupport
 ├── web/        NoHttpSessionFilter (aucune session HTTP, aucun cookie JSESSIONID)
-└── cli/        CreateAccount (scripts/iam/create-account.sh), RecordKeyRotation (KEY_ROTATION,
+└── cli/        CreateAccount (scripts/iam/create-account.sh ; --tenant ou --create-tenant), RecordKeyRotation (KEY_ROTATION,
                 scripts/wildfly/iam-rotate-key.sh), MigrateKeyStore (migration idempotente du magasin,
                 scripts/wildfly/iam-migrate-keys.sh)
 ```
@@ -45,7 +50,7 @@ sur l'hôte d'api ni sur le domaine nu, et api ne répond pas sur l'hôte d'iam 
 
 | Méthode et chemin | Accès | Rôle |
 |---|---|---|
-| `POST /oauth/authorize` | `@PermitAll` | identifiant, `password` (sous TLS), `totp` ou `recovery_code`, `client_id`, `redirect_uri` (égalité exacte), `state`, `code_challenge`, `code_challenge_method=S256` ; 303 vers la `redirect_uri` avec `code`, `state` et `iss` (RFC 9207) |
+| `POST /oauth/authorize` | `@PermitAll` | `tenant` (identifiant du tenant, UUID canonique en minuscules), identifiant, `password` (sous TLS), `totp` ou `recovery_code`, `client_id`, `redirect_uri` (égalité exacte), `state`, `code_challenge`, `code_challenge_method=S256` ; 303 vers la `redirect_uri` avec `code`, `state` et `iss` (RFC 9207) |
 | `POST /oauth/token` | `@PermitAll` | `authorization_code` (PKCE) ; `refresh_token` (cookie `__Host-mit-refresh`, `Origin` de la liste blanche) ; tout autre `grant_type` : `unsupported_grant_type` |
 | `POST /oauth/revoke` (RFC 7009), `POST /logout` | `@PermitAll`, `Origin` exigée | révoquent le `jti` présenté et la famille de rafraîchissement, effacent les deux cookies, émettent `TOKEN_REVOKED` (chaîne : `LOGOUT`) |
 | `POST /reauth` | `@RolesAllowed` | mot de passe et TOTP ; nouveau jeton, `auth_time` à jour ; l'ancien est révoqué |
@@ -54,7 +59,8 @@ sur l'hôte d'api ni sur le domaine nu, et api ne répond pas sur l'hôte d'iam 
 | `GET /.well-known/oauth-authorization-server` | `@PermitAll` | RFC 8414, seulement ce qui est pris en charge |
 
 Erreurs : `{"error":"<code>"}` (RFC 6749 §5.2), jamais de description ; `Cache-Control: no-store`. Identification
-refusée, pour toute cause : `400 {"error":"access_denied"}`, mêmes en-têtes, même corps.
+refusée, pour toute cause (tenant absent, inconnu, suspendu ou mal formé compris) : `400 {"error":"access_denied"}`,
+mêmes en-têtes, même corps.
 
 ## Mots de passe
 
@@ -132,8 +138,9 @@ zéro au succès. **Tous les compteurs sont en base**, partagés par toutes les 
 - par compte : colonnes `failed_count`, `failure_window_start`, `lockout_level`, `locked_until` de `account` ; un
   échec est lu sous verrou de ligne, calculé (`ThrottlePolicy.onFailure`) et écrit dans une seule transaction
   (`IamStore.recordFailure`) ;
-- par adresse IP (réponse 429 avec `Retry-After`) et par identifiant inconnu : table `login_throttle`
-  (`RepositoryThrottleStore`), clé = **HMAC-SHA256** de `"<portée>:<valeur>"` avec la clé secrète de 256 bits
+- par adresse IP (réponse 429 avec `Retry-After`) et par identifiant inconnu (valeur : « tenant déclaré/identifiant ») :
+  table `login_throttle` (`RepositoryThrottleStore`, lignes du tenant plateforme : une adresse est ralentie quel que
+  soit le tenant visé), clé = **HMAC-SHA256** de `"<portée>:<valeur>"` avec la clé secrète de 256 bits
   `mit-throttle-hmac` du magasin Elytron (ni adresse ni identifiant en clair). C'est une **pseudonymisation par clé** :
   un SHA-256 simple d'une adresse IPv4 se renverse en parcourant les 2<sup>32</sup> adresses en quelques minutes ; sans
   la clé, ce parcours ne donne rien, et une fuite de la base seule ne révèle aucune adresse. Les lignes inactives
@@ -147,7 +154,8 @@ injoignable : la connexion est refusée (échec fermé).
 
 ## Jetons
 
-- Accès : PASETO `v4.public`, clé courante, pied `{"kid": paserkId}`, `iss`, `sub` (uuid du compte), `aud`
+- Accès : PASETO `v4.public`, clé courante, pied `{"kid": paserkId}`, `iss`, `sub` (uuid du compte), `tid` (tenant
+  du compte, UUID), `aud`
   (`medimage-api` et `medimage-iam`), `iat`, `nbf`, `exp ≤ iat + 5 min`, `jti` de 128 bits, `roles`, `auth_time`,
   `amr` (`pwd`, `otp`, `mfa` ; code de secours : `pwd`, `mfa`), `fph`, `etab`, `fam` (famille : la connexion qui
   l'a émis). `AccessTokenVerifier` (core, donc api aussi) refuse un jeton dont le `jti` **ou** la famille `fam` est
@@ -191,8 +199,8 @@ sur la même base et le même magasin de clés sont interchangeables (`Interchan
 - **Jeton de rafraîchissement** : PASETO `v4.local`. Revendications : `typ=refresh`, `tid`, `sub`, `client_id`,
   `fam`, `jti`, `auth_time`, `amr`, `iat`, `exp` (min(`iat` + 15 min, `auth_time` + 8 h)). Assertion implicite :
   `PAE("medimage-iam/refresh", client enregistré)` ; le `client_id` de la requête est comparé à la revendication.
-- **`tid`** (tenant) : prévu dans les deux jetons, valeur unique `default` (`Tenant.DEFAULT`) ; toute autre valeur est
-  refusée. Aucune logique de tenant avant la phase 3.
+- **`tid`** (tenant) : dans les deux jetons, le tenant du compte (UUID canonique) ; `default` (`Tenant.DEFAULT`, valeur
+  de la phase 2), la plateforme et toute forme non canonique sont refusés. Voir « Multi-tenant ».
 - **Usage unique et rejeu, sans stocker les jetons.** La seule donnée côté serveur est la liste partagée
   `revoked_token`. À chaque échange, le `jti` présenté y est inscrit jusqu'à son expiration
   (`UsedTokenList.markUsed` : `insert … on conflict do nothing`, vrai au premier usage seulement, atomique entre
@@ -224,6 +232,66 @@ sur la même base et le même magasin de clés sont interchangeables (`Interchan
 Rien d'autre : codes, jetons de rafraîchissement, usages, familles révoquées et compteurs de ralentissement sont en
 base ou dans les jetons chiffrés. Le journal de rotation des clés n'est plus déduit de la mémoire d'une instance
 (l'ancien `TokenIssuer.lastKey` est supprimé) : `KEY_ROTATION` est écrit par l'outil de rotation (voir « Clés »).
+
+## Multi-tenant
+
+Un tenant = un établissement ; base partagée, colonne `tenant_id` non nulle sur `account`, `recovery_code`,
+`revoked_token`, `login_throttle` et `audit_log`. Modèle commun à api et iam, règle pour les tables futures :
+[`../../README.md`](../../README.md), « Multi-tenant ».
+
+- **Tenant choisi à la connexion.** `/oauth/authorize` reçoit `tenant` (UUID canonique en minuscules). Le compte n'est
+  cherché que dans ce tenant : l'identifiant est unique **par tenant** (`UNIQUE (tenant_id, login)`), et le même
+  identifiant peut exister dans deux tenants (deux comptes distincts). Un compte de A qui déclare B est un compte
+  inconnu de B.
+- **Réponse générique.** Tenant absent, inconnu, suspendu, plateforme, `default` ou mal formé (majuscules, accolades,
+  vide) : la recherche est faite quand même dans le tenant plateforme, où aucun compte ne peut exister (contrainte
+  SQL) ; Argon2id est calculé sur l'entrée factice ; la réponse est le refus générique, au même corps et aux mêmes
+  en-têtes qu'un mauvais mot de passe (`TenantIsolationTest.genericResponse`). Aucune énumération des tenants ni des
+  comptes. L'échec est audité dans la chaîne de la plateforme (aucun tenant identifié).
+- **Ensuite, le tenant vient des jetons authentifiés seulement** : `tid` du code (chiffré, `v4.local`), du jeton de
+  rafraîchissement (idem) ou du jeton d'accès (signé). Aucun en-tête ni paramètre ne le change. `TokenIssuer` écrit le
+  tenant du compte dans le `tid` du jeton d'accès ; le « tid par défaut » de la phase 2 est devenu, par la migration,
+  un vrai tenant (`tenant.legacy_default`).
+- **Tenant suspendu** : plus de connexion, plus d'échange de code ni de rafraîchissement (même refus qu'un jeton
+  inconnu) ; les jetons d'accès déjà émis expirent en 5 min au plus.
+- **Révocations et familles par tenant.** `revoked_token` a pour clé `(tenant_id, jti)` : `/logout`, `/oauth/revoke`,
+  usage unique d'un code ou d'un jeton de rafraîchissement et révocation d'une famille sont inscrits dans le tenant du
+  jeton, et sans effet dans un autre (`TenantIsolationTest.revocationScopedToTenant`). La protection contre le rejeu
+  d'une famille est inchangée, limitée à son tenant.
+- **Audit** : une chaîne par tenant (`RepositoryAuditSink` verrouille la chaîne du tenant de l'événement, genèse
+  `AuditChainFormat.genesis(tenant)`). Rotation et migration des clés : chaîne de la plateforme.
+- **Deux niveaux.** Hibernate `@TenantId` sur les entités, session ouverte avec le tenant
+  (`DataSessions.inTransaction`), et sécurité au niveau des lignes `ENABLE` + `FORCE` (`003_iam_multi_tenant.sql`).
+  Les compteurs de ralentissement par adresse et par identifiant inconnu sont dans le tenant plateforme ; ceux d'un
+  compte sont des colonnes du compte, donc de son tenant.
+- **Création.** `scripts/iam/create-account.sh` exige exactement une option : `--tenant <uuid>` (tenant existant et
+  actif, par exemple le tenant par défaut créé par la migration) ou `--create-tenant <nom>` (crée un tenant actif
+  d'identifiant aléatoire, affiché, puis le compte dedans : c'est ainsi qu'on crée le premier tenant). Le registre
+  `tenant` n'est modifiable que par `iam_admin` (création, nom, statut) ; iam le lit (tenant connu et actif) ; api ne
+  le lit pas.
+- **Client.** La PWA doit envoyer `tenant` avec le formulaire de connexion (choix de l'établissement, ou valeur
+  configurée par déploiement) ; sans lui, la connexion est refusée.
+
+### Une seule paire de clés de signature pour la plateforme : pourquoi
+
+iam signe les jetons d'accès de tous les tenants avec la même paire Ed25519 (et chiffre codes et jetons de
+rafraîchissement avec la même clé `v4.local`) ; le tenant est la revendication `tid`, couverte par la signature.
+
+- **Une clé par tenant n'isolerait rien.** Toutes les clés seraient dans le même magasin PKCS#12, lues par le même
+  processus iam, qui peut émettre pour n'importe quel tenant : qui compromet iam ou son magasin obtient toutes les
+  clés à la fois. Des clés par tenant ne protègent que si chaque tenant a son propre émetteur dans un domaine de
+  confiance séparé (instance, magasin, opérateur), ce qui n'est pas le modèle (une plateforme, une base partagée).
+- **L'isolation tient au `tid` signé**, vérifié partout où il compte : api et les filtres de core lisent le tenant
+  dans le `tid` du jeton vérifié (jamais dans la requête), un chemin d'établissement différent donne 404, la liste de
+  révocation est lue dans ce tenant, et la base n'affiche que les lignes du tenant de session. Un jeton ne peut pas
+  changer de tenant sans casser la signature.
+- **Moins de risques d'exploitation.** Une seule rotation (`iam-rotate-key.sh`), un seul `jwks.json`, une seule
+  liste de clés en cache côté api, aucune table de correspondance « clé → tenant » à garder exacte. Avec N clés, une
+  correspondance fausse ou un tenant oublié à la rotation serait une faille ou une panne.
+- **Coût assumé** : une fuite de la clé de signature touche tous les tenants. Mesures : magasin `600`, mot de passe
+  hors du dépôt, clé active 10 min après publication, rotation outillée et auditée, révocation par `jti` et par
+  famille. Si un établissement exigeait une isolation cryptographique, il faudrait un émetteur séparé (autre
+  instance d'iam, autre `iss`), pas une clé de plus dans ce magasin.
 
 ## Clés (Elytron)
 
@@ -271,10 +339,11 @@ par git, vérifié par `git check-ignore`).
 
 ## Base de données
 
-`iam/db/001_iam.sql` puis `iam/db/002_iam_stateless.sql` (à appliquer dans cet ordre, une fois chacun, en
-superutilisateur). Après les deux : `account`, `recovery_code`, `revoked_token` (révocations, usages uniques,
-familles), `login_throttle` (compteurs par IP et identifiant inconnu), fonction `iam_purge_expired()`
-(`SECURITY DEFINER`). `auth_code` et `refresh_token` n'existent plus. Rôles `NOLOGIN` : `iam_owner` (propriétaire),
+`iam/db/001_iam.sql`, `iam/db/002_iam_stateless.sql`, `api/db/002_audit_log_multi_tenant.sql` puis
+`iam/db/003_iam_multi_tenant.sql` (à appliquer dans cet ordre, une fois chacun, en superutilisateur ; `001_audit_log.sql`
+d'api avant le tout). Après : `tenant` (registre), `account`, `recovery_code`, `revoked_token` (révocations, usages
+uniques, familles), `login_throttle` (compteurs par IP et identifiant inconnu), toutes avec `tenant_id` et la sécurité
+au niveau des lignes (`ENABLE` + `FORCE`), fonction `iam_purge_expired()` (`SECURITY DEFINER`, parcourt les tenants). `auth_code` et `refresh_token` n'existent plus. Rôles `NOLOGIN` : `iam_owner` (propriétaire),
 `iam_app` (lecture, mises à jour des seules colonnes de connexion et des compteurs, aucun `DELETE`), `iam_admin`
 (création de compte, rôles), `revocation_reader` (api : lecture de `revoked_token`).
 
@@ -293,7 +362,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 
 | Dépôt | Entités | Utilisé par |
 |---|---|---|
-| `IamRepository` | `AccountEntity`, `LoginThrottleEntity`, `RecoveryCodeEntity` | `RepositoryIamStore` (WAR et outil CLI), `RepositoryThrottleStore` |
+| `IamRepository` | `AccountEntity`, `LoginThrottleEntity`, `RecoveryCodeEntity`, `TenantEntity` (registre, lecture et création) | `RepositoryIamStore` (WAR et outil CLI), `RepositoryThrottleStore` |
 | `AuditRepository` | `AuditLogEntry` | `RepositoryAuditSink` |
 | `RevokedTokenRepository` (core) | `RevokedToken` | `RepositoryTokenRevocationList` (api, filtres d'iam, écriture par iam) |
 
@@ -320,7 +389,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
   construit sans connexion ; la première requête échoue, et l'opération est refusée (exception, jeton révoqué).
   Une source de données **non déclarée** dans WildFly, elle, fait échouer le déploiement (dépendance de l'unité) :
   les deux sources sont créées par `scripts/wildfly/iam-datasources.cli`.
-- **Outil CLI.** `CreateAccount` passe par `RepositoryIamStore`, sur l'unité `iam` décrite par `IamPersistence`
+- **Outil CLI.** `CreateAccount` (`--tenant <uuid>` ou `--create-tenant <nom>`) passe par `RepositoryIamStore`, sur l'unité `iam` décrite par `IamPersistence`
   (transactions locales). Hibernate et les API Jakarta, fournis par WildFly au WAR, sont copiés dans
   `iam/target/cli-lib` par `mvn package` ; `scripts/iam/create-account.sh` les ajoute au classpath.
 
@@ -335,7 +404,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `ThrottleTest` | 1, 2, 4, 8, 15 min ; fenêtre de 5 min ; IP isolée, portées séparées (magasin partagé) ; adresse de la connexion |
 | `ThrottleKeyHashTest` | clé des lignes de `login_throttle` : HMAC-SHA256 déterministe (référence JCA), différent du SHA-256 simple de l'adresse, dépend de la clé ; clé absente ou de 16 octets refusée |
 | `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe ; clés symétriques `mit-local-*` (k4.lid, clé suivante acceptée, magasin sans clé symétrique : refus) |
-| `PasetoGrantTokensTest` | codes et jetons de rafraîchissement `v4.local` : aller-retour, contenu chiffré, liaison au client et à la `redirect_uri`, types séparés, tenant unique, altération de chaque partie, autre clé, rotation (ancienne clé 8 h 05) |
+| `PasetoGrantTokensTest` | codes et jetons de rafraîchissement `v4.local` : aller-retour, contenu chiffré, liaison au client et à la `redirect_uri`, types séparés, `tid` = UUID canonique d'un établissement seulement (« default », plateforme, majuscules refusés), altération de chaque partie, autre clé, rotation (ancienne clé 8 h 05) |
 | `InterchangeabilityTest` | deux instances indépendantes (objets distincts, mêmes données et clés) : code émis par A échangé sur B ; rafraîchissement émis par B utilisé sur A ; rejeu sur l'une détecté par l'autre ; ralentissement partagé ; durées du rafraîchissement (15 min d'inactivité, 8 h au total) sur les deux instances |
 | `StatelessBypassAttemptsTest` | alertes CodeQL 20 à 22 : en-tête `Authorization` et cookie de rafraîchissement absents, vides, en double, mal formés, tronqués, d'un autre client ou d'une autre clé, expirés : rien révoqué ni accordé ; valides : `jti` et famille inscrits (famille gardée au-delà de la purge) ; code et jeton de rafraîchissement : un seul usage, rejeu (même après la purge du `jti`) : famille révoquée |
 | `NoHttpSessionTest` | chaque point d'accès sans `getSession` ni cookie `JSESSIONID` (liste comparée par réflexion aux méthodes de ressource) ; `NoHttpSessionFilter` |
@@ -344,16 +413,19 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `WebXmlTest` | filtre de rôles RESTEasy ; filtre sans session sur `/*`, configuration de session minimale |
 | `EndToEndTest` | chaîne complète et tous les refus génériques ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
 | `BypassAttemptsTest` | une méthode par alerte CodeQL `java/user-controlled-bypass` de la PR #27 : paramètres absents, vides, en double, autre casse, compte inconnu ou en attente, second facteur absent, code, verifier, `redirect_uri`, client et cookie modifiés : aucun code ni jeton ; TOTP non consommé par une requête invalide ; code et jeton consommés par un essai faux |
-| `PostgresRepositoriesTest` (groupe `postgres`) | dépôts Jakarta Data sur PostgreSQL 18 réel, avec les comptes de chaque rôle : droits, anti-rejeu TOTP concurrent, usage unique d'un `jti` (8 inscriptions simultanées, une seule réussie), compteurs de ralentissement atomiques (8 échecs simultanés, compte et adresse, deux magasins), purge, révocation, audit chaîné ; parcours `/oauth` puis `/logout` vu par api |
+| `TenantIsolationTest` | tenant absent, inconnu, suspendu, plateforme, « default » ou mal formé : même refus qu'un mauvais mot de passe (statut, corps, en-têtes), un Argon2id, aucun code ; compte de A déclarant B refusé ; même identifiant dans deux tenants, chacun son `tid` ; jeton de A sur une ressource de B : 404 ; déconnexion et rejeu de famille dans A sans effet sur B ; tenant suspendu : rafraîchissement refusé |
+| `PostgresRepositoriesTest` (groupe `postgres`) | dépôts Jakarta Data sur PostgreSQL 18 réel, avec les comptes de chaque rôle : isolation des tenants (même identifiant dans deux tenants, compte de A introuvable depuis B, sécurité au niveau des lignes seule avec le rôle d'iam), droits, anti-rejeu TOTP concurrent, usage unique d'un `jti` (8 inscriptions simultanées, une seule réussie), compteurs de ralentissement atomiques (8 échecs simultanés, compte et adresse, deux magasins), purge, révocation, audit chaîné ; parcours `/oauth` puis `/logout` vu par api |
 | `PostgresInterchangeabilityTest` (groupe `postgres`) | deux assemblages complets sur la même base (deux unités de persistance) et le même PKCS#12 (deux lecteurs) : code, rafraîchissement, rejeu et compteurs partagés |
 | `SchemaValidationTest` (groupe `postgres`) | unités `iam` et `revocation` validées contre le schéma SQL (`validate`) ; une entité fautive fait échouer la validation |
 | `PersistenceXmlTest` | `persistence.xml` d'iam et d'api : unités, JTA, sources JNDI, réglages identiques à `IamPersistence` ; toute `@Entity` du code de production est déclarée |
 | `NoDatabaseAtStartupTest` | base absente : unités construites sans connexion, puis magasin, audit et révocation refusent |
-| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13, 14 et 15 (aucune session HTTP) d'iam |
+| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13, 14, 15 (aucune session HTTP) et 16 (vérificateur de jetons par tenant) d'iam |
+| `CreateAccountTest` | outil de création : `--tenant` inconnu ou suspendu refusé (rien écrit) ; `--create-tenant` crée un tenant actif et le compte dedans (10 codes de secours) ; plateforme refusée ; options exclusives et canoniques ; sur PostgreSQL (groupe `postgres`, rôle `iam_admin`) : registre réel, plateforme active refusée, droits suffisants |
 
 `mvn -B -f middleware/pom.xml -pl iam -am test -Dgroups=postgres` : Testcontainers (`postgres:18`), ou la grappe de
 `MEDIMAGE_TEST_PG_URL` ; sans l'un ni l'autre, les tests sont sautés avec un message (et le job CI échoue).
-SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh`.
+SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh` (`001` à `003`, dont `003_iam_multi_tenant_test.sql` :
+sécurité au niveau des lignes, identifiant unique par tenant, purge par tenant, aucun rôle `BYPASSRLS`).
 
 ## Limites
 
@@ -373,4 +445,7 @@ SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh`.
   (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas tournée : la changer remettrait les compteurs à zéro.
 - L'alerte au 20e échec en 1 h (A1B) est calculée par le moteur d'alertes d'api, en mémoire : les échecs écrits par
   iam dans `audit_log` ne l'alimentent pas encore (persistance de la chaîne d'api au prompt 14).
-- Pas de page de connexion : la PWA (ou une page d'iam à venir) poste vers `/oauth/authorize`.
+- Pas de page de connexion : la PWA (ou une page d'iam à venir) poste vers `/oauth/authorize`, avec `tenant`.
+- Multi-tenant **non vérifié sur un serveur réel** : `@TenantId` avec `StatelessSession` et le réglage
+  `medimage.tenant_id` posé par transaction sont testés hors serveur (transactions locales, PostgreSQL 18), pas sous
+  JTA dans WildFly.

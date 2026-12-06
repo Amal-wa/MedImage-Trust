@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Petits objets de test : horloge réglable, audit et révocation en mémoire, requêtes HTTP simulées. */
@@ -76,33 +77,48 @@ public final class TestSupport {
 
     /** Liste de révocation en mémoire (sources de test seulement). */
     public static final class InMemoryRevocationList implements TokenRevocationList, UsedTokenList {
-        /** Entrées écrites par {@link #revoke} (jetons d'accès, familles). */
+        /** Entrées écrites par {@link #revoke} (jetons d'accès, familles), clé {@code tenant/jti}. */
         public final Map<String, Instant> revoked = new ConcurrentHashMap<>();
-        /** Entrées écrites par {@link #markUsed} (codes et jetons de rafraîchissement consommés). */
+        /** Entrées écrites par {@link #markUsed} (codes et jetons de rafraîchissement consommés), clé {@code tenant/jti}. */
         public final Map<String, Instant> used = new ConcurrentHashMap<>();
 
+        private static String key(UUID tenant, String jti) {
+            return tenant + "/" + jti;
+        }
+
         /**
-         * Une seule liste, comme la table {@code revoked_token} : un {@code jti} inscrit par l'une ou l'autre voie est
-         * révoqué ; les deux dictionnaires ne servent qu'à distinguer, dans les tests, une révocation d'une
-         * consommation.
+         * Une seule liste par tenant, comme la table {@code revoked_token} (clé {@code (tenant_id, jti)}) : un
+         * {@code jti} inscrit par l'une ou l'autre voie est révoqué dans ce tenant, et seulement dans lui ; les deux
+         * dictionnaires ne servent qu'à distinguer, dans les tests, une révocation d'une consommation.
          */
         @Override
+        public synchronized boolean isRevoked(UUID tenant, String jti) {
+            String k = key(tenant, jti);
+            return revoked.containsKey(k) || used.containsKey(k);
+        }
+
+        /**
+         * Vrai si {@code jti} est inscrit dans un tenant quelconque (tests où un seul tenant existe, et vérifications
+         * par {@code new AccessTokenVerifier(..., Predicate<String>, ...)}).
+         */
         public synchronized boolean isRevoked(String jti) {
-            return revoked.containsKey(jti) || used.containsKey(jti);
+            String suffix = "/" + jti;
+            return revoked.keySet().stream().anyMatch(k -> k.endsWith(suffix))
+                    || used.keySet().stream().anyMatch(k -> k.endsWith(suffix));
         }
 
         @Override
-        public synchronized void revoke(String jti, Instant exp) {
-            revoked.put(jti, exp);
+        public synchronized void revoke(UUID tenant, String jti, Instant exp) {
+            revoked.put(key(tenant, jti), exp);
         }
 
-        /** Usage unique : comme {@code insert … on conflict do nothing} sur {@code revoked_token}. */
+        /** Usage unique : comme {@code insert … on conflict do nothing} sur {@code revoked_token}, par tenant. */
         @Override
-        public synchronized boolean markUsed(String jti, Instant exp) {
-            if (isRevoked(jti)) {
+        public synchronized boolean markUsed(UUID tenant, String jti, Instant exp) {
+            if (isRevoked(tenant, jti)) {
                 return false;
             }
-            used.put(jti, exp);
+            used.put(key(tenant, jti), exp);
             return true;
         }
     }

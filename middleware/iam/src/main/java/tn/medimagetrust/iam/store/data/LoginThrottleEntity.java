@@ -4,8 +4,10 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 
 import java.time.Instant;
+import java.util.UUID;
 
 /**
  * Ligne de la table {@code login_throttle} ({@code iam/db/002_iam_stateless.sql}) : compteur de ralentissement par
@@ -20,6 +22,14 @@ public class LoginThrottleEntity {
     @Id
     @Column(name = "key_hash", nullable = false)
     byte[] keyHash;
+
+    /**
+     * Tenant de la ligne : posé par Hibernate à l'insertion (tenant de la session, {@code DataSessions}) et ajouté à
+     * toute requête ; la sécurité au niveau des lignes de PostgreSQL l'impose aussi ({@code iam/db/003}).
+     */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, updatable = false)
+    UUID tenantId;
 
     @Column(name = "scope", nullable = false)
     String scope;

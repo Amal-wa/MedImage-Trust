@@ -260,7 +260,7 @@ avec la seule valeur `default`. Ni commit ni push.
 | Ralentissement en base, fenêtre, mise à jour atomique, partagé | `login_throttle`, `RepositoryThrottleStore`, `RepositoryIamStore.recordFailure` (verrou de ligne) | `PostgresRepositoriesTest.throttleCounters`, `ThrottleTest`, `sharedThrottle` (deux classes d'interchangeabilité) |
 | TOTP : dernier pas accepté en base | inchangé (`account`) | `PostgresRepositoriesTest.totpSteps`, `EndToEndTest` (TOTP rejoué) |
 | Interchangeabilité de deux instances | `IamComponents.assemble` ; `IamFixture.sibling()` | `InterchangeabilityTest` (6), `PostgresInterchangeabilityTest` (4) |
-| `tid` présent, valeur unique | `Tenant.DEFAULT` | `PasetoGrantTokensTest.defaultTenantOnly` |
+| `tid` présent, valeur unique | `Tenant.DEFAULT` (phase 3 : vrai tenant, voir section 11) | `PasetoGrantTokensTest.defaultTenantOnly` (devenu `tenantOnly`) |
 | Pas de journal de rotation en mémoire ; `KEY_ROTATION` émis par le script | `TokenIssuer` sans `lastKey` ; `RecordKeyRotation` | `RecordKeyRotationTest` ; script exécuté sur PostgreSQL 18 (hors CI) |
 | Migration idempotente d'un magasin ancien format, avant le test de fumée, auditée | `MigrateKeyStore`, `iam-migrate-keys.sh`, `migrate_iam_keys` (`install-wildfly.sh`, `deploy.sh`) | `MigrateKeyStoreTest` ; script exécuté sur PostgreSQL 18 (hors CI) |
 | Adresses IP pseudonymisées par HMAC-SHA256 (clé secrète du magasin) | `RepositoryThrottleStore.keyHash`, `mit-throttle-hmac` | `ThrottleKeyHashTest`, `PostgresRepositoriesTest.throttleCounters` |
@@ -340,3 +340,65 @@ deux fois sans que son `jti` soit trouvé dans `revoked_token`.
 | Tests des dépôts (`-Dgroups=postgres`, PostgreSQL 18 local, `MEDIMAGE_TEST_PG_URL`) | succès : `PostgresInterchangeabilityTest` 4, `PostgresRepositoriesTest` 9, `SchemaValidationTest` 3, 0 sauté |
 | `gitleaks git --pre-commit --staged` (après `git add -A`, `docs/etat-avancement.md` exclu) | aucune fuite |
 | Effet sur CodeQL | **non vérifié** en local ; à lire sur la PR après le push |
+
+## 11. Revue technique, phase 3 (`feat/multi-tenant`) : multi-tenant, constats 54 à 59
+
+Exigence 4 de la revue technique : un tenant = un établissement, base partagée, colonne de tenant. Deux niveaux
+d'isolation : Hibernate `@TenantId` (application) et sécurité au niveau des lignes de PostgreSQL (base). Le tenant vient
+du `tid` du jeton vérifié (api), du tenant choisi à la connexion (iam), jamais d'un en-tête, d'un paramètre ou d'un
+chemin fourni par le client pour une ressource. Modèle et règle pour les tables futures : `middleware/README.md`,
+« Multi-tenant » ; iam : `middleware/iam/docs/iam.md`, « Multi-tenant ». Ni commit ni push.
+
+### 11.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| `tenant_id` non nul sur chaque table ; règle écrite pour les tables futures d'api | `api/db/002_audit_log_multi_tenant.sql` (`audit_log`, registre `tenant`), `iam/db/003_iam_multi_tenant.sql` (`account`, `recovery_code`, `revoked_token`, `login_throttle`) ; `middleware/README.md`, « Règle pour toute table » | `002_audit_log_multi_tenant_test.sql` (29 contrôles), `003_iam_multi_tenant_test.sql` (23), `SchemaValidationTest` |
+| Niveau 1 : Hibernate `@TenantId` | entités d'iam et `RevokedToken` (core), `DataSessions.inTransaction(tenant, …)` | `PostgresRepositoriesTest.tenantIsolation`, `recovery`, `revocationList`, `usedTokens` |
+| Niveau 2 : sécurité au niveau des lignes | `ENABLE` + `FORCE`, politiques `tenant_id = medimage_current_tenant()` en lecture et en écriture ; réglage `medimage.tenant_id` par transaction ; aucun rôle `BYPASSRLS` | tests SQL ; `PostgresRepositoriesTest.tenantIsolation` (rôle d'iam, sans Hibernate : aucune ligne sans tenant de session, compte de A invisible avec le tenant B) |
+| Tenant d'api : `tid` du jeton vérifié seulement | `AuthenticationFilter` → `MedImagePrincipal.tid()` ; `AccessTokenVerifier.ofTenants` (révocation lue dans le tenant du jeton) | `AccessTokenTenantTest`, `TenantIdsTest`, `AuthenticationBypassTest` (inchangé) |
+| Paramètre de chemin d'établissement différent du `tid` : 404 uniforme | `AttributeAuthorizationFilter` (`etab` comparé au `tid`) | `AuthorizationFiltersTest.tenantMismatch`, `TenantIsolationTest.crossTenantResource404` (jeton réel d'iam) |
+| Tenant d'iam : choisi à la connexion | paramètre `tenant` de `/oauth/authorize` (`OAuthResource`), `LoginService.activeTenant` ; ensuite `tid` des codes et jetons authentifiés | `TenantIsolationTest.crossTenantLoginRefused` |
+| Identifiant unique par tenant ; même identifiant dans deux tenants | `UNIQUE (tenant_id, login)` | `TenantIsolationTest.sameLoginTwoTenants`, `PostgresRepositoriesTest.tenantIsolation`, `003_iam_multi_tenant_test.sql` |
+| Tenant absent, inconnu ou suspendu, compte d'un autre tenant : même réponse générique | recherche dans le tenant plateforme (aucun compte possible), Argon2id sur l'entrée factice, refus `access_denied` ; aucun réglage `medimage.iam.default-tenant` | `TenantIsolationTest.genericResponse` (statut, corps et en-têtes identiques à un mauvais mot de passe ; un Argon2id par essai ; aucun code), `crossTenantLoginRefused` |
+| Le jeton d'accès porte `tid` ; le `tid` par défaut de la phase 2 devient un vrai tenant | `TokenIssuer` (tenant du compte) ; migration : tenant `legacy_default` ; `default` refusé partout | `TenantIsolationTest.sameLoginTwoTenants`, `PasetoGrantTokensTest.tenantOnly`, `AccessTokenTenantTest` |
+| Une chaîne de hachage d'audit par tenant | `audit_genesis(tenant)` = `AuditChainFormat.genesis(tenant)`, clé `(tenant_id, seq)`, `RepositoryAuditSink` (verrou par tenant), `AuditChainSink` d'api (un journal par tenant) | `AuditChainFormatTest`, `audit_hash_vectors_tenants.tsv`, `PostgresRepositoriesTest.auditChain` (deux chaînes, genèses distinctes), `002_audit_log_multi_tenant_test.sql` |
+| Une paire de clés de signature pour la plateforme, `tid` dans le jeton ; pourquoi | inchangé (`KeyStoreSigningKeyProvider`) | `middleware/iam/docs/iam.md`, « Une seule paire de clés de signature pour la plateforme : pourquoi » (relecture) |
+| Révoquer un jeton dans A n'affecte pas B | clé `(tenant_id, jti)` de `revoked_token`, `TokenRevocationList` et `UsedTokenList` par tenant | `TenantIsolationTest.revocationScopedToTenant`, `PostgresRepositoriesTest.revocationList` et `usedTokens`, `003_iam_multi_tenant_test.sql` |
+| Protection contre le rejeu d'une famille, limitée à son tenant | `OAuthService` : `markUsed`, `isRevoked`, `revokeFamily` dans le tenant du jeton | `EndToEndTest.refreshReplayRevokesFamily` et `codeReplay`, `StatelessBypassAttemptsTest` (cas inchangés), `TenantIsolationTest.revocationScopedToTenant` |
+| Tenant suspendu | plus de connexion, d'échange ni de rafraîchissement (`OAuthService.tenantActive`) | `TenantIsolationTest.genericResponse`, `suspendedTenantStopsRefresh` |
+| Outil de création : tenant en paramètre, ou création du premier tenant | `CreateAccount` : `--tenant <uuid>` (existant et actif) ou `--create-tenant <nom>` ; lecture des options, choix du tenant et création extraits de `main` (`options`, `tenantFor`, `create`) ; premiers codes de secours par insertion seule (`createRecoveryCodes`, constat 59) ; `scripts/iam/create-account.sh` | `CreateAccountTest` : `--tenant` inconnu ou suspendu refusé (rien écrit), `--create-tenant` crée un tenant actif et le compte dedans, plateforme refusée (options, choix du tenant, `Account`), options exclusives ; `onPostgres` (groupe `postgres`, rôle `iam_admin`) : même chose sur le vrai registre, où la plateforme existe et est active |
+| Tests gelés verts sans modification | `BypassAttemptsTest`, `EndToEndTest`, `StatelessBypassAttemptsTest` : paramètre `tenant` ajouté **seulement** dans le code qui construit les formulaires (`validAuthorize`, `authorize(...)` et le formulaire du code de secours, `freshCode`, `otherIamAccessToken`) ; `EndToEndTest.sign()` passe `c.tid()` | aucune assertion ni aucun cas modifié (`git diff` relu) ; `AuthenticationBypassTest` et règles ArchUnit inchangés |
+| Test de fumée de `deploy.sh` | inchangé ; il ne touche ni la connexion ni la base | **non lancé en local** (aucun WildFly) ; `IamDeploymentTest`, `NoDatabaseAtStartupTest` verts |
+
+### 11.2 Constats
+
+| N° | Gravité | Fichier(s) | Constat | Preuve | Correction proposée | Risque de la correction | Statut |
+|---|---|---|---|---|---|---|---|
+| 54 | Moyen | `core/.../token/AccessTokenVerifier.java`, constructeur public à `Predicate<String>` | Le constructeur gardé pour les tests lit la liste de révocation **sans tenant** (`tenantBlind`). Un futur appel de production par ce constructeur ignorerait le tenant de la révocation. | Recherche dans `src/main` : seuls `AuthenticationFilter` et `OAuthService.verifyIamToken` construisent un vérificateur, tous deux par `ofTenants`. Le constructeur reste nécessaire à `EndToEndTest` (gelé). | Règle ArchUnit 16 (api et iam) : aucune classe de production, core compris, n'appelle ce constructeur ; il ne reste utilisable que depuis `src/test`. | Faible. | Corrigé : `ArchitectureTest.R16_VERIFICATEUR_PAR_TENANT`, `IamArchitectureTest.R16_VERIFICATEUR_PAR_TENANT` ; `ArchitectureRuleSelfTest` et `IamArchitectureRuleSelfTest` (classe factice `TenantBlindVerifier` / `IamTenantBlindVerifier` détectée ; code de production accepté) |
+| 55 | Faible | api : `AuditStore.genesis()`, `AuditVerifier` | La chaîne écrite avant la migration (tenant par défaut, `tenant.legacy_chain`) part de la genèse à zéro ; un futur `AuditStore` en base devra rendre cette genèse pour ce seul tenant, sinon `AuditVerifier` refusera la chaîne historique. | `002_audit_log_multi_tenant.sql` : `legacy_chain` vrai seulement si `audit_log` avait des lignes ; magasin d'api encore en mémoire. | Au prompt 14 (magasin PostgreSQL d'api) : `genesis()` = zéro si `legacy_chain`, sinon `audit_genesis(tenant)` ; test sur une base migrée avec des lignes. | Faible. | Signalé (prompt 14) |
+| 56 | Faible | api, filtres de core | Un tenant suspendu ne coupe pas les jetons d'accès déjà émis : api ne lit pas le registre (droit refusé à `app_role`). | `TenantIsolationTest.suspendedTenantStopsRefresh` : rafraîchissement refusé ; le jeton d'accès vit encore 5 min au plus. | Au besoin, révocation des familles du tenant à la suspension (outil d'administration). | Faible. | Accepté, documenté (`iam.md`) |
+| 57 | Faible | `LoginService.loginKey`, `login_throttle` | Le compteur d'un identifiant inconnu est indexé par « tenant déclaré/identifiant » : varier le tenant donne un compteur neuf par couple. Le compteur par adresse IP (tenant plateforme) reste commun, et un compte réel n'est atteint qu'en déclarant son tenant (compteur du compte). | Lecture ; `ThrottleTest`, `EndToEndTest.ipThrottle` (inchangé). | Aucune. | — | Accepté, documenté (`iam.md`) |
+| 58 | Faible | `cli/CreateAccount.java` ; PWA | L'outil de création n'avait pas de test automatique (mots de passe lus au clavier) ; la PWA n'a pas encore de page de connexion et devra envoyer `tenant`. | Aucune classe de test ne l'appelait ; aucun formulaire de connexion dans `frontend/`. | Lecture des options, choix du tenant et création extraits de `main`, testés sans console ; page de connexion avec le choix de l'établissement. | Faible : `main` garde la saisie au clavier et l'affichage. | Outil : corrigé (`CreateAccountTest`, 6 tests dont 1 PostgreSQL) ; PWA : signalé |
+| 59 | Élevé | `cli/CreateAccount.java`, `RepositoryIamStore.replaceRecoveryCodes`, droits de `iam_admin` (`001_iam.sql`) | **Antérieur à la phase 3.** L'outil de création appelait `replaceRecoveryCodes`, qui commence par `update recovery_code set used_at …` ; `iam_admin` n'a que `SELECT, INSERT` sur `recovery_code` : sur une vraie base, la création échouait après l'insertion du compte (`permission denied for table recovery_code`), compte créé sans codes de secours, transaction des codes annulée. Aucun test ne lançait l'outil sur PostgreSQL. | `CreateAccountTest.onPostgres` en échec avant correction (`IamStoreException`, journal PostgreSQL : `permission denied for table recovery_code`). | Moindre privilège : `IamStore.createRecoveryCodes` (insertion seule, aucun ancien code à invalider pour un compte neuf), appelé par l'outil et par `IamFixture` ; aucun droit ajouté à `iam_admin`. | Faible. | Corrigé : `CreateAccountTest.onPostgres` |
+
+**Effets de la migration.** Les jetons portant `tid = default` (phase 2) sont refusés après la mise à jour : reconnexion
+(5 min au plus pour un jeton d'accès, 8 h au plus pour une session). Ordre : `api/db/002_audit_log_multi_tenant.sql`
+puis `iam/db/003_iam_multi_tenant.sql`, une fois chacun, en superutilisateur.
+
+**Non vérifié sans WildFly réel** : `@TenantId` avec `StatelessSession` sous JTA, réglage `medimage.tenant_id` posé
+dans une transaction JTA. Tout est testé hors serveur, en transactions locales, sur PostgreSQL 18.
+
+### 11.3 Vérifications
+
+| Contrôle | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : core 262, api 529, iam 151 tests (942), 0 échec, 0 ignoré ; `BypassAttemptsTest`, `EndToEndTest`, `StatelessBypassAttemptsTest` et `AuthenticationBypassTest` verts (les trois premiers : paramètre `tenant` dans les seuls outils de formulaire, `sign()` passe `c.tid()`) ; aucune règle ArchUnit assouplie ; règle 16 ajoutée (api et iam) |
+| Tests des dépôts (`-Dgroups=postgres`, PostgreSQL 18 local, `MEDIMAGE_TEST_PG_URL`) | succès : `CreateAccountTest.onPostgres` 1, `PostgresInterchangeabilityTest` 4, `PostgresRepositoriesTest` 10 (dont `tenantIsolation`), `SchemaValidationTest` 3 (18), 0 sauté |
+| `db/test/run.sh` api et iam (PostgreSQL 18 local) | succès : api 36 (`001`) et 29 (`002`) contrôles ; iam 32 (`001`), 16 (`002`) et 23 (`003`) |
+| Test mémoire (`-Dgroups=memory -DargLine=-Xmx300m`) | succès (`MemoryBudgetTest`) |
+| Tests corpus (`-Dgroups=corpus`) | **non lancés en local** (fichiers TCIA hors dépôt) ; aucune classe du corpus touchée |
+| Test de fumée de `deploy.sh` | **non lancé en local** (aucun WildFly) ; script inchangé |
+| ShellCheck 0.11.0 (`-x -P SCRIPTDIR`, 18 `.sh`) | 0 alerte |
+| actionlint 1.7.12 | 0 alerte |
+| `gitleaks git --pre-commit --staged` (après `git add -A`, `docs/etat-avancement.md` exclu) | aucune fuite (~124 Ko lus) |

@@ -6,6 +6,7 @@ import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.log.SafeLog;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
 import tn.medimagetrust.iam.keys.KeySchedule;
@@ -98,13 +99,14 @@ public final class RecordKeyRotation {
     }
 
     /**
-     * Écrit l'événement {@code KEY_ROTATION}.
+     * Écrit l'événement {@code KEY_ROTATION}, dans la chaîne du tenant plateforme : une seule paire de signature sert
+     * tous les tenants.
      *
      * @throws RuntimeException écriture impossible (le script n'installe pas la nouvelle clé)
      */
     static void record(AuditSink sink, long activation, Clock clock) {
-        Objects.requireNonNull(sink, "sink").record(new AuditEvent(AuditEventType.KEY_ROTATION, clock.instant(),
-                "none", "system", "mit-sign-" + activation,
+        Objects.requireNonNull(sink, "sink").record(new AuditEvent(TenantIds.PLATFORM, AuditEventType.KEY_ROTATION,
+                clock.instant(), "none", "system", "mit-sign-" + activation,
                 AuditOutcome.SUCCESS, REASON));
     }
 

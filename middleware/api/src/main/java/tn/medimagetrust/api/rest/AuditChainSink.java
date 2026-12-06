@@ -11,7 +11,11 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditSink;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * Adaptateur : les événements d'audit de core ({@link AuditEvent}) sont écrits dans le journal chaîné du package
@@ -39,30 +43,44 @@ import java.util.Objects;
  * d'authentification (A1, A1B) et accès refusé. Ils sont figés par {@code AuditAdaptersTest} : un nouveau
  * regroupement fait échouer le test. Le type commun exact reste dans {@code resource}.</p>
  *
+ * <p><b>Une chaîne par tenant.</b> Chaque événement est écrit dans la chaîne du tenant qu'il porte
+ * ({@link AuditEvent#tenant()}) : séquence, {@code prev_hash} et genèse ({@link AuditChainFormat#genesis}) propres au
+ * tenant, de sorte que la chaîne d'un établissement se vérifie seule. Les événements de la plateforme (jeton refusé
+ * avant d'en connaître le tenant, rotation des clés) vont dans la chaîne du tenant plateforme.</p>
+ *
  * <p><b>Écart connu.</b> La chaîne est encore en mémoire ({@link InMemoryAuditStore}) et les alertes restent dans un
- * {@link InMemoryAlertSink} : la persistance (PostgreSQL) et la livraison des alertes viennent au prompt 14.</p>
+ * {@link InMemoryAlertSink} : la persistance (PostgreSQL, table {@code audit_log} à colonne {@code tenant_id} et
+ * sécurité au niveau des lignes) et la livraison des alertes viennent au prompt 14.</p>
  *
  * <p>Une écriture impossible lève l'exception de {@link AuditLog} : l'appelant refuse l'opération (échec fermé).</p>
  */
 @ApplicationScoped
 public class AuditChainSink implements AuditSink {
 
-    private final AuditLog log;
+    private final Function<UUID, AuditLog> factory;
+    private final Map<UUID, AuditLog> logs = new ConcurrentHashMap<>();
 
-    /** Bean CDI : chaîne en mémoire (écart, persistance au prompt 14). */
+    /** Bean CDI : une chaîne en mémoire par tenant (écart, persistance au prompt 14), alertes communes. */
     public AuditChainSink() {
-        this(new AuditLog(new InMemoryAuditStore(), new AlertEngine(), new InMemoryAlertSink()));
+        InMemoryAlertSink alerts = new InMemoryAlertSink();
+        this.factory = tenant -> new AuditLog(new InMemoryAuditStore(tenant), new AlertEngine(), alerts);
     }
 
-    /** Chaîne donnée (tests). */
-    public AuditChainSink(AuditLog log) {
-        this.log = Objects.requireNonNull(log, "log");
+    /** Chaînes données (tests) : {@code factory} fournit la chaîne d'un tenant, appelée une fois par tenant. */
+    public AuditChainSink(Function<UUID, AuditLog> factory) {
+        this.factory = Objects.requireNonNull(factory, "factory");
+    }
+
+    /** Chaîne du tenant, créée à la première écriture. */
+    public AuditLog log(UUID tenant) {
+        return logs.computeIfAbsent(Objects.requireNonNull(tenant, "tenant"),
+                t -> Objects.requireNonNull(factory.apply(t), "log"));
     }
 
     @Override
     public void record(AuditEvent event) {
-        log.append(new tn.medimagetrust.audit.AuditEvent(event.timestamp(), type(event), event.actor(),
-                resource(event), result(event), event.correlationId()));
+        log(event.tenant()).append(new tn.medimagetrust.audit.AuditEvent(event.timestamp(), type(event),
+                event.actor(), resource(event), result(event), event.correlationId()));
     }
 
     /** Type de la chaîne : correspondance unique de {@link AuditChainFormat#chainType} (core, partagée avec iam). */

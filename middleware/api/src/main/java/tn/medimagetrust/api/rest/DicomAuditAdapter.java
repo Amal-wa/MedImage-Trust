@@ -9,6 +9,7 @@ import tn.medimagetrust.dicom.DicomAuditSink;
 import java.time.Clock;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Relie les événements de la lecture DICOM ({@link DicomAuditSink}) au journal d'audit commun ({@link AuditSink}),
@@ -28,15 +29,18 @@ import java.util.Optional;
 public final class DicomAuditAdapter implements DicomAuditSink {
 
     private final Optional<AuditSink> sink;
+    private final UUID tenant;
     private final String actor;
     private final Clock clock;
 
     /**
-     * @param sink  journal commun (vide : tout événement fait rejeter le fichier)
-     * @param actor {@code sub} pseudonyme de l'utilisateur qui importe, ou null (anonymous)
+     * @param sink   journal commun (vide : tout événement fait rejeter le fichier)
+     * @param tenant tenant de l'utilisateur qui importe ({@code tid} de son jeton vérifié) : chaîne d'audit visée
+     * @param actor  {@code sub} pseudonyme de l'utilisateur qui importe, ou null (anonymous)
      */
-    public DicomAuditAdapter(Optional<AuditSink> sink, String actor, Clock clock) {
+    public DicomAuditAdapter(Optional<AuditSink> sink, UUID tenant, String actor, Clock clock) {
         this.sink = Objects.requireNonNull(sink, "sink");
+        this.tenant = Objects.requireNonNull(tenant, "tenant");
         this.actor = actor;
         this.clock = Objects.requireNonNull(clock, "clock");
     }
@@ -44,10 +48,10 @@ public final class DicomAuditAdapter implements DicomAuditSink {
     @Override
     public void record(Event event) {
         AuditEvent e = switch (event) {
-            case DICOM_SUSPICIOUS_PREAMBLE -> AuditEvent.of(AuditEventType.SUSPICIOUS_FILE, actor, null,
-                    AuditOutcome.FAILURE, "dicom_suspicious_preamble", clock);
-            case DICOM_SUSPICIOUS_TEXT -> AuditEvent.of(AuditEventType.SUSPICIOUS_FILE, actor, null,
-                    AuditOutcome.SUCCESS, "dicom_suspicious_text", clock);
+            case DICOM_SUSPICIOUS_PREAMBLE -> AuditEvent.of(tenant, AuditEventType.SUSPICIOUS_FILE, actor,
+                    null, AuditOutcome.FAILURE, "dicom_suspicious_preamble", clock);
+            case DICOM_SUSPICIOUS_TEXT -> AuditEvent.of(tenant, AuditEventType.SUSPICIOUS_FILE, actor,
+                    null, AuditOutcome.SUCCESS, "dicom_suspicious_text", clock);
         };
         if (!tn.medimagetrust.common.audit.Audit.record(sink, e)) {
             throw new IllegalStateException("Journal d'audit indisponible");

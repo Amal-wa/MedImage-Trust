@@ -116,8 +116,9 @@ class NoHttpSessionTest {
         String verifier = verifier();
         Response auth = checked("OAuthResource#authorize", oauth.authorize(TestSupport.form("response_type", "code",
                 "client_id", IamFixture.CLIENT_ID, "redirect_uri", IamFixture.REDIRECT, "state", "etat-" + UUID.randomUUID(),
-                "code_challenge", Pkce.challengeOf(verifier), "code_challenge_method", "S256", "username", alice.login(),
-                "password", alice.passwordText(), "totp", f.totpNow(alice)), guarded("198.51.100.20")));
+                "code_challenge", Pkce.challengeOf(verifier), "code_challenge_method", "S256", "tenant",
+                alice.tenant().toString(), "username", alice.login(), "password", alice.passwordText(), "totp",
+                f.totpNow(alice)), guarded("198.51.100.20")));
         assertEquals(303, auth.getStatus());
         Matcher m = Pattern.compile("(?:^|&)code=([^&]+)").matcher(URI.create(auth.getHeaderString("Location"))
                 .getRawQuery());

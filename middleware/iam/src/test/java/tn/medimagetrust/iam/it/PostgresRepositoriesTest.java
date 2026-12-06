@@ -78,6 +78,10 @@ class PostgresRepositoriesTest {
 
     private static final String PHC = "$argon2id$v=19$m=19456,t=2,p=1$" + "A".repeat(22) + "$" + "A".repeat(43);
 
+    /** Tenant A : le tenant par défaut créé par la migration ; tenant B : créé par iam_admin. */
+    private static UUID tenantA;
+    private static UUID tenantB;
+
     /** Raison du saut si aucune base PostgreSQL n'est disponible (chaque test est alors signalé sauté). */
     private static String unavailable;
 
@@ -95,6 +99,9 @@ class PostgresRepositoriesTest {
         noRightsUnit = revocationUnit(db.user("aucun"));
         iam = new RepositoryIamStore(() -> iamUnit);
         admin = new RepositoryIamStore(() -> adminUnit);
+        tenantA = db.defaultTenant();
+        tenantB = UUID.randomUUID();
+        admin.createTenant(tenantB, "it-tenant-b");
     }
 
     /** Unité « revocation » (celle d'api et des filtres d'iam) pour un compte donné. */
@@ -125,8 +132,12 @@ class PostgresRepositoriesTest {
     }
 
     private static UUID newAccount(String login) {
+        return newAccount(tenantA, login);
+    }
+
+    private static UUID newAccount(UUID tenant, String login) {
         UUID id = UUID.randomUUID();
-        admin.createAccount(new Account(id, login, PHC, new byte[48], false, null, 0, List.of("clinicien"), "H1",
+        admin.createAccount(new Account(tenant, id, login, PHC, new byte[48], false, null, 0, List.of("clinicien"), "H1",
                 ThrottlePolicy.State.CLEAR));
         return id;
     }
@@ -135,12 +146,13 @@ class PostgresRepositoriesTest {
     @DisplayName("Comptes : création par iam_admin seulement ; compteurs remis à jour par iam_app ; login unique")
     void accounts() {
         UUID id = newAccount("it-compte-a");
-        assertEquals(id, iam.findAccountByLogin("it-compte-a").orElseThrow().id());
-        assertTrue(iam.findAccountByLogin("absent").isEmpty());
+        assertEquals(id, iam.findAccountByLogin(tenantA, "it-compte-a").orElseThrow().id());
+        assertTrue(iam.findAccountByLogin(tenantA, "absent").isEmpty());
         ThrottlePolicy.State s = new ThrottlePolicy.State(3, now(), 1, now().plus(Duration.ofMinutes(1)));
-        iam.saveThrottle(id, s);
-        assertEquals(s, iam.findAccount(id).orElseThrow().throttle());
-        assertThrows(RepositoryIamStore.IamStoreException.class, () -> iam.createAccount(new Account(UUID.randomUUID(),
+        iam.saveThrottle(tenantA, id, s);
+        assertEquals(s, iam.findAccount(tenantA, id).orElseThrow().throttle());
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> iam.createAccount(new Account(tenantA,
+                UUID.randomUUID(),
                 "it-compte-b", PHC, null, false, null, 0, List.of("clinicien"), "H1", ThrottlePolicy.State.CLEAR)),
                 "iam_app n'a pas le droit INSERT sur account");
         assertThrows(RepositoryIamStore.IamStoreException.class, () -> newAccount("it-compte-a"), "login unique");
@@ -150,13 +162,13 @@ class PostgresRepositoriesTest {
     @DisplayName("TOTP : confirmation puis pas strictement croissant (anti-rejeu atomique, 8 requêtes simultanées)")
     void totpSteps() throws Exception {
         UUID id = newAccount("it-totp");
-        assertTrue(iam.confirmTotp(id, 100));
-        assertFalse(iam.confirmTotp(id, 101), "déjà confirmé");
-        assertFalse(iam.advanceTotpStep(id, 100), "même pas rejoué");
+        assertTrue(iam.confirmTotp(tenantA, id, 100));
+        assertFalse(iam.confirmTotp(tenantA, id, 101), "déjà confirmé");
+        assertFalse(iam.advanceTotpStep(tenantA, id, 100), "même pas rejoué");
         ExecutorService pool = Executors.newFixedThreadPool(8);
         List<Future<Boolean>> results = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
-            results.add(pool.submit(() -> iam.advanceTotpStep(id, 101)));
+            results.add(pool.submit(() -> iam.advanceTotpStep(tenantA, id, 101)));
         }
         int accepted = 0;
         for (Future<Boolean> f : results) {
@@ -177,7 +189,7 @@ class PostgresRepositoriesTest {
         ExecutorService pool = Executors.newFixedThreadPool(8);
         List<Future<Boolean>> results = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
-            results.add(pool.submit((Callable<Boolean>) () -> writer.markUsed(jti, exp)));
+            results.add(pool.submit((Callable<Boolean>) () -> writer.markUsed(tenantA, jti, exp)));
         }
         int fresh = 0;
         for (Future<Boolean> f : results) {
@@ -185,9 +197,10 @@ class PostgresRepositoriesTest {
         }
         pool.shutdown();
         assertEquals(1, fresh, "un seul premier usage");
-        assertFalse(writer.markUsed(jti, exp), "rejeu reconnu");
-        assertTrue(reader.isRevoked(jti), "inscription vue par api");
-        assertThrows(IllegalStateException.class, () -> reader.markUsed("jti-par-api-0000000002", exp),
+        assertFalse(writer.markUsed(tenantA, jti, exp), "rejeu reconnu");
+        assertTrue(reader.isRevoked(tenantA, jti), "inscription vue par api");
+        assertFalse(reader.isRevoked(tenantB, jti), "inscription limitée à son tenant");
+        assertThrows(IllegalStateException.class, () -> reader.markUsed(tenantA, "jti-par-api-0000000002", exp),
                 "revocation_reader n'inscrit pas");
     }
 
@@ -206,7 +219,7 @@ class PostgresRepositoriesTest {
         for (int i = 0; i < 8; i++) {
             RepositoryThrottleStore s = i % 2 == 0 ? a : b;
             results.add(pool.submit(() -> s.failure(ThrottleStore.Scope.IP, ip, t)));
-            results.add(pool.submit(() -> iam.recordFailure(id, t)));
+            results.add(pool.submit(() -> iam.recordFailure(tenantA, id, t)));
         }
         for (Future<?> f : results) {
             f.get();
@@ -214,14 +227,14 @@ class PostgresRepositoriesTest {
         pool.shutdown();
         // 5 échecs : attente de 1 min (palier 1) ; les 3 suivants ouvrent une nouvelle fenêtre.
         ThrottlePolicy.State expected = new ThrottlePolicy.State(3, t, 1, t.plus(ThrottlePolicy.FIRST_WAIT));
-        assertEquals(expected, iam.findAccount(id).orElseThrow().throttle(), "compte : aucune mise à jour perdue");
+        assertEquals(expected, iam.findAccount(tenantA, id).orElseThrow().throttle(), "compte : aucune mise à jour perdue");
         assertEquals(ThrottlePolicy.FIRST_WAIT, a.waitRemaining(ThrottleStore.Scope.IP, ip, t).orElseThrow());
         assertEquals(ThrottlePolicy.FIRST_WAIT, b.waitRemaining(ThrottleStore.Scope.IP, ip, t).orElseThrow(),
                 "même compteur vu par l'autre magasin");
         assertTrue(a.waitRemaining(ThrottleStore.Scope.LOGIN, ip, t).isEmpty(), "autre portée");
         b.success(ThrottleStore.Scope.IP, ip);
         assertTrue(a.waitRemaining(ThrottleStore.Scope.IP, ip, t).isEmpty(), "remise à zéro vue par l'autre");
-        assertTrue(iam.recordFailure(UUID.randomUUID(), t).isEmpty(), "compte inconnu");
+        assertTrue(iam.recordFailure(tenantA, UUID.randomUUID(), t).isEmpty(), "compte inconnu");
         try (Connection c = db.admin();
              PreparedStatement keyed = c.prepareStatement("SELECT count(*) FROM login_throttle WHERE scope = 'IP' "
                      + "AND key_hash = ?");
@@ -269,24 +282,32 @@ class PostgresRepositoriesTest {
     @DisplayName("Purge (rôle iam_app) : révocations expirées et compteurs inactifs supprimés")
     void purge() throws Exception {
         try (Connection c = db.admin(); Statement st = c.createStatement()) {
-            st.execute("INSERT INTO revoked_token VALUES ('purge-expire-0000000001', now() - interval '1 hour')");
-            st.execute("INSERT INTO login_throttle (key_hash, scope) VALUES (sha256('IP:purge'::bytea), 'IP')");
+            st.execute("INSERT INTO revoked_token (tenant_id, jti, expires_at) SELECT id, 'purge-expire-0000000001', "
+                    + "now() - interval '1 hour' FROM tenant WHERE legacy_default");
+            st.execute("INSERT INTO revoked_token (tenant_id, jti, expires_at) VALUES ('" + tenantB
+                    + "', 'purge-expire-0000000002', now() - interval '1 hour')");
+            st.execute("INSERT INTO login_throttle (tenant_id, key_hash, scope) VALUES "
+                    + "('00000000-0000-0000-0000-000000000000', sha256('IP:purge'::bytea), 'IP')");
         }
-        assertTrue(iam.purgeExpired() >= 2);
-        assertFalse(new RepositoryTokenRevocationList(() -> apiUnit).isRevoked("purge-expire-0000000001"));
+        assertTrue(iam.purgeExpired() >= 3, "chaque tenant purgé, plateforme comprise");
+        RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
+        assertFalse(reader.isRevoked(tenantA, "purge-expire-0000000001"));
+        assertFalse(reader.isRevoked(tenantB, "purge-expire-0000000002"));
     }
 
     @Test
     @DisplayName("Codes de secours : remplacement, usage unique")
     void recovery() {
         UUID id = newAccount("it-recovery");
-        iam.replaceRecoveryCodes(id, List.of(PHC, PHC), now());
-        List<IamStore.StoredRecoveryCode> codes = iam.unusedRecoveryCodes(id);
+        iam.replaceRecoveryCodes(tenantA, id, List.of(PHC, PHC), now());
+        List<IamStore.StoredRecoveryCode> codes = iam.unusedRecoveryCodes(tenantA, id);
         assertEquals(2, codes.size());
-        assertTrue(iam.useRecoveryCode(codes.get(0).id(), now()));
-        assertFalse(iam.useRecoveryCode(codes.get(0).id(), now()), "usage unique");
-        iam.replaceRecoveryCodes(id, List.of(PHC), now());
-        assertEquals(1, iam.unusedRecoveryCodes(id).size(), "anciens codes invalidés");
+        assertTrue(iam.unusedRecoveryCodes(tenantB, id).isEmpty(), "codes invisibles depuis un autre tenant");
+        assertFalse(iam.useRecoveryCode(tenantB, codes.get(1).id(), now()), "code d'un autre tenant : refusé");
+        assertTrue(iam.useRecoveryCode(tenantA, codes.get(0).id(), now()));
+        assertFalse(iam.useRecoveryCode(tenantA, codes.get(0).id(), now()), "usage unique");
+        iam.replaceRecoveryCodes(tenantA, id, List.of(PHC), now());
+        assertEquals(1, iam.unusedRecoveryCodes(tenantA, id).size(), "anciens codes invalidés");
     }
 
     @Test
@@ -295,11 +316,12 @@ class PostgresRepositoriesTest {
         RepositoryTokenRevocationList writer = new RepositoryTokenRevocationList(() -> iamUnit);
         RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
         String jti = "jti-revoque-" + UUID.randomUUID().toString().substring(0, 12);
-        assertFalse(reader.isRevoked(jti));
-        writer.revoke(jti, now().plusSeconds(300));
-        writer.revoke(jti, now().plusSeconds(300)); // idempotent
-        assertTrue(reader.isRevoked(jti));
-        assertThrows(IllegalStateException.class, () -> reader.revoke("jti-par-api-0000000001", now()),
+        assertFalse(reader.isRevoked(tenantA, jti));
+        writer.revoke(tenantA, jti, now().plusSeconds(300));
+        writer.revoke(tenantA, jti, now().plusSeconds(300)); // idempotent
+        assertTrue(reader.isRevoked(tenantA, jti));
+        assertFalse(reader.isRevoked(tenantB, jti), "révocation dans A sans effet dans B");
+        assertThrows(IllegalStateException.class, () -> reader.revoke(tenantA, "jti-par-api-0000000001", now()),
                 "revocation_reader n'écrit pas");
         org.postgresql.ds.PGSimpleDataSource absent = new org.postgresql.ds.PGSimpleDataSource();
         absent.setURL("jdbc:postgresql://127.0.0.1:1/absente");
@@ -307,10 +329,10 @@ class PostgresRepositoriesTest {
         try (EntityManagerFactory down = IamPersistence.configuration("revocation",
                 IamPersistence.REVOCATION_ENTITIES).property("hibernate.connection.datasource", absent)
                 .createEntityManagerFactory()) {
-            assertTrue(new RepositoryTokenRevocationList(() -> down).isRevoked("jti-quelconque-00000001"),
+            assertTrue(new RepositoryTokenRevocationList(() -> down).isRevoked(tenantA, "jti-quelconque-00000001"),
                     "échec fermé");
         }
-        assertTrue(new RepositoryTokenRevocationList(() -> noRightsUnit).isRevoked("jti-quelconque-00000001"),
+        assertTrue(new RepositoryTokenRevocationList(() -> noRightsUnit).isRevoked(tenantA, "jti-quelconque-00000001"),
                 "rôle sans droit : échec fermé");
     }
 
@@ -344,7 +366,8 @@ class PostgresRepositoriesTest {
         char[] password = UUID.randomUUID().toString().toCharArray();
         byte[] secret = Totp.newSecret(random);
         String phc = hasher.hash(PasswordPolicy.hashInput(java.nio.CharBuffer.wrap(password)));
-        admin.createAccount(new Account(id, loginName, phc, cipher.seal(id, secret), false, null, 0, List.of("clinicien"), "H1", ThrottlePolicy.State.CLEAR));
+        admin.createAccount(new Account(tenantA, id, loginName, phc, cipher.seal(id, secret), false, null, 0,
+                List.of("clinicien"), "H1", ThrottlePolicy.State.CLEAR));
 
         byte[] v = new byte[32];
         random.nextBytes(v);
@@ -352,7 +375,8 @@ class PostgresRepositoriesTest {
         OAuthResource resource = new OAuthResource(components, clock);
         jakarta.ws.rs.core.Response auth = resource.authorize(TestSupport.form("response_type", "code", "client_id",
                 "pwa", "redirect_uri", "https://www.medimage.test/callback", "state", "etat-" + UUID.randomUUID(),
-                "code_challenge", Pkce.challengeOf(verifier), "code_challenge_method", "S256", "username", loginName,
+                "code_challenge", Pkce.challengeOf(verifier), "code_challenge_method", "S256", "tenant",
+                tenantA.toString(), "username", loginName,
                 "password", new String(password),
                 "totp", Totp.code(secret, Totp.step(clock.instant()))), TestSupport.connection("192.0.2.10"));
         assertEquals(303, auth.getStatus());
@@ -389,8 +413,51 @@ class PostgresRepositoriesTest {
         apiFilter.filter(after.context());
         assertEquals(401, after.whoamiStatus(), "même jeton après /logout : 401 côté api");
         assertThrows(IllegalStateException.class,
-                () -> apiReader.revoke("jti-api-en-lecture-0001", Instant.now().plusSeconds(60)),
+                () -> apiReader.revoke(tenantA, "jti-api-en-lecture-0001", Instant.now().plusSeconds(60)),
                 "api ne peut pas écrire dans la liste");
+    }
+
+    @Test
+    @DisplayName("Isolation (Hibernate @TenantId + sécurité au niveau des lignes) : même identifiant dans deux tenants ; "
+            + "compte de A introuvable depuis B ; sans tenant de session, aucune ligne")
+    void tenantIsolation() throws Exception {
+        UUID inA = newAccount(tenantA, "it-meme-login");
+        UUID inB = newAccount(tenantB, "it-meme-login");
+        assertEquals(inA, iam.findAccountByLogin(tenantA, "it-meme-login").orElseThrow().id());
+        assertEquals(inB, iam.findAccountByLogin(tenantB, "it-meme-login").orElseThrow().id());
+        assertEquals(tenantB, iam.findAccount(tenantB, inB).orElseThrow().tenant());
+        assertTrue(iam.findAccount(tenantB, inA).isEmpty(), "compte de A introuvable depuis B");
+        assertFalse(iam.advanceTotpStep(tenantB, inA, 1), "écriture depuis B sans effet sur A");
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> newAccount(tenantB, "it-meme-login"),
+                "identifiant unique dans son tenant");
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> admin.createAccount(new Account(tenantB,
+                inA, "it-autre-login", PHC, null, false, null, 0, List.of("clinicien"), "H1",
+                ThrottlePolicy.State.CLEAR)), "identifiant de compte unique");
+        assertEquals(java.util.Optional.of(new IamStore.TenantInfo(tenantB, "it-tenant-b", true)),
+                iam.findTenant(tenantB));
+        assertTrue(iam.findTenant(UUID.randomUUID()).isEmpty());
+        // Sous Hibernate : la sécurité au niveau des lignes seule, avec le rôle d'iam.
+        try (Connection c = db.dataSource("iam").getConnection()) {
+            c.setAutoCommit(false);
+            assertEquals(0, countAccounts(c), "sans tenant de session : aucune ligne");
+            try (PreparedStatement set = c.prepareStatement("SELECT set_config('medimage.tenant_id', ?, true)")) {
+                set.setString(1, tenantB.toString());
+                set.execute();
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM account WHERE id = ?")) {
+                ps.setObject(1, inA);
+                assertEquals(0, count(ps), "tenant B en session : le compte de A est invisible");
+                ps.setObject(1, inB);
+                assertEquals(1, count(ps));
+            }
+            c.rollback();
+        }
+    }
+
+    private static long countAccounts(Connection c) throws java.sql.SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM account")) {
+            return count(ps);
+        }
     }
 
     @Test
@@ -398,21 +465,22 @@ class PostgresRepositoriesTest {
     void auditChain() throws Exception {
         long before;
         try (Connection c = db.admin();
-             PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM audit_log");
-             ResultSet rs = ps.executeQuery()) {
-            rs.next();
-            before = rs.getLong(1);
+             PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM audit_log WHERE tenant_id = ?")) {
+            ps.setObject(1, tenantA);
+            before = count(ps);
         }
         RepositoryAuditSink sink = new RepositoryAuditSink(() -> iamUnit);
-        sink.record(new AuditEvent(AuditEventType.LOGIN_SUCCESS, now(), "none", "u-1", null, AuditOutcome.SUCCESS,
-                "amr_pwd_otp_mfa"));
+        sink.record(new AuditEvent(tenantA, AuditEventType.LOGIN_SUCCESS, now(), "none", "u-1", null,
+                AuditOutcome.SUCCESS, "amr_pwd_otp_mfa"));
+        sink.record(new AuditEvent(tenantB, AuditEventType.LOGIN_SUCCESS, now(), "none", "u-2", null,
+                AuditOutcome.SUCCESS, "amr_pwd_otp_mfa"));
         ExecutorService pool = Executors.newFixedThreadPool(4);
         List<Future<?>> writes = new ArrayList<>();
         for (int w = 0; w < 4; w++) {
             writes.add(pool.submit(() -> {
                 for (int i = 0; i < 10; i++) {
-                    sink.record(new AuditEvent(AuditEventType.LOGIN_FAILURE, now(), "none", "anonymous", null,
-                            AuditOutcome.FAILURE, "bad_credentials"));
+                    sink.record(new AuditEvent(tenantA, AuditEventType.LOGIN_FAILURE, now(), "none", "anonymous",
+                            null, AuditOutcome.FAILURE, "bad_credentials"));
                 }
             }));
         }
@@ -422,9 +490,10 @@ class PostgresRepositoriesTest {
         pool.shutdown();
         try (Connection c = db.admin();
              PreparedStatement ps = c.prepareStatement("SELECT seq, ts_ms, type, actor, resource, result, corr, digest, "
-                     + "prev_hash, entry_hash FROM audit_log ORDER BY seq");
-             ResultSet rs = ps.executeQuery()) {
-            byte[] prev = AuditChainFormat.GENESIS;
+                     + "prev_hash, entry_hash FROM audit_log WHERE tenant_id = ? ORDER BY seq")) {
+            ps.setObject(1, tenantA);
+            ResultSet rs = ps.executeQuery();
+            byte[] prev = AuditChainFormat.genesis(tenantA);
             long expected = 1;
             while (rs.next()) {
                 assertEquals(expected++, rs.getLong(1));
@@ -435,10 +504,18 @@ class PostgresRepositoriesTest {
                 prev = rs.getBytes(10);
             }
             assertEquals(before + 41 + 1, expected, "41 entrées de plus, seq contigus depuis 1");
+            rs.close();
+            ps.setObject(1, tenantB);
+            try (ResultSet b = ps.executeQuery()) {
+                assertTrue(b.next());
+                assertEquals(1, b.getLong(1), "tenant B : sa propre chaîne, depuis seq 1");
+                assertArrayEquals(AuditChainFormat.genesis(tenantB), b.getBytes(9), "genèse propre au tenant B");
+            }
         }
         RepositoryAuditSink noRights = new RepositoryAuditSink(() -> revocationUnitWithAudit(db.user("api")));
-        assertThrows(IllegalStateException.class, () -> noRights.record(new AuditEvent(AuditEventType.LOGIN_SUCCESS,
-                now(), "none", "u-1", null, AuditOutcome.SUCCESS, "x")), "écriture refusée : exception, jamais silence");
+        assertThrows(IllegalStateException.class, () -> noRights.record(new AuditEvent(tenantA,
+                AuditEventType.LOGIN_SUCCESS, now(), "none", "u-1", null, AuditOutcome.SUCCESS, "x")),
+                "écriture refusée : exception, jamais silence");
     }
 
     /** Fabrique de l'unité iam (entité d'audit comprise) sur le compte d'api, qui n'a aucun droit sur audit_log. */

@@ -59,7 +59,7 @@ public final class AuditLog {
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             Optional<AuditEntry> head = store.head();
             long seq = head.map(h -> h.seq() + 1).orElse(1L);
-            byte[] prev = head.map(AuditEntry::entryHash).orElse(AuditChain.GENESIS);
+            byte[] prev = head.map(AuditEntry::entryHash).orElseGet(store::genesis);
             AuditEntry entry = AuditChain.build(seq, event, prev);
             try {
                 store.append(entry);

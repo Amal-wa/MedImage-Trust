@@ -3,6 +3,7 @@ package tn.medimagetrust.iam.store.data;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.StatelessSession;
 import tn.medimagetrust.common.data.DataSessions;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.store.IamStore;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
@@ -24,6 +25,10 @@ import java.util.function.Supplier;
  * sans texte SQL ni valeur : l'appelant refuse l'opération (échec fermé). Les opérations anti-rejeu (pas TOTP, code de
  * secours) reposent sur un {@code update … where} conditionnel. Le compteur d'échecs d'un compte est mis à jour sous
  * verrou de ligne ({@link #recordFailure}).</p>
+ *
+ * <p><b>Tenant.</b> Chaque transaction est ouverte dans le tenant de l'opération ({@link DataSessions#inTransaction}) :
+ * Hibernate ajoute le tenant à chaque requête et le pose à chaque insertion ({@code @TenantId}), PostgreSQL ne montre
+ * que ses lignes (sécurité au niveau des lignes). Le registre des tenants est lu dans le tenant plateforme.</p>
  */
 public final class RepositoryIamStore implements IamStore {
 
@@ -41,24 +46,42 @@ public final class RepositoryIamStore implements IamStore {
         }
     }
 
-    private <T> T tx(Function<IamRepository, T> work) {
+    private <T> T tx(UUID tenant, Function<IamRepository, T> work) {
         try {
-            return sessions.inTransaction((StatelessSession s) -> work.apply(new IamRepository_(s)));
+            return sessions.inTransaction(tenant, (StatelessSession s) -> work.apply(new IamRepository_(s)));
         } catch (RuntimeException e) {
             throw new IamStoreException();
         }
     }
 
-    // ----------------------------------------------------------------- comptes
+    // ----------------------------------------------------------------- tenants
 
     @Override
-    public Optional<Account> findAccountByLogin(String login) {
-        return tx(r -> r.accountByLogin(login).map(RepositoryIamStore::account));
+    public Optional<TenantInfo> findTenant(UUID id) {
+        return tx(TenantIds.PLATFORM, r -> r.tenant(id).map(t -> new TenantInfo(t.id, t.name,
+                TenantEntity.ACTIVE.equals(t.status))));
     }
 
     @Override
-    public Optional<Account> findAccount(UUID id) {
-        return tx(r -> r.account(id).map(RepositoryIamStore::account));
+    public void createTenant(UUID id, String name) {
+        TenantEntity t = new TenantEntity(Objects.requireNonNull(id, "id"), Objects.requireNonNull(name, "name"),
+                TenantEntity.ACTIVE);
+        tx(TenantIds.PLATFORM, r -> {
+            r.insert(t);
+            return null;
+        });
+    }
+
+    // ----------------------------------------------------------------- comptes
+
+    @Override
+    public Optional<Account> findAccountByLogin(UUID tenant, String login) {
+        return tx(tenant, r -> r.accountByLogin(login).map(RepositoryIamStore::account));
+    }
+
+    @Override
+    public Optional<Account> findAccount(UUID tenant, UUID id) {
+        return tx(tenant, r -> r.account(id).map(RepositoryIamStore::account));
     }
 
     @Override
@@ -67,20 +90,20 @@ public final class RepositoryIamStore implements IamStore {
         AccountEntity e = new AccountEntity(a.id(), a.login(), a.passwordPhc(), a.totpSecretEnc(), a.totpConfirmed(),
                 a.totpPendingEnc(), a.totpLastStep(), a.roles().toArray(String[]::new), a.etab(), s.failedCount(),
                 s.windowStart(), s.lockoutLevel(), s.lockedUntil());
-        tx(r -> {
+        tx(a.tenant(), r -> {
             r.insert(e);
             return null;
         });
     }
 
     @Override
-    public void saveThrottle(UUID id, ThrottlePolicy.State s) {
-        tx(r -> r.saveThrottle(id, s.failedCount(), s.windowStart(), s.lockoutLevel(), s.lockedUntil()));
+    public void saveThrottle(UUID tenant, UUID id, ThrottlePolicy.State s) {
+        tx(tenant, r -> r.saveThrottle(id, s.failedCount(), s.windowStart(), s.lockoutLevel(), s.lockedUntil()));
     }
 
     @Override
-    public Optional<ThrottlePolicy.State> recordFailure(UUID id, Instant now) {
-        return tx(r -> r.lockedAccount(id).map(e -> {
+    public Optional<ThrottlePolicy.State> recordFailure(UUID tenant, UUID id, Instant now) {
+        return tx(tenant, r -> r.lockedAccount(id).map(e -> {
             ThrottlePolicy.State next = ThrottlePolicy.onFailure(
                     new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil), now);
             r.saveThrottle(id, next.failedCount(), next.windowStart(), next.lockoutLevel(), next.lockedUntil());
@@ -95,43 +118,44 @@ public final class RepositoryIamStore implements IamStore {
      * @return nombre d'entrées supprimées
      */
     public long purgeExpired() {
-        return tx(IamRepository::purgeExpired);
+        return tx(TenantIds.PLATFORM, IamRepository::purgeExpired);
     }
 
     @Override
-    public void updatePassword(UUID id, String phc) {
-        tx(r -> r.updatePassword(id, phc));
+    public void updatePassword(UUID tenant, UUID id, String phc) {
+        tx(tenant, r -> r.updatePassword(id, phc));
     }
 
     @Override
-    public boolean advanceTotpStep(UUID id, long step) {
-        return tx(r -> r.advanceTotpStep(id, step)) == 1;
+    public boolean advanceTotpStep(UUID tenant, UUID id, long step) {
+        return tx(tenant, r -> r.advanceTotpStep(id, step)) == 1;
     }
 
     @Override
-    public boolean confirmTotp(UUID id, long step) {
-        return tx(r -> r.confirmTotp(id, step)) == 1;
+    public boolean confirmTotp(UUID tenant, UUID id, long step) {
+        return tx(tenant, r -> r.confirmTotp(id, step)) == 1;
     }
 
     @Override
-    public void setPendingTotp(UUID id, byte[] sealed) {
-        tx(r -> r.setPendingTotp(id, sealed));
+    public void setPendingTotp(UUID tenant, UUID id, byte[] sealed) {
+        tx(tenant, r -> r.setPendingTotp(id, sealed));
     }
 
     @Override
-    public boolean activatePendingTotp(UUID id, byte[] expectedPending, byte[] sealedForActive, long step) {
-        return tx(r -> r.activatePendingTotp(id, expectedPending, sealedForActive, step)) == 1;
+    public boolean activatePendingTotp(UUID tenant, UUID id, byte[] expectedPending, byte[] sealedForActive,
+                                       long step) {
+        return tx(tenant, r -> r.activatePendingTotp(id, expectedPending, sealedForActive, step)) == 1;
     }
 
     // ----------------------------------------------------------------- codes de secours
 
     @Override
-    public void replaceRecoveryCodes(UUID accountId, List<String> phcs, Instant now) {
+    public void replaceRecoveryCodes(UUID tenant, UUID accountId, List<String> phcs, Instant now) {
         List<RecoveryCodeEntity> fresh = new ArrayList<>();
         for (String phc : phcs) {
             fresh.add(new RecoveryCodeEntity(accountId, phc));
         }
-        tx(r -> {
+        tx(tenant, r -> {
             r.invalidateRecoveryCodes(accountId, now);
             r.insertAll(fresh);
             return null;
@@ -139,8 +163,20 @@ public final class RepositoryIamStore implements IamStore {
     }
 
     @Override
-    public List<StoredRecoveryCode> unusedRecoveryCodes(UUID accountId) {
-        return tx(r -> {
+    public void createRecoveryCodes(UUID tenant, UUID accountId, List<String> phcs) {
+        List<RecoveryCodeEntity> fresh = new ArrayList<>();
+        for (String phc : phcs) {
+            fresh.add(new RecoveryCodeEntity(accountId, phc));
+        }
+        tx(tenant, r -> {
+            r.insertAll(fresh);
+            return null;
+        });
+    }
+
+    @Override
+    public List<StoredRecoveryCode> unusedRecoveryCodes(UUID tenant, UUID accountId) {
+        return tx(tenant, r -> {
             List<StoredRecoveryCode> out = new ArrayList<>();
             for (RecoveryCodeEntity c : r.unusedRecoveryCodes(accountId)) {
                 out.add(new StoredRecoveryCode(c.id, c.codePhc));
@@ -150,14 +186,14 @@ public final class RepositoryIamStore implements IamStore {
     }
 
     @Override
-    public boolean useRecoveryCode(long id, Instant now) {
-        return tx(r -> r.useRecoveryCode(id, now)) == 1;
+    public boolean useRecoveryCode(UUID tenant, long id, Instant now) {
+        return tx(tenant, r -> r.useRecoveryCode(id, now)) == 1;
     }
 
     // ----------------------------------------------------------------- correspondances
 
     private static Account account(AccountEntity e) {
-        return new Account(e.id, e.login, e.passwordPhc, e.totpSecretEnc, e.totpConfirmed, e.totpPendingEnc,
+        return new Account(e.tenantId, e.id, e.login, e.passwordPhc, e.totpSecretEnc, e.totpConfirmed, e.totpPendingEnc,
                 e.totpLastStep, List.of(e.roles), e.etab,
                 new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil));
     }

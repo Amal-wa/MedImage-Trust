@@ -30,6 +30,12 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Random;
 
+import tn.medimagetrust.common.token.AccessTokenVerifier;
+
+import java.time.Clock;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
@@ -236,4 +242,17 @@ class ArchitectureTest {
             .should().dependOnClassesThat(DIRECT_JDBC)
             .because("tout accès aux données passe par un dépôt Jakarta Data : requêtes paramétrées, échec fermé, "
                     + "aucune connexion JDBC ouverte à la main");
+
+    /**
+     * Règle 16 — le constructeur d'{@code AccessTokenVerifier} sans tenant ({@code Predicate<String>} : liste de
+     * révocation lue sans le {@code tid} du jeton) est réservé aux tests (constat 54 de {@code revue-coherence.md}).
+     * Le code de production, core compris, construit un vérificateur par {@code AccessTokenVerifier.ofTenants} :
+     * la liste de révocation est lue dans le tenant du jeton. Prouvée par {@code ArchitectureRuleSelfTest}.
+     */
+    @ArchTest
+    static final ArchRule R16_VERIFICATEUR_PAR_TENANT = noClasses().that().resideInAPackage("tn.medimagetrust..")
+            .should().callConstructor(AccessTokenVerifier.class, String.class, String.class, Function.class,
+                    Predicate.class, Clock.class)
+            .because("une révocation est propre à son tenant : le code de production lit la liste de révocation "
+                    + "dans le tenant du jeton (AccessTokenVerifier.ofTenants), jamais sans tenant");
 }

@@ -4,16 +4,25 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 
 import java.time.Instant;
+import java.util.UUID;
 
 /**
  * Jeton d'accès révoqué (table {@code revoked_token} de {@code iam/db/001_iam.sql}) : {@code jti}, gardé jusqu'à son
  * expiration. Écrit par iam (rôle {@code iam_app}), lu par api (rôle {@code revocation_reader}, lecture seule).
+ * Clé {@code (tenant_id, jti)} ({@code iam/db/003_iam_multi_tenant.sql}) : {@code tenant_id} est le discriminant
+ * Hibernate ({@link TenantId}), rempli et filtré d'après le tenant de la session, et la Row-Level Security
+ * PostgreSQL impose le même tenant à la base.
  */
 @Entity
 @Table(name = "revoked_token")
 public class RevokedToken {
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, updatable = false)
+    private UUID tenantId;
 
     @Id
     @Column(name = "jti", nullable = false)

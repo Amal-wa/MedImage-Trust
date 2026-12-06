@@ -3,7 +3,12 @@
 #
 # Usage :
 #   scripts/iam/create-account.sh --jdbc-url jdbc:postgresql://localhost:5432/medimage --db-user medimage_admin \
-#                                 --login admin-h1 --etab H1 --roles administrateur
+#                                 --create-tenant hopital-h1 --login admin-h1 --etab H1 --roles administrateur
+#   scripts/iam/create-account.sh ... --tenant <uuid du tenant> --login clinicien-h1 --etab H1 --roles clinicien
+#
+# Tenant (un tenant = un établissement) : --create-tenant <nom> crée un tenant actif et le compte dedans (le premier
+# administrateur) ; --tenant <uuid> crée le compte dans un tenant existant et actif. Le même identifiant de connexion
+# peut exister dans deux tenants.
 #
 # Le mot de passe du compte et celui de la base sont SAISIS AU CLAVIER par l'outil (jamais en argument ni en
 # variable d'environnement). Le compte est créé avec un secret TOTP : l'URI otpauth:// et les 10 codes de secours

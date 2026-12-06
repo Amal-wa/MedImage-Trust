@@ -29,6 +29,8 @@ import java.util.function.Supplier;
  *
  * <p>Le premier TOTP d'un compte est créé avec le compte (outil d'administration) et confirmé à la première
  * connexion ({@code iam.oauth.LoginService}).</p>
+ *
+ * <p>Le tenant de chaque opération est le {@code tid} du jeton d'accès vérifié ({@code MfaResource}).</p>
  */
 public final class MfaService {
 
@@ -52,14 +54,14 @@ public final class MfaService {
     }
 
     /** Nouveau secret en attente ; URI {@code otpauth://}, ou vide si le compte n'existe plus. */
-    public Optional<String> enroll(UUID accountId) {
-        Optional<Account> account = store.findAccount(accountId);
+    public Optional<String> enroll(UUID tenant, UUID accountId) {
+        Optional<Account> account = store.findAccount(tenant, accountId);
         if (account.isEmpty()) {
             return Optional.empty();
         }
         byte[] secret = Totp.newSecret(random);
         try {
-            store.setPendingTotp(accountId, cipher.seal(accountId, secret));
+            store.setPendingTotp(tenant, accountId, cipher.seal(accountId, secret));
             return Optional.of(Totp.otpauthUri(issuer, account.get().login(), secret));
         } finally {
             Arrays.fill(secret, (byte) 0);
@@ -70,11 +72,11 @@ public final class MfaService {
      * Active le secret en attente si {@code code} est juste (fenêtre ±1 pas, anti-rejeu) ; renvoie les 10 codes de
      * secours neufs, ou vide (code faux, rejoué, aucune attente).
      */
-    public Optional<List<String>> confirm(UUID accountId, String code) {
-        Optional<Account> account = store.findAccount(accountId);
+    public Optional<List<String>> confirm(UUID tenant, UUID accountId, String code) {
+        Optional<Account> account = store.findAccount(tenant, accountId);
         byte[] pending = account.map(Account::totpPendingEnc).orElse(null);
         if (pending == null) {
-            return refused(accountId);
+            return refused(tenant, accountId);
         }
         Instant now = clock.instant();
         byte[] secret = cipher.open(accountId, pending);
@@ -84,20 +86,20 @@ public final class MfaService {
         } finally {
             Arrays.fill(secret, (byte) 0);
         }
-        if (step.isEmpty() || !store.activatePendingTotp(accountId, pending, pending, step.getAsLong())) {
-            return refused(accountId);
+        if (step.isEmpty() || !store.activatePendingTotp(tenant, accountId, pending, pending, step.getAsLong())) {
+            return refused(tenant, accountId);
         }
         List<String> codes = RecoveryCodes.generate(random);
         List<String> phcs = new ArrayList<>(codes.size());
         for (String c : codes) {
             phcs.add(hasher.hash(RecoveryCodes.hashInput(c)));
         }
-        store.replaceRecoveryCodes(accountId, phcs, now);
+        store.replaceRecoveryCodes(tenant, accountId, phcs, now);
         return Optional.of(codes);
     }
 
-    private Optional<List<String>> refused(UUID accountId) {
-        Audit.record(audit.get(), AuditEvent.of(AuditEventType.MFA_FAILURE, accountId.toString(), null,
+    private Optional<List<String>> refused(UUID tenant, UUID accountId) {
+        Audit.record(audit.get(), AuditEvent.of(tenant, AuditEventType.MFA_FAILURE, accountId.toString(), null,
                 AuditOutcome.FAILURE, "enroll_refused", clock));
         return Optional.empty();
     }

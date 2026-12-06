@@ -21,8 +21,10 @@ import java.util.function.Predicate;
  *   <li>{@code aud} contient l'audience configurée ;</li>
  *   <li>{@code nbf} ≤ maintenant + 30 s et {@code exp} > maintenant − 30 s ;</li>
  *   <li>durée de vie {@code exp − iat} ≤ 5 min (et {@code iat} ni postérieur à {@code exp}, ni dans le futur) ;</li>
+ *   <li>{@code tid} présent et canonique (lu par {@link AccessTokenClaims}) ;</li>
  *   <li>{@code jti} présent et non révoqué ; famille ({@code fam}, si présente) non révoquée : un rejeu détecté par iam
- *       inscrit la famille, et tous les jetons d'accès qu'elle a émis sont refusés.</li>
+ *       inscrit la famille, et tous les jetons d'accès qu'elle a émis sont refusés. La liste est lue <b>dans le
+ *       tenant du jeton</b> ({@link Revocations}) : une révocation dans un tenant n'en touche aucun autre.</li>
  * </ol>
  *
  * La moindre erreur, y compris une exception de la recherche de clé ou de la liste de révocation, lève
@@ -42,18 +44,34 @@ public final class AccessTokenVerifier {
     private final String issuer;
     private final String audience;
     private final Function<String, Optional<PublicKey>> keys;
-    private final Predicate<String> revoked;
+    private final Revocations revoked;
     private final Clock clock;
+
+    /** Liste de révocation lue dans un tenant : {@code tid} du jeton, puis {@code jti} ou famille. */
+    @FunctionalInterface
+    public interface Revocations {
+        /**
+         * @return vrai si {@code id} est inscrit dans la liste du tenant {@code tid}
+         * @throws RuntimeException liste illisible : le jeton est refusé
+         */
+        boolean isRevoked(String tid, String id);
+    }
 
     /**
      * @param issuer   émetteur attendu
      * @param audience audience attendue
      * @param keys     recherche d'une clé publique par identifiant PASERK (vide : clé inconnue)
-     * @param revoked  vrai si le {@code jti} est révoqué
+     * @param revoked  vrai si le {@code jti} est révoqué, quel que soit le tenant (listes de test à un seul tenant ;
+     *                 la production passe par {@link #ofTenants})
      * @param clock    horloge (injectable pour les tests)
      */
     public AccessTokenVerifier(String issuer, String audience, Function<String, Optional<PublicKey>> keys,
                                Predicate<String> revoked, Clock clock) {
+        this(issuer, audience, keys, tenantBlind(revoked), clock);
+    }
+
+    private AccessTokenVerifier(String issuer, String audience, Function<String, Optional<PublicKey>> keys,
+                                Revocations revoked, Clock clock) {
         if (issuer == null || issuer.isBlank() || audience == null || audience.isBlank()) {
             throw new IllegalArgumentException("Émetteur et audience requis");
         }
@@ -62,6 +80,21 @@ public final class AccessTokenVerifier {
         this.keys = Objects.requireNonNull(keys, "keys");
         this.revoked = Objects.requireNonNull(revoked, "revoked");
         this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    /**
+     * Vérificateur dont la liste de révocation est lue dans le tenant ({@code tid}) du jeton : forme de production
+     * (api et iam).
+     */
+    public static AccessTokenVerifier ofTenants(String issuer, String audience,
+                                                Function<String, Optional<PublicKey>> keys, Revocations revoked,
+                                                Clock clock) {
+        return new AccessTokenVerifier(issuer, audience, keys, Objects.requireNonNull(revoked, "revoked"), clock);
+    }
+
+    private static Revocations tenantBlind(Predicate<String> revoked) {
+        Objects.requireNonNull(revoked, "revoked");
+        return (tid, id) -> revoked.test(id);
     }
 
     /**
@@ -104,10 +137,10 @@ public final class AccessTokenVerifier {
                 throw new InvalidTokenException();
             }
             // 8. Révocation.
-            if (claims.jti() == null || claims.jti().isBlank() || revoked.test(claims.jti())) {
+            if (claims.jti() == null || claims.jti().isBlank() || revoked.isRevoked(claims.tid(), claims.jti())) {
                 throw new InvalidTokenException();
             }
-            if (claims.fam() != null && revoked.test(claims.fam())) {
+            if (claims.fam() != null && revoked.isRevoked(claims.tid(), claims.fam())) {
                 throw new InvalidTokenException();
             }
             return claims;

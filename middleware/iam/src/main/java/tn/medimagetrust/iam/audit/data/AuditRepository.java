@@ -7,6 +7,7 @@ import jakarta.data.repository.Repository;
 import org.hibernate.StatelessSession;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Dépôt Jakarta Data du journal d'audit ({@link AuditLogEntry}) ; implémentation générée {@code AuditRepository_}.
@@ -14,8 +15,11 @@ import java.util.List;
 @Repository(dataStore = "iam")
 public interface AuditRepository {
 
-    /** Clé du verrou consultatif, la même que celle du déclencheur {@code audit_log_check_insert}. */
-    String CHAIN_LOCK_KEY = "medimage.audit_log";
+    /**
+     * Préfixe de la clé du verrou consultatif, suivi du tenant : la même clé que celle du déclencheur
+     * {@code audit_log_check_insert} ({@code api/db/002_audit_log_multi_tenant.sql}), une chaîne par tenant.
+     */
+    String CHAIN_LOCK_KEY = "medimage.audit_log:";
 
     /** Méthode d'accès à la ressource (Jakarta Data 1.0) : sert au verrou, que JDQL ne sait pas exprimer. */
     StatelessSession session();
@@ -25,14 +29,14 @@ public interface AuditRepository {
      * transaction : sérialise les écrivains d'api et d'iam. Requête SQL native par la session du dépôt, clé liée en
      * paramètre ; jamais de connexion JDBC ouverte à la main.
      */
-    default void lockChain() {
+    default void lockChain(UUID tenant) {
         session().createNativeQuery("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext(:key))) AS verrou",
                         Integer.class)
-                .setParameter("key", CHAIN_LOCK_KEY)
+                .setParameter("key", CHAIN_LOCK_KEY + tenant)
                 .getSingleResult();
     }
 
-    /** Tête de la chaîne : la dernière entrée (liste vide si le journal est vide). */
+    /** Tête de la chaîne du tenant de la session : la dernière entrée (liste vide si sa chaîne est vide). */
     @Query("from AuditLogEntry order by seq desc")
     List<AuditLogEntry> latest(Limit limit);
 

@@ -29,7 +29,8 @@ import java.util.function.Supplier;
  *
  * <ul>
  *   <li>Requête sans principal : 401.</li>
- *   <li>{@code etab} : l'établissement du jeton doit être égal au paramètre de chemin ; sinon <b>404</b> uniforme,
+ *   <li>{@code etab} : le tenant du jeton ({@code tid}, établissement) doit être égal au paramètre de chemin ; sinon
+ *       <b>404</b> uniforme,
  *       identique à une ressource inexistante. Ces règles sont évaluées avant celles d'identité : un refus ne dit
  *       jamais qu'une ressource d'un autre établissement existe.</li>
  *   <li>{@code amr} : la méthode exigée (par exemple {@code otp}) doit figurer dans le jeton ; sinon <b>403</b>.</li>
@@ -91,8 +92,10 @@ public class AttributeAuthorizationFilter implements ContainerRequestFilter {
                 return;
             }
             if (SecurityAnnotations.ETAB.equals(rule.name())) {
+                // Établissement = tenant : le paramètre de chemin est comparé au tid du jeton vérifié (jamais l'inverse :
+                // le chemin ne choisit pas le tenant, il désigne une ressource qui doit appartenir au tenant du jeton).
                 String expected = request.getUriInfo().getPathParameters().getFirst(rule.param());
-                if (!sameValue(principal.etab(), expected)) {
+                if (!sameValue(principal.tid().toString(), expected)) {
                     Denials.deny(request, audit.get(), AuditEventType.ACCESS_DENIED, principal, "etab_mismatch",
                             clock, Problems.response(404));
                     return;

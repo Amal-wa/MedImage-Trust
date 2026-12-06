@@ -9,7 +9,8 @@ import tn.medimagetrust.common.audit.AuditChainFormat;
  * <pre>
  * canonique(seq, e) = JCS (RFC 8785) du JSON à schéma fixe {actor, corr, digest, resource, result, seq, ts, type}
  * entry_hash        = SHA-256( "MIT-LOG-v1" ‖ 0x00 ‖ prev_hash(32) ‖ canonique )
- * prev_hash(1)      = 32 octets à zéro (genèse)
+ * prev_hash(1)      = genèse de la chaîne : AuditChainFormat.genesis(tenant), une chaîne par tenant ;
+ *                     32 octets à zéro pour la chaîne historique d'un tenant unique
  * </pre>
  *
  * L'étiquette de domaine MIT-LOG-v1 (§8.2, SEC-K03) sépare ce condensat de tout autre usage de SHA-256.
@@ -19,7 +20,10 @@ public final class AuditChain {
 
     /** Étiquette de domaine du journal (§8.2), aussi utilisée par les ancrages ({@link Anchor}). */
     static final byte[] LABEL = AuditChainFormat.label();
-    /** prev_hash de la première entrée. */
+    /**
+     * prev_hash de la première entrée de la chaîne historique d'un tenant unique ; une chaîne de tenant part de
+     * {@link AuditStore#genesis()}.
+     */
     public static final byte[] GENESIS = new byte[32];
 
     private AuditChain() {

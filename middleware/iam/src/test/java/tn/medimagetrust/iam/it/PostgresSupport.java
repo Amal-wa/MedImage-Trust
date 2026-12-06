@@ -28,8 +28,10 @@ import java.util.Locale;
  *   <li>sinon, les tests sont <b>sautés avec un message</b> (jamais réussis en silence).</li>
  * </ul>
  *
- * <p>Chaque classe de test a sa base neuve ({@code api/db/001_audit_log.sql}, {@code iam/db/001_iam.sql} puis
- * {@code iam/db/002_iam_stateless.sql}) et ses
+ * <p>Chaque classe de test a sa base neuve ({@code api/db/001_audit_log.sql}, {@code iam/db/001_iam.sql},
+ * {@code iam/db/002_iam_stateless.sql}, {@code api/db/002_audit_log_multi_tenant.sql} puis
+ * {@code iam/db/003_iam_multi_tenant.sql} : registre des tenants, colonnes {@code tenant_id}, sécurité au niveau des
+ * lignes) et ses
  * comptes de connexion, membres des rôles du schéma, avec des mots de passe tirés à l'exécution.</p>
  */
 public final class PostgresSupport implements AutoCloseable {
@@ -64,6 +66,8 @@ public final class PostgresSupport implements AutoCloseable {
             st.execute(read(Path.of("..", "api", "db", "001_audit_log.sql")));
             st.execute(read(Path.of("db", "001_iam.sql")));
             st.execute(read(Path.of("db", "002_iam_stateless.sql")));
+            st.execute(read(Path.of("..", "api", "db", "002_audit_log_multi_tenant.sql")));
+            st.execute(read(Path.of("db", "003_iam_multi_tenant.sql")));
             String[] prefixes = {"iam", "api", "admin", "aucun"};
             String[][] memberOf = {{"iam_app", "app_role"}, {"revocation_reader"}, {"iam_admin"}, {}};
             for (int i = 0; i < prefixes.length; i++) {
@@ -175,6 +179,15 @@ public final class PostgresSupport implements AutoCloseable {
     /** Mot de passe des comptes de test, tiré à l'exécution. */
     public String password() {
         return rolePassword;
+    }
+
+    /** Tenant par défaut créé par la migration (celui des données de la phase 2). */
+    public java.util.UUID defaultTenant() throws SQLException {
+        try (Connection c = admin(); Statement st = c.createStatement();
+             java.sql.ResultSet rs = st.executeQuery("SELECT id FROM tenant WHERE legacy_default")) {
+            rs.next();
+            return rs.getObject(1, java.util.UUID.class);
+        }
     }
 
     /** Connexion superutilisateur à la base de test (contrôles). */

@@ -379,8 +379,9 @@ class StatelessBypassAttemptsTest {
         f.clock.advance(Duration.ofSeconds(30));
         Response r = oauth.authorize(TestSupport.form("response_type", "code", "client_id", IamFixture.CLIENT_ID,
                 "redirect_uri", IamFixture.REDIRECT, "state", "etat-" + UUID.randomUUID(), "code_challenge",
-                Pkce.challengeOf(verifier), "code_challenge_method", "S256", "username", alice.login(), "password",
-                alice.passwordText(), "totp", f.totpNow(alice)), TestSupport.connection(freshIp()));
+                Pkce.challengeOf(verifier), "code_challenge_method", "S256", "tenant", alice.tenant().toString(),
+                "username", alice.login(), "password", alice.passwordText(), "totp", f.totpNow(alice)),
+                TestSupport.connection(freshIp()));
         assertEquals(303, r.getStatus(), "redirection attendue");
         Matcher m = CODE.matcher(URI.create(r.getHeaderString("Location")).getRawQuery());
         assertTrue(m.find());
@@ -434,8 +435,9 @@ class StatelessBypassAttemptsTest {
         String v = verifier();
         Response r = o.authorize(TestSupport.form("response_type", "code", "client_id", IamFixture.CLIENT_ID,
                 "redirect_uri", IamFixture.REDIRECT, "state", "etat-" + UUID.randomUUID(), "code_challenge",
-                Pkce.challengeOf(v), "code_challenge_method", "S256", "username", bob.login(), "password",
-                bob.passwordText(), "totp", other.totpNow(bob)), TestSupport.connection(freshIp()));
+                Pkce.challengeOf(v), "code_challenge_method", "S256", "tenant", bob.tenant().toString(), "username",
+                bob.login(), "password", bob.passwordText(), "totp", other.totpNow(bob)),
+                TestSupport.connection(freshIp()));
         Matcher m = CODE.matcher(URI.create(r.getHeaderString("Location")).getRawQuery());
         assertTrue(m.find());
         return accessToken(o.token(exchangeForm(m.group(1), v, IamFixture.CLIENT_ID, IamFixture.REDIRECT),

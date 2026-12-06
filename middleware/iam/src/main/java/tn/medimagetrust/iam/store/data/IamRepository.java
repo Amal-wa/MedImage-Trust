@@ -31,6 +31,14 @@ public interface IamRepository {
      */
     StatelessSession session();
 
+    // ----------------------------------------------------------------- tenants (registre, sans colonne de tenant)
+
+    @Find
+    Optional<TenantEntity> tenant(UUID id);
+
+    @Insert
+    void insert(TenantEntity tenant);
+
     // ----------------------------------------------------------------- comptes
 
     @Find
@@ -84,10 +92,14 @@ public interface IamRepository {
 
     // ----------------------------------------------------------------- ralentissement par adresse et identifiant
 
-    /** Crée la ligne du compteur si elle n'existe pas (HQL {@code on conflict do nothing}, clé liée). */
-    default void createThrottleIfAbsent(byte[] keyHash, String scope) {
-        session().createMutationQuery("insert into LoginThrottle (keyHash, scope, failedCount, lockoutLevel) "
-                        + "values (:key, :scope, 0, 0) on conflict do nothing")
+    /**
+     * Crée la ligne du compteur si elle n'existe pas ({@code insert … on conflict do nothing}, valeurs liées), dans le
+     * tenant donné (celui de la session : la sécurité au niveau des lignes refuse tout autre).
+     */
+    default void createThrottleIfAbsent(UUID tenant, byte[] keyHash, String scope) {
+        session().createNativeMutationQuery("INSERT INTO login_throttle (tenant_id, key_hash, scope, failed_count, "
+                        + "lockout_level) VALUES (:tenant, :key, :scope, 0, 0) ON CONFLICT DO NOTHING")
+                .setParameter("tenant", tenant)
                 .setParameter("key", keyHash)
                 .setParameter("scope", scope)
                 .executeUpdate();
@@ -109,7 +121,8 @@ public interface IamRepository {
 
     /**
      * Purge des entrées expirées ({@code revoked_token}, {@code login_throttle}) par la fonction
-     * {@code iam_purge_expired} (SECURITY DEFINER : {@code iam_app} n'a aucun droit DELETE).
+     * {@code iam_purge_expired} (SECURITY DEFINER : {@code iam_app} n'a aucun droit DELETE), qui parcourt tous les
+     * tenants et rétablit ensuite le tenant de la session.
      *
      * @return nombre d'entrées supprimées
      */
