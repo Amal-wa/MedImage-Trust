@@ -59,7 +59,7 @@ public final class PostgresSupport implements AutoCloseable {
         this.database = "medimage_it_" + suffix;
         try (Connection c = DriverManager.getConnection(adminUrl, adminUser, adminPassword);
              Statement st = c.createStatement()) {
-            st.execute("CREATE DATABASE " + database);
+            st.execute(serverQuoted(c, "CREATE DATABASE %I", database));
         }
         try (Connection c = DriverManager.getConnection(urlFor(database), adminUser, adminPassword);
              Statement st = c.createStatement()) {
@@ -76,6 +76,24 @@ public final class PostgresSupport implements AutoCloseable {
                 for (String member : memberOf[i]) {
                     grantRole(c, member, name);
                 }
+            }
+        }
+    }
+
+    /**
+     * Commande dont l'identifiant est cité par le serveur ({@code format} avec {@code %I}) : modèle constant et
+     * identifiant passent en paramètres liés, aucun identifiant n'entre dans le texte SQL côté client.
+     * Sert aux commandes interdites dans un bloc {@code DO} ({@code CREATE DATABASE}, {@code DROP DATABASE}).
+     */
+    private static String serverQuoted(Connection c, String template, String identifier) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT format(?::text, ?::text)")) {
+            ps.setString(1, template);
+            ps.setString(2, identifier);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new SQLException("format() sans résultat");
+                }
+                return rs.getString(1);
             }
         }
     }
@@ -199,9 +217,9 @@ public final class PostgresSupport implements AutoCloseable {
     public void close() throws SQLException {
         try (Connection c = DriverManager.getConnection(adminUrl, adminUser, adminPassword);
              Statement st = c.createStatement()) {
-            st.execute("DROP DATABASE IF EXISTS " + database + " WITH (FORCE)");
+            st.execute(serverQuoted(c, "DROP DATABASE IF EXISTS %I WITH (FORCE)", database));
             for (String role : new String[] {"iam", "api", "admin", "aucun"}) {
-                st.execute("DROP ROLE IF EXISTS " + role + "_it_" + suffix);
+                st.execute(serverQuoted(c, "DROP ROLE IF EXISTS %I", role + "_it_" + suffix));
             }
         }
     }

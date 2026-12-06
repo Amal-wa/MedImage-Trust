@@ -11,6 +11,7 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.IamComponents;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
@@ -36,7 +37,6 @@ import tn.medimagetrust.iam.throttle.ThrottleStore;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -281,13 +281,22 @@ class PostgresRepositoriesTest {
     @Test
     @DisplayName("Purge (rôle iam_app) : révocations expirées et compteurs inactifs supprimés")
     void purge() throws Exception {
-        try (Connection c = db.admin(); Statement st = c.createStatement()) {
-            st.execute("INSERT INTO revoked_token (tenant_id, jti, expires_at) SELECT id, 'purge-expire-0000000001', "
-                    + "now() - interval '1 hour' FROM tenant WHERE legacy_default");
-            st.execute("INSERT INTO revoked_token (tenant_id, jti, expires_at) VALUES ('" + tenantB
-                    + "', 'purge-expire-0000000002', now() - interval '1 hour')");
-            st.execute("INSERT INTO login_throttle (tenant_id, key_hash, scope) VALUES "
-                    + "('00000000-0000-0000-0000-000000000000', sha256('IP:purge'::bytea), 'IP')");
+        // Valeurs (tenant, jti, clé) en paramètres liés : aucune valeur dans le texte SQL.
+        try (Connection c = db.admin();
+             PreparedStatement revoked = c.prepareStatement("INSERT INTO revoked_token (tenant_id, jti, expires_at) "
+                     + "VALUES (?, ?, now() - interval '1 hour')");
+             PreparedStatement throttle = c.prepareStatement("INSERT INTO login_throttle (tenant_id, key_hash, scope) "
+                     + "VALUES (?, sha256(convert_to(?, 'UTF8')), ?)")) {
+            revoked.setObject(1, tenantA);
+            revoked.setString(2, "purge-expire-0000000001");
+            assertEquals(1, revoked.executeUpdate());
+            revoked.setObject(1, tenantB);
+            revoked.setString(2, "purge-expire-0000000002");
+            assertEquals(1, revoked.executeUpdate());
+            throttle.setObject(1, TenantIds.PLATFORM);
+            throttle.setString(2, "IP:purge");
+            throttle.setString(3, "IP");
+            assertEquals(1, throttle.executeUpdate());
         }
         assertTrue(iam.purgeExpired() >= 3, "chaque tenant purgé, plateforme comprise");
         RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
