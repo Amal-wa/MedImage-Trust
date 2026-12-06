@@ -25,8 +25,9 @@ import java.util.Optional;
  * jamais mises en cache.
  *
  * <ul>
- *   <li>{@code POST /oauth/authorize} : identifiant, mot de passe (en clair sous TLS), code TOTP (ou code de secours),
- *       {@code client_id}, {@code redirect_uri}, {@code state}, {@code code_challenge},
+ *   <li>{@code POST /oauth/authorize} : {@code tenant} (identifiant du tenant, obligatoire ; absent, inconnu ou
+ *       suspendu : même refus générique qu'un mauvais mot de passe), identifiant, mot de passe (en clair sous TLS),
+ *       code TOTP (ou code de secours), {@code client_id}, {@code redirect_uri}, {@code state}, {@code code_challenge},
  *       {@code code_challenge_method=S256} ; 303 vers la {@code redirect_uri} avec le code.</li>
  *   <li>{@code POST /oauth/token} : {@code authorization_code} (PKCE) ou {@code refresh_token} (cookie
  *       {@code __Host-mit-refresh}, en-tête {@code Origin} de la liste blanche) ; tout autre {@code grant_type}
@@ -70,7 +71,8 @@ public class OAuthResource {
             r = new OAuthService.AuthorizeRequest(HttpSupport.param(form, "response_type"),
                     HttpSupport.param(form, "client_id"), HttpSupport.param(form, "redirect_uri"),
                     HttpSupport.param(form, "state"), HttpSupport.param(form, "code_challenge"),
-                    HttpSupport.param(form, "code_challenge_method"), HttpSupport.param(form, "username"),
+                    HttpSupport.param(form, "code_challenge_method"), HttpSupport.param(form, "tenant"),
+                    HttpSupport.param(form, "username"),
                     HttpSupport.param(form, "password"), HttpSupport.param(form, "totp"),
                     HttpSupport.param(form, "recovery_code"));
         } catch (IllegalArgumentException e) {

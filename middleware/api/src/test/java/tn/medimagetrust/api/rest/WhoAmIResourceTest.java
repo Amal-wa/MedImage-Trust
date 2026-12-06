@@ -13,6 +13,7 @@ import tn.medimagetrust.common.web.NoStore;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,7 +25,7 @@ class WhoAmIResourceTest {
     @Test
     @DisplayName("Renvoie {\"sub\":…,\"roles\":[…]} et rien d'autre (ni établissement, ni jti)")
     void body() {
-        SecurityContext sc = new TokenSecurityContext(new MedImagePrincipal("u-7f3a9c",
+        SecurityContext sc = new TokenSecurityContext(new MedImagePrincipal("u-7f3a9c", UUID.fromString("6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04"),
                 Set.of(Roles.SPECIALISTE, Roles.CLINICIEN), "H1", Instant.EPOCH, List.of("pwd", "otp"), "jti-9"), true);
         assertEquals("{\"sub\":\"u-7f3a9c\",\"roles\":[\"clinicien\",\"specialiste\"]}", new WhoAmIResource().whoami(sc));
     }

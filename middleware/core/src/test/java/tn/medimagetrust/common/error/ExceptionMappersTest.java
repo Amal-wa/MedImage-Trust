@@ -19,6 +19,7 @@ import tn.medimagetrust.common.log.Correlation;
 import tn.medimagetrust.common.log.LogCapture;
 import tn.medimagetrust.common.security.MedImagePrincipal;
 import tn.medimagetrust.common.security.TokenSecurityContext;
+import tn.medimagetrust.common.testsupport.TestTokens;
 
 import java.lang.reflect.Proxy;
 import java.sql.SQLException;
@@ -149,6 +150,6 @@ class ExceptionMappersTest {
     }
 
     private static TokenSecurityContext authenticated() {
-        return new TokenSecurityContext(new MedImagePrincipal("u-1", Set.of(), null, null, List.of(), "j"), true);
+        return new TokenSecurityContext(new MedImagePrincipal("u-1", TestTokens.TENANT_ID, Set.of(), null, null, List.of(), "j"), true);
     }
 }

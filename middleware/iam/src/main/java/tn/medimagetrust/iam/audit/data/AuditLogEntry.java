@@ -4,9 +4,13 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
+
+import java.util.UUID;
 
 /**
- * Ligne de la table {@code audit_log} ({@code api/db/001_audit_log.sql}), écrite par iam avec le format commun
+ * Ligne de la table {@code audit_log} ({@code api/db/001_audit_log.sql}, puis {@code 002} : une chaîne par tenant),
+ * écrite par iam avec le format commun
  * {@code common.audit.AuditChainFormat}. Le déclencheur d'insertion recalcule le hash et refuse toute entrée qui
  * diffère ; aucune mise à jour ni suppression (droits SELECT et INSERT seulement).
  */
@@ -17,6 +21,14 @@ public class AuditLogEntry {
     @Id
     @Column(name = "seq", nullable = false)
     long seq;
+
+    /**
+     * Tenant de la ligne : posé par Hibernate à l'insertion (tenant de la session, {@code DataSessions}) et ajouté à
+     * toute requête ; la sécurité au niveau des lignes de PostgreSQL l'impose aussi ({@code iam/db/003}).
+     */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, updatable = false)
+    UUID tenantId;
 
     @Column(name = "ts_ms", nullable = false)
     long tsMillis;

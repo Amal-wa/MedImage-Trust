@@ -3,6 +3,7 @@ package tn.medimagetrust.iam.oauth;
 import jakarta.json.Json;
 import jakarta.json.JsonArrayBuilder;
 import jakarta.json.JsonObject;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.common.token.InvalidTokenException;
 import tn.medimagetrust.common.token.LocalKeyFooter;
 import tn.medimagetrust.common.token.Pae;
@@ -170,9 +171,10 @@ public final class PasetoGrantTokens implements GrantTokens {
         }
     }
 
+    /** {@code tid} : identifiant canonique d'un tenant d'établissement (ni absent, ni plateforme, ni « default »). */
     private static String tenant(JsonObject o) {
         String tid = StrictJson.string(o, "tid");
-        if (!Tenant.DEFAULT.equals(tid)) {
+        if (!TenantIds.isTenant(tid)) {
             throw new IllegalArgumentException("tid");
         }
         return tid;

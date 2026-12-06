@@ -51,14 +51,20 @@ public final class IamFixture {
     public static final String ORIGIN = "https://www.medimage.test";
     public static final String API_AUDIENCE = "medimage-api";
 
-    /** Compte de test : mot de passe et secret TOTP tirés au hasard. */
-    public record TestAccount(UUID id, String login, char[] password, byte[] totpSecret, List<String> recoveryCodes) {
+    /** Compte de test : mot de passe et secret TOTP tirés au hasard ; {@code tenant} : son établissement. */
+    public record TestAccount(UUID id, String login, char[] password, byte[] totpSecret, List<String> recoveryCodes,
+                              UUID tenant) {
         /** Mot de passe tel que le formulaire l'envoie (en clair, sous TLS en production). */
         public String passwordText() {
             return new String(password);
         }
     }
 
+    /**
+     * Tenant (établissement) des comptes créés par {@link #createAccount(String, List)}, tiré au hasard et créé actif
+     * dans le magasin ; partagé par {@link #sibling()}.
+     */
+    public final UUID tenant;
     public final TestSupport.MutableClock clock;
     public final TestSupport.RecordingAuditSink audit;
     public final TestSupport.InMemoryRevocationList revocations;
@@ -90,6 +96,7 @@ public final class IamFixture {
         this.audit = shared != null ? shared.audit : new TestSupport.RecordingAuditSink();
         this.revocations = shared != null ? shared.revocations : new TestSupport.InMemoryRevocationList();
         this.store = shared != null ? shared.store : new InMemoryIamStore();
+        this.tenant = shared != null ? shared.tenant : newTenant(store, "hopital-h1");
         this.throttle = shared != null ? shared.throttle : new InMemoryThrottleStore();
         this.keys = shared != null ? shared.keys : new TestSigningKeyProvider(Instant.parse("2026-11-01T00:00:00Z"));
         this.auditSupplier = () -> Optional.of(audit);
@@ -132,20 +139,37 @@ public final class IamFixture {
         return new String(randomPassword());
     }
 
-    /** Compte créé comme par l'outil d'administration : TOTP non confirmé, 10 codes de secours. */
+    /** Nouveau tenant actif, d'identifiant aléatoire, comme {@code create-account.sh --create-tenant <nom>}. */
+    public static UUID newTenant(InMemoryIamStore store, String name) {
+        UUID id = UUID.randomUUID();
+        store.createTenant(id, name);
+        return id;
+    }
+
+    /** Nouveau tenant actif de cette instance (données partagées avec {@link #sibling()}). */
+    public UUID newTenant(String name) {
+        return newTenant(store, name);
+    }
+
+    /** Compte créé comme par l'outil d'administration, dans {@link #tenant} : TOTP non confirmé, 10 codes de secours. */
     public TestAccount createAccount(String login, List<String> roles) {
+        return createAccount(tenant, login, roles);
+    }
+
+    /** Compte créé comme par l'outil d'administration dans le tenant donné. */
+    public TestAccount createAccount(UUID tenantId, String login, List<String> roles) {
         UUID id = UUID.randomUUID();
         char[] password = randomPassword();
         byte[] secret = Totp.newSecret(random);
-        store.createAccount(new Account(id, login, hasher.hash(PasswordPolicy.hashInput(java.nio.CharBuffer.wrap(password))),
+        store.createAccount(new Account(tenantId, id, login, hasher.hash(PasswordPolicy.hashInput(java.nio.CharBuffer.wrap(password))),
                 cipher.seal(id, secret), false, null, 0, roles, "H1", ThrottlePolicy.State.CLEAR));
         List<String> codes = RecoveryCodes.generate(random);
         List<String> phcs = new ArrayList<>();
         for (String c : codes) {
             phcs.add(hasher.hash(RecoveryCodes.hashInput(c)));
         }
-        store.replaceRecoveryCodes(id, phcs, clock.instant());
-        return new TestAccount(id, login, password, secret, codes);
+        store.createRecoveryCodes(tenantId, id, phcs);
+        return new TestAccount(id, login, password, secret, codes, tenantId);
     }
 
     /** Code TOTP du pas courant. */
@@ -186,6 +210,8 @@ public final class IamFixture {
             }
         };
         public Response aborted;
+        /** Paramètres de chemin de la ressource visée (par exemple {@code etab}). */
+        public final MultivaluedMap<String, String> pathParameters = new jakarta.ws.rs.core.MultivaluedHashMap<>();
 
         public ApiRequest(String accessToken, String fingerprintCookie) {
             if (accessToken != null) {
@@ -202,6 +228,7 @@ public final class IamFixture {
                         case "getHeaders" -> headers;
                         case "getCookies" -> Map.of();
                         case "getSecurityContext" -> securityContext;
+                        case "getUriInfo" -> uriInfo();
                         case "setSecurityContext" -> {
                             securityContext = (SecurityContext) a[0];
                             yield null;
@@ -211,6 +238,17 @@ public final class IamFixture {
                             yield null;
                         }
                         case "toString" -> "ApiRequest";
+                        case "hashCode" -> System.identityHashCode(p);
+                        case "equals" -> p == a[0];
+                        default -> throw new UnsupportedOperationException(m.getName());
+                    });
+        }
+
+        private jakarta.ws.rs.core.UriInfo uriInfo() {
+            return (jakarta.ws.rs.core.UriInfo) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[] {jakarta.ws.rs.core.UriInfo.class}, (p, m, a) -> switch (m.getName()) {
+                        case "getPathParameters" -> pathParameters;
+                        case "toString" -> "ApiUriInfo";
                         case "hashCode" -> System.identityHashCode(p);
                         case "equals" -> p == a[0];
                         default -> throw new UnsupportedOperationException(m.getName());

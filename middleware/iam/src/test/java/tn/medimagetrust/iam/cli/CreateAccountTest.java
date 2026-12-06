@@ -1,0 +1,187 @@
+package tn.medimagetrust.iam.cli;
+
+import jakarta.persistence.EntityManagerFactory;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import tn.medimagetrust.common.security.Roles;
+import tn.medimagetrust.common.tenant.TenantIds;
+import tn.medimagetrust.iam.data.IamPersistence;
+import tn.medimagetrust.iam.it.PostgresSupport;
+import tn.medimagetrust.iam.mfa.TotpSecretCipher;
+import tn.medimagetrust.iam.password.PasswordHasher;
+import tn.medimagetrust.iam.password.PasswordPolicy;
+import tn.medimagetrust.iam.store.Account;
+import tn.medimagetrust.iam.store.IamStore;
+import tn.medimagetrust.iam.store.data.RepositoryIamStore;
+import tn.medimagetrust.iam.testsupport.IamFixture;
+import tn.medimagetrust.iam.testsupport.InMemoryIamStore;
+import tn.medimagetrust.iam.testsupport.TestSigningKeyProvider;
+import tn.medimagetrust.iam.throttle.ThrottlePolicy;
+
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.CharBuffer;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Outil de création de compte ({@code scripts/iam/create-account.sh}) : choix du tenant. {@code --tenant} inconnu ou
+ * suspendu : compte non créé ; {@code --create-tenant} : tenant actif créé, compte dedans ; aucun compte dans le
+ * tenant plateforme. Les mots de passe saisis au clavier ne sont pas en jeu : {@link CreateAccount#create} reçoit le
+ * PHC déjà calculé.
+ */
+@DisplayName("CreateAccount : tenant existant et actif, ou créé ; jamais la plateforme")
+class CreateAccountTest {
+
+    private static final String LOGIN = "admin-h1";
+
+    private final SecureRandom random = new SecureRandom();
+    private InMemoryIamStore store;
+    private PasswordHasher hasher;
+    private TotpSecretCipher cipher;
+    private String phc;
+    private StringWriter output;
+    private PrintWriter out;
+
+    @BeforeEach
+    void setUp() {
+        store = new InMemoryIamStore();
+        hasher = new PasswordHasher(new PasswordHasher.Params(1024, 1, 1), random);
+        TestSigningKeyProvider keys = new TestSigningKeyProvider(Instant.parse("2026-11-01T00:00:00Z"));
+        cipher = new TotpSecretCipher(keys::totpKey, random);
+        phc = hasher.hash(PasswordPolicy.hashInput(CharBuffer.wrap(UUID.randomUUID().toString())));
+        output = new StringWriter();
+        out = new PrintWriter(output, true);
+    }
+
+    private static String[] args(String... tenantOptions) {
+        List<String> a = new java.util.ArrayList<>(List.of("--jdbc-url", "jdbc:postgresql://localhost/medimage",
+                "--db-user", "medimage_admin", "--login", LOGIN, "--etab", "H1", "--roles", Roles.ADMINISTRATEUR));
+        a.addAll(List.of(tenantOptions));
+        return a.toArray(String[]::new);
+    }
+
+    private CreateAccount.Options options(String... tenantOptions) {
+        return CreateAccount.options(args(tenantOptions)).orElseThrow();
+    }
+
+    private Optional<CreateAccount.Created> create(IamStore s, CreateAccount.Options o) {
+        return CreateAccount.create(s, o, phc, cipher, hasher, random, out);
+    }
+
+    @Test
+    @DisplayName("--tenant inconnu : compte non créé, message générique")
+    void unknownTenantRefused() {
+        UUID unknown = UUID.randomUUID();
+        assertTrue(create(store, options("--tenant", unknown.toString())).isEmpty());
+        assertTrue(store.findAccountByLogin(unknown, LOGIN).isEmpty());
+        assertTrue(store.findTenant(unknown).isEmpty(), "aucun tenant créé au passage");
+        assertTrue(output.toString().contains("Tenant inconnu ou suspendu : compte non créé."));
+    }
+
+    @Test
+    @DisplayName("--tenant suspendu : compte non créé ; le même tenant, actif, accepte le compte")
+    void suspendedTenantRefused() {
+        UUID suspended = IamFixture.newTenant(store, "hopital-suspendu");
+        store.suspendTenant(suspended);
+        assertTrue(create(store, options("--tenant", suspended.toString())).isEmpty());
+        assertTrue(store.findAccountByLogin(suspended, LOGIN).isEmpty());
+
+        UUID active = IamFixture.newTenant(store, "hopital-actif");
+        CreateAccount.Created c = create(store, options("--tenant", active.toString())).orElseThrow();
+        assertEquals(active, c.tenant());
+        assertEquals(c.id(), store.findAccountByLogin(active, LOGIN).orElseThrow().id());
+    }
+
+    @Test
+    @DisplayName("--create-tenant : tenant actif créé (identifiant aléatoire, jamais la plateforme), compte dedans, "
+            + "TOTP non confirmé, 10 codes de secours")
+    void createTenant() {
+        CreateAccount.Created c = create(store, options("--create-tenant", "hopital-h2")).orElseThrow();
+        assertNotEquals(TenantIds.PLATFORM, c.tenant());
+        assertTrue(TenantIds.isTenant(c.tenant().toString()));
+        assertEquals(Optional.of(new IamStore.TenantInfo(c.tenant(), "hopital-h2", true)), store.findTenant(c.tenant()));
+        Account a = store.findAccount(c.tenant(), c.id()).orElseThrow();
+        assertEquals(c.tenant(), a.tenant());
+        assertFalse(a.totpConfirmed());
+        assertEquals(List.of(Roles.ADMINISTRATEUR), a.roles());
+        assertEquals(10, store.unusedRecoveryCodes(c.tenant(), c.id()).size());
+        assertTrue(output.toString().contains("Tenant créé : hopital-h2, identifiant " + c.tenant()));
+        // Deux créations : deux tenants distincts, et le même identifiant de connexion dans chacun.
+        CreateAccount.Created other = create(store, options("--create-tenant", "hopital-h3")).orElseThrow();
+        assertNotEquals(c.tenant(), other.tenant());
+        assertEquals(other.id(), store.findAccountByLogin(other.tenant(), LOGIN).orElseThrow().id());
+    }
+
+    @Test
+    @DisplayName("Tenant plateforme : refusé par les options, par le choix du tenant et par le compte lui-même")
+    void platformTenantRefused() {
+        String platform = TenantIds.PLATFORM.toString();
+        assertTrue(CreateAccount.options(args("--tenant", platform)).isEmpty(), "options : usage");
+        CreateAccount.Options forced = new CreateAccount.Options("u", "d", LOGIN, "H1", Optional.of(TenantIds.PLATFORM),
+                null, List.of(Roles.ADMINISTRATEUR));
+        assertTrue(create(store, forced).isEmpty(), "même en contournant la lecture des options");
+        assertThrows(IllegalArgumentException.class, () -> new Account(TenantIds.PLATFORM, UUID.randomUUID(), LOGIN,
+                phc, null, false, null, 0, List.of(Roles.ADMINISTRATEUR), "H1", ThrottlePolicy.State.CLEAR),
+                "aucun compte dans la plateforme");
+    }
+
+    @Test
+    @DisplayName("Options : exactement un choix de tenant, UUID canonique, nom de tenant valide")
+    void tenantOptions() {
+        UUID t = UUID.randomUUID();
+        assertTrue(CreateAccount.options(args()).isEmpty(), "aucun tenant");
+        assertTrue(CreateAccount.options(args("--tenant", t.toString(), "--create-tenant", "h2")).isEmpty(), "les deux");
+        assertTrue(CreateAccount.options(args("--tenant", t.toString().toUpperCase(Locale.ROOT))).isEmpty());
+        assertTrue(CreateAccount.options(args("--tenant", "default")).isEmpty(), "« default » de la phase 2");
+        assertTrue(CreateAccount.options(args("--create-tenant", " espace-en-tete")).isEmpty());
+        assertTrue(CreateAccount.options(args("--create-tenant", "x".repeat(65))).isEmpty());
+        assertEquals(Optional.of(t), options("--tenant", t.toString()).tenant());
+        assertEquals("hopital-h1", options("--create-tenant", "hopital-h1").newTenantName());
+        assertThrows(IllegalArgumentException.class, () -> CreateAccount.options(args("--tenant-header", "x")));
+    }
+
+    @Test
+    @Tag("postgres")
+    @DisplayName("PostgreSQL 18, rôle iam_admin : --create-tenant écrit le registre ; la plateforme, présente et "
+            + "active dans le registre, est refusée ; tenant suspendu refusé")
+    void onPostgres() throws Exception {
+        try (PostgresSupport db = PostgresSupport.open();
+             EntityManagerFactory emf = IamPersistence.open(db.jdbcUrl(), db.user("admin"), db.password(), Map.of())) {
+            RepositoryIamStore admin = new RepositoryIamStore(() -> emf);
+            assertTrue(admin.findTenant(TenantIds.PLATFORM).orElseThrow().active(), "plateforme dans le registre");
+            CreateAccount.Options forced = new CreateAccount.Options("u", "d", LOGIN, "H1",
+                    Optional.of(TenantIds.PLATFORM), null, List.of(Roles.ADMINISTRATEUR));
+            assertTrue(create(admin, forced).isEmpty());
+
+            CreateAccount.Created c = create(admin, options("--create-tenant", "hopital-pg")).orElseThrow();
+            assertEquals(Optional.of(new IamStore.TenantInfo(c.tenant(), "hopital-pg", true)),
+                    admin.findTenant(c.tenant()));
+            assertEquals(c.id(), admin.findAccountByLogin(c.tenant(), LOGIN).orElseThrow().id());
+            assertEquals(10, admin.unusedRecoveryCodes(c.tenant(), c.id()).size());
+
+            UUID suspended = UUID.randomUUID();
+            admin.createTenant(suspended, "hopital-suspendu");
+            try (java.sql.Connection sql = db.admin(); java.sql.PreparedStatement ps = sql.prepareStatement(
+                    "UPDATE tenant SET status = 'suspended' WHERE id = ?")) {
+                ps.setObject(1, suspended);
+                assertEquals(1, ps.executeUpdate());
+            }
+            assertTrue(create(admin, options("--tenant", suspended.toString())).isEmpty());
+            assertTrue(create(admin, options("--tenant", UUID.randomUUID().toString())).isEmpty());
+        }
+    }
+}

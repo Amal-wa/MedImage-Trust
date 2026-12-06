@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -12,7 +13,16 @@ import java.util.regex.Pattern;
  * <pre>
  *   entry_hash = SHA-256( "MIT-LOG-v1" ‖ 0x00 ‖ prev_hash(32) ‖ canonique )
  *   canonique  = JCS({actor, corr, digest, resource, result, seq, ts, type})
+ *   genèse(t)  = SHA-256( "MIT-LOG-v1" ‖ 0x00 ‖ 0x00×32 ‖ JCS({tid: t}) )
  * </pre>
+ *
+ * <p><b>Une chaîne par tenant</b> (phase 3, {@code api/db/002_audit_log_multi_tenant.sql}) : {@code seq} et
+ * {@code prev_hash} sont ceux du tenant ({@code seq} recommence à 1, {@code prev_hash} de la première entrée =
+ * {@link #genesis(UUID) genèse du tenant}). La formule d'une entrée ne change pas ; le tenant est lié à toute sa
+ * chaîne par la genèse, dérivée de son identifiant : une entrée ou une chaîne déplacée vers un autre tenant ne s'y
+ * enchaîne pas. Un établissement vérifie donc son propre journal sans lire celui des autres. Seule exception : la
+ * chaîne historique (tenant unique, écrite avant la migration et rattachée au tenant par défaut) commence à
+ * {@link #GENESIS} ; les vecteurs {@code audit_hash_vectors.tsv} en sont le cas d'école.</p>
  *
  * <p><b>Seule implémentation Java du format</b> : {@code tn.medimagetrust.audit.AuditChain} (api) l'appelle (règle
  * ArchUnit 4 : {@code audit} ne dépend que de {@code crypto} et de {@code common.audit}), iam aussi
@@ -29,7 +39,10 @@ import java.util.regex.Pattern;
  */
 public final class AuditChainFormat {
 
-    /** {@code prev_hash} de la première entrée. */
+    /**
+     * {@code prev_hash} de la première entrée de la chaîne historique à tenant unique (avant la phase 3) ; une
+     * chaîne de tenant commence à {@link #genesis(UUID)}.
+     */
     public static final byte[] GENESIS = new byte[32];
 
     private static final byte[] LABEL = "MIT-LOG-v1".getBytes(StandardCharsets.US_ASCII);
@@ -76,6 +89,15 @@ public final class AuditChainFormat {
         Objects.requireNonNull(event, "event");
         return new Entry(seq, event.timestamp().toEpochMilli(), chainType(event), event.actor(), chainResource(event),
                 chainResult(event), event.correlationId(), "");
+    }
+
+    /**
+     * {@code prev_hash} de la première entrée de la chaîne du tenant : SHA-256("MIT-LOG-v1" ‖ 0x00 ‖ 0x00×32 ‖
+     * {@code {"tid":"<uuid>"}}), identifiant en forme canonique minuscule (même texte que {@code uuid::text}).
+     */
+    public static byte[] genesis(UUID tenant) {
+        Objects.requireNonNull(tenant, "tenant");
+        return entryHash(GENESIS, ("{\"tid\":\"" + tenant + "\"}").getBytes(StandardCharsets.UTF_8));
     }
 
     /** Forme canonique JCS de l'entrée (UTF-8). */

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -20,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Tag("SEC02")
 @DisplayName("Liste de révocation : base en panne ou unité absente, jti douteux → jeton refusé")
 class RepositoryTokenRevocationListTest {
+
+    private static final UUID TENANT = UUID.fromString("6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04");
 
     /** Fabrique dont toute session échoue, comme une base injoignable. */
     private static EntityManagerFactory broken() {
@@ -34,16 +37,16 @@ class RepositoryTokenRevocationListTest {
     void databaseDown() {
         RepositoryTokenRevocationList list = new RepositoryTokenRevocationList(
                 RepositoryTokenRevocationListTest::broken);
-        assertTrue(list.isRevoked("AAAAAAAAAAAAAAAAAAAAAA"));
-        assertThrows(IllegalStateException.class, () -> list.revoke("AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+        assertTrue(list.isRevoked(TENANT, "AAAAAAAAAAAAAAAAAAAAAA"));
+        assertThrows(IllegalStateException.class, () -> list.revoke(TENANT, "AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
     }
 
     @Test
     @DisplayName("Bean CDI hors serveur : unité de persistance non injectée → révoqué ; revoke refusé")
     void unitMissing() {
         RepositoryTokenRevocationList list = new RepositoryTokenRevocationList();
-        assertTrue(list.isRevoked("AAAAAAAAAAAAAAAAAAAAAA"));
-        assertThrows(IllegalStateException.class, () -> list.revoke("AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+        assertTrue(list.isRevoked(TENANT, "AAAAAAAAAAAAAAAAAAAAAA"));
+        assertThrows(IllegalStateException.class, () -> list.revoke(TENANT, "AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
     }
 
     @Test
@@ -52,9 +55,9 @@ class RepositoryTokenRevocationListTest {
         RepositoryTokenRevocationList list = new RepositoryTokenRevocationList(
                 RepositoryTokenRevocationListTest::broken);
         for (String jti : new String[] {null, "", "court", "A".repeat(65), "jti avec espace 0000", "jti';DROP--0000"}) {
-            assertTrue(list.isRevoked(jti), String.valueOf(jti));
-            assertThrows(IllegalArgumentException.class, () -> list.revoke(jti, Instant.now()));
-            assertThrows(IllegalArgumentException.class, () -> list.markUsed(jti, Instant.now()));
+            assertTrue(list.isRevoked(TENANT, jti), String.valueOf(jti));
+            assertThrows(IllegalArgumentException.class, () -> list.revoke(TENANT, jti, Instant.now()));
+            assertThrows(IllegalArgumentException.class, () -> list.markUsed(TENANT, jti, Instant.now()));
         }
     }
 
@@ -63,9 +66,20 @@ class RepositoryTokenRevocationListTest {
     void markUsedFailsClosed() {
         RepositoryTokenRevocationList down = new RepositoryTokenRevocationList(
                 RepositoryTokenRevocationListTest::broken);
-        assertThrows(IllegalStateException.class, () -> down.markUsed("AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+        assertThrows(IllegalStateException.class, () -> down.markUsed(TENANT, "AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
         assertThrows(IllegalStateException.class,
-                () -> new RepositoryTokenRevocationList().markUsed("AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
-        assertThrows(IllegalArgumentException.class, () -> down.markUsed("AAAAAAAAAAAAAAAAAAAAAA", null));
+                () -> new RepositoryTokenRevocationList().markUsed(TENANT, "AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+        assertThrows(IllegalArgumentException.class, () -> down.markUsed(TENANT, "AAAAAAAAAAAAAAAAAAAAAA", null));
+    }
+
+    @Test
+    @DisplayName("Tenant absent : révoqué sans requête ; revoke et markUsed refusés")
+    void tenantMissing() {
+        RepositoryTokenRevocationList list = new RepositoryTokenRevocationList(
+                RepositoryTokenRevocationListTest::broken);
+        assertTrue(list.isRevoked(null, "AAAAAAAAAAAAAAAAAAAAAA"));
+        assertThrows(IllegalArgumentException.class, () -> list.revoke(null, "AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
+        assertThrows(IllegalArgumentException.class,
+                () -> list.markUsed(null, "AAAAAAAAAAAAAAAAAAAAAA", Instant.now()));
     }
 }

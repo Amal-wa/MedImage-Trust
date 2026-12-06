@@ -17,7 +17,10 @@ middleware/
 │   │   │                unique (UsedTokenList), empreinte anti-vol
 │   │   ├── error/       Problem Details RFC 9457, ExceptionMappers, no-store sur les erreurs
 │   │   ├── log/         SafeLog (anti-CRLF, contrôles et bidi échappés, troncature, masquage), corrélation
-│   │   └── audit/       événements d'audit, AuditSink (interface), AuditChainFormat (format de audit_log pour iam)
+│   │   ├── audit/       événements d'audit (tenant compris), AuditSink (interface), AuditChainFormat (format de
+│   │   │                audit_log pour iam, genèse par tenant)
+│   │   ├── tenant/      TenantIds (identifiant canonique d'un tenant, tenant plateforme)
+│   │   └── data/        DataSessions (une session Hibernate par opération, tenant de la transaction)
 │   ├── src/main/resources/META-INF/beans.xml           archive CDI « annotated »
 │   └── src/test/        tests sans serveur ; resources/vectors/ : vecteurs officiels PASETO et PASERK
 ├── api/             war     tn.medimage:medimage-api    → api-1.0.war   ← TOUT le code développé
@@ -32,12 +35,15 @@ middleware/
 │   │   └── api/rest/        Nour     RestApplication (@ApplicationPath("/api")), HealthResource, WhoAmIResource,
 │   │                                 AuditChainSink (core → journal chaîné), DicomAuditAdapter (dicom → AuditSink)
 │   ├── src/test/java/tn/medimagetrust/…   tous les tests, mêmes packages ; ArchitectureTest (ArchUnit)
+│   ├── db/          001_audit_log.sql (journal chaîné), 002_audit_log_multi_tenant.sql (registre des tenants, une
+│   │                chaîne par tenant, sécurité au niveau des lignes), test/run.sh
 │   └── docs/        crypto.md, embedding.md, dicom.md, stego.md, fingerprint.md, watermark.md, audit.md
 └── iam/             war     tn.medimage:medimage-iam    → iam-1.0.war   ← fournisseur d'identité (prompt 13)
     ├── src/main/java/tn/medimagetrust/iam/   IamApplication (hôte iam.<domaine>), password, mfa, throttle, keys,
     │                                         store, audit, oauth, rest, web, cli (voir iam/docs/iam.md) ; sans état
     ├── db/          001_iam.sql (comptes, révocations), 002_iam_stateless.sql (iam sans état : plus de codes ni de
-    │                jetons stockés, compteurs de ralentissement partagés), test/run.sh
+    │                jetons stockés, compteurs de ralentissement partagés), 003_iam_multi_tenant.sql (tenant_id,
+    │                identifiant unique par tenant, sécurité au niveau des lignes), test/run.sh
     └── docs/        iam.md
 ```
 
@@ -96,6 +102,7 @@ d'audit : c'est ce qui lui permet de ne dépendre que d'`embedding`.
 | 13 | Seul `common.log` utilise `System.Logger` (y compris `System.getLogger`), `java.util.logging` ou `org.jboss.logging` : tout le reste écrit ses journaux par `SafeLog` | api, iam |
 | 14 | Aucune classe de production n'utilise `java.sql.DriverManager`, `java.sql.Connection` (donc `prepareStatement`), `java.sql.Statement` (et sous-types) ni `javax.sql.DataSource` : tout accès aux données passe par un dépôt Jakarta Data, outil CLI compris ; ce que JDQL ne sait pas exprimer passe par la session du dépôt. Aucune exception | api, iam |
 | 15 | Aucune classe n'appelle `getSession` ni `changeSessionId` d'une requête servlet, ni ne dépend de `HttpSession`, hors de `NoHttpSessionFilter` (qui les rend impossibles) : iam sans état | iam |
+| 16 | Aucune classe de production (core compris) n'appelle le constructeur d'`AccessTokenVerifier` sans tenant (`Predicate<String>`) : il est réservé aux tests ; la production passe par `AccessTokenVerifier.ofTenants`, qui lit la liste de révocation dans le tenant du jeton | api, iam |
 
 Les règles 1, 10, 11, 12, 13 et 14 sont aussi vérifiées sur des classes de test qui les violent volontairement
 (`ArchitectureRuleSelfTest`) ; les règles 6, 14 et 15 d'iam aussi, sur des classes factices de stego, de dicom, d'un
@@ -117,7 +124,7 @@ dans `WEB-INF/lib`, et `web.xml` (api et iam) active le filtre de rôles de REST
 | avant correspondance, `AUTHENTICATION − 100` | `log.CorrelationIdFilter` | reprend `X-Correlation-ID` s'il vérifie `^[A-Za-z0-9-]{8,64}$`, sinon UUID ; propriété de requête, fil courant, en-tête de réponse |
 | `AUTHENTICATION` | `security.AuthenticationFilter` | `Authorization: Bearer v4.public.…` → `MedImagePrincipal` ; sans en-tête : contexte anonyme imposé (celui du conteneur est remplacé) ; échec : 401 `Bearer error="invalid_token"` + audit `AUTH_TOKEN_REJECTED`. Décision explicite, refus par défaut ; jamais sur le chemin ni l'URI (`AuthenticationBypassTest`) |
 | `AUTHORIZATION` | filtre de rôles RESTEasy | `@RolesAllowed` / `@PermitAll` / `@DenyAll` ; un refus sans principal devient 401 (`WebApplicationExceptionMapper`) |
-| `AUTHORIZATION + 10` | `security.AttributeAuthorizationFilter` | `@RequireAttribute` : `etab` = paramètre de chemin, sinon **404** uniforme ; `amr` contient `otp`, sinon **403** ; audit `ACCESS_DENIED` |
+| `AUTHORIZATION + 10` | `security.AttributeAuthorizationFilter` | `@RequireAttribute` : `etab` (paramètre de chemin) = `tid` du jeton (tenant), sinon **404** uniforme ; `amr` contient `otp`, sinon **403** ; audit `ACCESS_DENIED` |
 | `AUTHORIZATION + 20` | `security.RecentAuthenticationFilter` | `@RequireRecentAuth(maxAgeSeconds = 300)` : `auth_time` trop ancien → 401 `Bearer error="insufficient_user_authentication", max_age=300` (RFC 9470) ; audit `REAUTH_REQUIRED` |
 | démarrage | `security.SecurityAnnotationsFeature` | une annotation `@RequireAttribute` ou `@RequireRecentAuth` mal formée fait échouer le déploiement |
 | erreurs | `error.*ExceptionMapper`, `ThrowableMapper`, `ErrorNoStoreFilter` | `application/problem+json` (RFC 9457), titre générique par statut, `Cache-Control: no-store` ; la cause d'un 500 est journalisée par `SafeLog`, jamais renvoyée |
@@ -132,8 +139,11 @@ Dans cet ordre, la moindre erreur donnant `InvalidTokenException` (message uniqu
 3. signature Ed25519 (JCA) sur `PAE("v4.public.", m, f, i)`, assertion implicite vide ;
 4. `iss` égal à `medimage.iam.issuer` ; 5. `aud` contient `medimage.token.audience` ;
 6. `nbf` ≤ maintenant + 30 s et `exp` > maintenant − 30 s ; 7. `exp − iat` ≤ 5 min ;
-8. `jti` présent et non révoqué (`TokenRevocationList`) ; si le jeton porte une famille (`fam`, jetons d'iam), elle
-   n'est pas révoquée non plus (rejeu d'un code ou d'un jeton de rafraîchissement, déconnexion).
+8. `tid` présent : UUID canonique en minuscules d'un tenant d'établissement (jamais la plateforme ; « default » de la
+   phase 2 refusé) ;
+9. `jti` présent et non révoqué **dans la liste du tenant `tid`** (`TokenRevocationList`) ; si le jeton porte une
+   famille (`fam`, jetons d'iam), elle n'est pas révoquée non plus (rejeu d'un code ou d'un jeton de rafraîchissement,
+   déconnexion).
 
 Puis le filtre compare en temps constant `SHA-256(cookie __Secure-Fgp)` à la revendication `fph` (empreinte
 anti-vol ; `FingerprintCookie` fournit à iam la génération et le cookie `HttpOnly; Secure; SameSite=Strict; Path=/`).
@@ -212,6 +222,54 @@ l'identique) et tous les cas `expect-fail` (4-F-1 à 4-F-5) passent, ainsi que l
 `v4.local` (`PasetoV4LocalVectorsTest`) : les 9 cas 4-E-1 à 4-E-9 se déchiffrent et se rechiffrent à l'identique
 (nonce du vecteur), les 5 cas `expect-fail` sont refusés ; les 5 vecteurs `k4.lid` passent (`PaserkLidVectorsTest`).
 Licence des vecteurs du dépôt `paseto-standard/test-vectors` : ISC.
+
+## Multi-tenant
+
+Un tenant = un établissement. Une seule base partagée ; chaque ligne porte son tenant. Deux niveaux d'isolation,
+indépendants : une erreur de l'un est arrêtée par l'autre.
+
+| Niveau | Mécanisme | Où |
+|---|---|---|
+| 1. Application | Hibernate `@TenantId` sur chaque entité (colonne `tenant_id`, `updatable = false`) : filtre ajouté à toute lecture, valeur posée à toute écriture ; la session est ouverte avec le tenant de l'opération (`DataSessions.inTransaction(tenant, …)`) | `core.data.DataSessions`, entités d'iam et `RevokedToken` |
+| 2. Base | Sécurité au niveau des lignes `ENABLE` + `FORCE` (le propriétaire y est soumis) : `tenant_id = medimage_current_tenant()`, en lecture (`USING`) et en écriture (`WITH CHECK`). `DataSessions` pose `set_config('medimage.tenant_id', <uuid>, true)` au début de chaque transaction ; réglage absent : aucune ligne (échec fermé). Aucun rôle d'application n'a `BYPASSRLS` | `api/db/002_audit_log_multi_tenant.sql`, `iam/db/003_iam_multi_tenant.sql` |
+
+**D'où vient le tenant.** Côté api : **uniquement** du `tid` du jeton d'accès vérifié (`MedImagePrincipal.tid()`).
+Côté iam : du tenant choisi à la connexion (paramètre `tenant` de `/oauth/authorize`), puis du `tid` du code, du
+jeton de rafraîchissement ou du jeton d'accès, tous authentifiés. **Jamais** d'un en-tête, d'un paramètre ou d'un
+chemin fourni par le client pour une ressource : un paramètre de chemin d'établissement (`@RequireAttribute(name =
+"etab", source = PATH_PARAM)`) est comparé au `tid`, et une différence donne le 404 uniforme (comme une ressource
+inexistante). Le tenant plateforme (UUID nul, `TenantIds.PLATFORM`) ne porte que ce qui précède l'identification d'un
+tenant ou ne lui appartient pas (compteurs de ralentissement par adresse, rotation des clés, jeton refusé) ; aucun
+compte ni jeton ne le porte.
+
+**Règle pour toute table, présente ou future (api comprise).** Toute nouvelle table de données d'api ou d'iam :
+
+1. a une colonne `tenant_id UUID NOT NULL REFERENCES tenant (id)` ; ses clés et contraintes d'unicité commencent par
+   `tenant_id` quand l'unicité est propre au tenant ;
+2. a la sécurité au niveau des lignes `ENABLE` **et** `FORCE`, avec une politique
+   `USING (tenant_id = medimage_current_tenant()) WITH CHECK (tenant_id = medimage_current_tenant())` ;
+3. est lue et écrite par une entité dont le champ `tenant_id` porte `@TenantId`, par un dépôt ouvert par
+   `DataSessions.inTransaction(tenant, …)` avec le tenant du jeton vérifié ;
+4. a son test SQL (lignes d'un autre tenant invisibles, écriture dans un autre tenant refusée, aucune ligne sans
+   tenant de session) dans `db/test/`.
+
+Seule exception : le registre `tenant` (identifiants opaques, nom, statut), sans sécurité au niveau des lignes,
+propriété de `platform_owner` (`NOLOGIN`), lisible par iam, modifiable par `iam_admin` seulement, illisible par api.
+
+**Journal d'audit.** Une chaîne de hachage par tenant : `seq` et `prev_hash` propres au tenant, clé
+`(tenant_id, seq)`, genèse `AuditChainFormat.genesis(tenant)` = `audit_genesis(tenant)` (SHA-256 de `MIT-LOG-v1`, d'un
+octet nul, de 32 octets nuls et de `{"tid":"<uuid>"}`) : une entrée ne peut pas être déplacée d'une chaîne à une autre.
+La chaîne écrite avant la migration reste celle du tenant par défaut (genèse à zéro, `tenant.legacy_chain`). Purge de
+rétention : `audit_purge_through(tenant, seq)`.
+
+**Révocations.** Clé `(tenant_id, jti)` de `revoked_token` : une révocation, un usage unique ou une famille révoquée
+dans un tenant est sans effet dans un autre. `AccessTokenVerifier.ofTenants` lit la liste dans le tenant du `tid`.
+
+**Migration.** `api/db/002_audit_log_multi_tenant.sql` puis `iam/db/003_iam_multi_tenant.sql`, une fois chacun, en
+superutilisateur. Les lignes existantes reçoivent le tenant par défaut (le « tid par défaut » de la phase 2 devient ce
+vrai tenant, l'exploitant le renomme) ; les jetons portant `tid = default` sont refusés après la mise à jour
+(reconnexion). Création d'un tenant : `scripts/iam/create-account.sh --create-tenant <nom> …`
+([`iam/docs/iam.md`](iam/docs/iam.md), « Multi-tenant »).
 
 ## Commandes
 

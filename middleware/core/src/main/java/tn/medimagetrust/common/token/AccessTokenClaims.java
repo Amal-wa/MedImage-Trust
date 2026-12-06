@@ -6,6 +6,7 @@ import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
+import tn.medimagetrust.common.tenant.TenantIds;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -26,6 +27,8 @@ import java.util.regex.Pattern;
  *
  * @param iss      émetteur
  * @param sub      identifiant pseudonyme du compte
+ * @param tid      tenant (établissement) du compte : identifiant canonique ({@code TenantIds}), <b>obligatoire</b> ;
+ *                 seule source du tenant courant côté api
  * @param aud      audiences
  * @param iat      émission
  * @param nbf      début de validité (null : dès l'émission)
@@ -42,6 +45,7 @@ import java.util.regex.Pattern;
 public record AccessTokenClaims(
         String iss,
         String sub,
+        String tid,
         List<String> aud,
         Instant iat,
         Instant nbf,
@@ -66,6 +70,9 @@ public record AccessTokenClaims(
         if (sub == null || !PSEUDONYM.matcher(sub).matches()) {
             throw new IllegalArgumentException("sub doit être un identifiant pseudonyme");
         }
+        if (!TenantIds.isTenant(tid)) {
+            throw new IllegalArgumentException("tid absent ou invalide");
+        }
         if (fam != null && !FAMILY.matcher(fam).matches()) {
             throw new IllegalArgumentException("fam invalide");
         }
@@ -74,23 +81,28 @@ public record AccessTokenClaims(
         amr = amr == null ? List.of() : List.copyOf(amr);
     }
 
-    /** Revendications sans famille (jetons émis hors d'une connexion OAuth, tests). */
-    public AccessTokenClaims(String iss, String sub, List<String> aud, Instant iat, Instant nbf, Instant exp,
-                             String jti, List<String> roles, Instant authTime, List<String> amr, String fph,
-                             String etab) {
-        this(iss, sub, aud, iat, nbf, exp, jti, roles, authTime, amr, fph, etab, null);
+    /**
+     * Revendications sans famille ({@code fam} absent) : jeton d'accès signé hors d'une connexion d'iam (tests,
+     * outils). Le {@code tid} reste exigé.
+     */
+    public AccessTokenClaims(String iss, String sub, String tid, List<String> aud, Instant iat, Instant nbf,
+                             Instant exp, String jti, List<String> roles, Instant authTime, List<String> amr,
+                             String fph, String etab) {
+        this(iss, sub, tid, aud, iat, nbf, exp, jti, roles, authTime, amr, fph, etab, null);
     }
 
     /**
      * Lit les revendications d'un message JSON.
      *
-     * @throws IllegalArgumentException JSON invalide, type inattendu, date mal formée, {@code sub} non pseudonyme
+     * @throws IllegalArgumentException JSON invalide, type inattendu, date mal formée, {@code sub} non pseudonyme,
+     *                                  {@code tid} absent ou mal formé
      */
     public static AccessTokenClaims parse(byte[] message) {
         JsonObject o = StrictJson.object(message, MAX_BYTES);
         return new AccessTokenClaims(
                 StrictJson.string(o, "iss"),
                 StrictJson.string(o, "sub"),
+                StrictJson.string(o, "tid"),
                 audiences(o.get("aud")),
                 instant(StrictJson.string(o, "iat")),
                 optionalInstant(StrictJson.optionalString(o, "nbf")),
@@ -109,6 +121,7 @@ public record AccessTokenClaims(
         JsonObjectBuilder b = Json.createObjectBuilder()
                 .add("iss", iss)
                 .add("sub", sub)
+                .add("tid", tid)
                 .add("aud", array(aud))
                 .add("iat", format(iat))
                 .add("exp", format(exp))

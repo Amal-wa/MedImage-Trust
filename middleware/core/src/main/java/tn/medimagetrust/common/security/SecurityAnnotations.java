@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 /** Lecture et validation des annotations {@link RequireAttribute} et {@link RequireRecentAuth}. */
 public final class SecurityAnnotations {
 
-    /** Attribut {@code etab} (établissement). */
+    /** Règle d'établissement {@code etab} : le paramètre de chemin doit être le tenant ({@code tid}) du jeton. */
     public static final String ETAB = "etab";
 
     /** Attribut {@code amr} (méthodes d'authentification). */

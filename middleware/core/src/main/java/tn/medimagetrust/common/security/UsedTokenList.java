@@ -1,6 +1,7 @@
 package tn.medimagetrust.common.security;
 
 import java.time.Instant;
+import java.util.UUID;
 
 /**
  * Usage unique des jetons sans état d'iam (code d'autorisation, jeton de rafraîchissement) : leur {@code jti} est
@@ -16,10 +17,11 @@ public interface UsedTokenList {
      * Inscrit le {@code jti} s'il ne l'est pas encore, de façon atomique : de deux requêtes simultanées avec le même
      * {@code jti}, une seule obtient vrai.
      *
+     * @param tenant tenant du jeton ({@code tid} authentifié du code ou du jeton de rafraîchissement)
      * @param jti identifiant du jeton présenté
      * @param exp instant jusqu'auquel l'inscription est gardée (expiration du jeton)
      * @return vrai au premier usage ; faux si le {@code jti} était déjà inscrit (rejeu, ou jeton révoqué)
      * @throws RuntimeException liste injoignable : l'appelant refuse
      */
-    boolean markUsed(String jti, Instant exp);
+    boolean markUsed(UUID tenant, String jti, Instant exp);
 }

@@ -11,6 +11,7 @@ import tn.medimagetrust.audit.EventType;
 import tn.medimagetrust.audit.InMemoryAlertSink;
 import tn.medimagetrust.audit.InMemoryAuditStore;
 import tn.medimagetrust.audit.Result;
+import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
@@ -26,11 +27,14 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class AuditAdaptersTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC);
+    private static final UUID TENANT = UUID.fromString("6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04");
+    private static final UUID OTHER = UUID.fromString("0b7e5c2d-1a3f-4e6b-8c9d-2f4a6b8c0d1e");
 
     /** Destinataire de test (src/test seulement). */
     private static final class Recording implements AuditSink {
@@ -55,7 +61,7 @@ class AuditAdaptersTest {
     @DisplayName("AUTH_TOKEN_REJECTED → ACCESS_DENIED / DENIED, type exact et motif gardés dans la ressource")
     void tokenRejectedInChain() {
         AuditLog log = new AuditLog(new InMemoryAuditStore(), null, null);
-        new AuditChainSink(log).record(AuditEvent.of(AuditEventType.AUTH_TOKEN_REJECTED, null, null,
+        new AuditChainSink(t -> log).record(AuditEvent.of(TENANT, AuditEventType.AUTH_TOKEN_REJECTED, null, null,
                 AuditOutcome.FAILURE, "invalid_token", CLOCK));
         AuditEntry entry = log.head().orElseThrow();
         assertEquals(1, entry.seq());
@@ -64,6 +70,24 @@ class AuditAdaptersTest {
         assertEquals("anonymous", entry.event().actor());
         assertEquals("AUTH_TOKEN_REJECTED:invalid_token", entry.event().resource());
         assertEquals("none", entry.event().correlationId());
+    }
+
+    @Test
+    @DisplayName("Une chaîne par tenant : séquences et genèses propres, l'écriture de B ne touche pas la chaîne de A")
+    void oneChainPerTenant() {
+        Map<UUID, InMemoryAuditStore> stores = new HashMap<>();
+        AuditChainSink sink = new AuditChainSink(t -> new AuditLog(stores.computeIfAbsent(t, InMemoryAuditStore::new),
+                null, null));
+        sink.record(AuditEvent.of(TENANT, AuditEventType.LOGIN_SUCCESS, "u-a", null, AuditOutcome.SUCCESS, "ok", CLOCK));
+        sink.record(AuditEvent.of(OTHER, AuditEventType.LOGIN_SUCCESS, "u-b", null, AuditOutcome.SUCCESS, "ok", CLOCK));
+        sink.record(AuditEvent.of(TENANT, AuditEventType.DOWNLOAD, "u-a", "copy-1", AuditOutcome.SUCCESS, "ok", CLOCK));
+        AuditLog a = sink.log(TENANT);
+        AuditLog b = sink.log(OTHER);
+        assertEquals(2, a.head().orElseThrow().seq());
+        assertEquals(1, b.head().orElseThrow().seq());
+        assertEquals("u-b", b.head().orElseThrow().event().actor());
+        assertArrayEquals(AuditChainFormat.genesis(TENANT), stores.get(TENANT).get(1).orElseThrow().prevHash());
+        assertArrayEquals(AuditChainFormat.genesis(OTHER), stores.get(OTHER).get(1).orElseThrow().prevHash());
     }
 
     /** Image attendue de chaque type commun dans la chaîne, pour un succès et pour un échec. */
@@ -99,11 +123,11 @@ class AuditAdaptersTest {
     void everyTypeMapsToItsExpectedChainType() {
         assertEquals(EnumSet.allOf(AuditEventType.class), EXPECTED.keySet(), "table de correspondance incomplète");
         AuditLog log = new AuditLog(new InMemoryAuditStore(), null, null);
-        AuditChainSink sink = new AuditChainSink(log);
+        AuditChainSink sink = new AuditChainSink(t -> log);
         for (AuditEventType type : AuditEventType.values()) {
             AuditOutcome[] outcomes = {AuditOutcome.SUCCESS, AuditOutcome.FAILURE};
             for (int i = 0; i < outcomes.length; i++) {
-                sink.record(AuditEvent.of(type, "u-7f3a9c", null, outcomes[i], "test", CLOCK));
+                sink.record(AuditEvent.of(TENANT, type, "u-7f3a9c", null, outcomes[i], "test", CLOCK));
                 tn.medimagetrust.audit.AuditEvent written = log.head().orElseThrow().event();
                 assertEquals(EXPECTED.get(type)[i], written.type(), type + " / " + outcomes[i]);
                 assertEquals(type.name() + ":test", written.resource(), "type commun exact gardé : " + type);
@@ -117,7 +141,7 @@ class AuditAdaptersTest {
         Map<EventType, Set<AuditEventType>> preimages = new EnumMap<>(EventType.class);
         for (AuditEventType type : AuditEventType.values()) {
             for (AuditOutcome outcome : AuditOutcome.values()) {
-                EventType image = AuditChainSink.type(AuditEvent.of(type, null, null, outcome, "test", CLOCK));
+                EventType image = AuditChainSink.type(AuditEvent.of(TENANT, type, null, null, outcome, "test", CLOCK));
                 preimages.computeIfAbsent(image, k -> EnumSet.noneOf(AuditEventType.class)).add(type);
             }
         }
@@ -126,21 +150,21 @@ class AuditAdaptersTest {
                 assertEquals(ALLOWED_GROUPS.get(image), types, "regroupement non justifié vers " + image);
             }
         });
-        assertEquals(EventType.LOGOUT, AuditChainSink.type(AuditEvent.of(AuditEventType.TOKEN_REVOKED, "u-1", null,
+        assertEquals(EventType.LOGOUT, AuditChainSink.type(AuditEvent.of(TENANT, AuditEventType.TOKEN_REVOKED, "u-1", null,
                 AuditOutcome.SUCCESS, "logout", CLOCK)));
-        assertEquals(EventType.COPY_DOWNLOADED, AuditChainSink.type(AuditEvent.of(AuditEventType.DOWNLOAD, "u-1",
+        assertEquals(EventType.COPY_DOWNLOADED, AuditChainSink.type(AuditEvent.of(TENANT, AuditEventType.DOWNLOAD, "u-1",
                 "copy-1", AuditOutcome.SUCCESS, "download", CLOCK)));
     }
 
     @Test
     @DisplayName("Tous les types, avec ressource ou motif de longueur maximale, s'écrivent dans la chaîne")
     void everyTypeFits() {
-        AuditChainSink sink = new AuditChainSink(new AuditLog(new InMemoryAuditStore(), null, null));
+        AuditChainSink sink = new AuditChainSink(t -> new AuditLog(new InMemoryAuditStore(t), null, null));
         for (AuditEventType type : AuditEventType.values()) {
             for (AuditOutcome outcome : AuditOutcome.values()) {
-                assertDoesNotThrow(() -> sink.record(AuditEvent.of(type, "u-" + "x".repeat(62), "r".repeat(40),
+                assertDoesNotThrow(() -> sink.record(AuditEvent.of(TENANT, type, "u-" + "x".repeat(62), "r".repeat(40),
                         outcome, "m".repeat(32), CLOCK)), type.name());
-                assertDoesNotThrow(() -> sink.record(AuditEvent.of(type, null, null, outcome, "m".repeat(32), CLOCK)),
+                assertDoesNotThrow(() -> sink.record(AuditEvent.of(TENANT, type, null, null, outcome, "m".repeat(32), CLOCK)),
                         type.name());
             }
         }
@@ -151,7 +175,7 @@ class AuditAdaptersTest {
     void privilegeChangeRaisesA5() {
         InMemoryAlertSink alerts = new InMemoryAlertSink();
         AuditLog log = new AuditLog(new InMemoryAuditStore(), new AlertEngine(), alerts);
-        new AuditChainSink(log).record(AuditEvent.of(AuditEventType.PRIVILEGE_CHANGE, "u-admin", "u-7f3a9c",
+        new AuditChainSink(t -> log).record(AuditEvent.of(TENANT, AuditEventType.PRIVILEGE_CHANGE, "u-admin", "u-7f3a9c",
                 AuditOutcome.SUCCESS, "role_granted", CLOCK));
         assertEquals(1, alerts.alerts(AlertRule.A5).size());
         assertEquals(EventType.ALERT_RAISED, log.head().orElseThrow().event().type());
@@ -161,7 +185,7 @@ class AuditAdaptersTest {
     @DisplayName("Fichier DICOM à préambule exécutable : SUSPICIOUS_FILE audité, fichier rejeté")
     void dicomPreambleAudited() {
         Recording sink = new Recording();
-        DicomReader reader = new DicomReader(new DicomAuditAdapter(Optional.of(sink), "u-7f3a9c", CLOCK));
+        DicomReader reader = new DicomReader(new DicomAuditAdapter(Optional.of(sink), TENANT, "u-7f3a9c", CLOCK));
         DicomRejectedException e = assertThrows(DicomRejectedException.class,
                 () -> reader.read(new ByteArrayInputStream(polyglot()), polyglot().length));
         assertEquals(DicomRejectedException.Reason.SUSPICIOUS_PREAMBLE, e.reason());
@@ -171,12 +195,13 @@ class AuditAdaptersTest {
         assertEquals(AuditOutcome.FAILURE, ev.outcome());
         assertEquals("dicom_suspicious_preamble", ev.reason());
         assertEquals("u-7f3a9c", ev.actor());
+        assertEquals(TENANT, ev.tenant(), "chaîne du tenant de l'utilisateur qui importe");
     }
 
     @Test
     @DisplayName("Aucun journal disponible : l'événement DICOM fait rejeter le fichier (échec fermé)")
     void dicomWithoutAuditRejects() {
-        DicomAuditAdapter adapter = new DicomAuditAdapter(Optional.empty(), null, CLOCK);
+        DicomAuditAdapter adapter = new DicomAuditAdapter(Optional.empty(), TENANT, null, CLOCK);
         assertThrows(IllegalStateException.class, () -> adapter.record(DicomAuditSink.Event.DICOM_SUSPICIOUS_TEXT));
         DicomReader reader = new DicomReader(adapter);
         assertThrows(DicomRejectedException.class,
@@ -187,7 +212,7 @@ class AuditAdaptersTest {
     @DisplayName("Texte suspect : SUSPICIOUS_FILE, SUCCESS (fichier accepté et signalé), jamais la valeur")
     void dicomSuspiciousText() {
         Recording sink = new Recording();
-        new DicomAuditAdapter(Optional.of(sink), null, CLOCK).record(DicomAuditSink.Event.DICOM_SUSPICIOUS_TEXT);
+        new DicomAuditAdapter(Optional.of(sink), TENANT, null, CLOCK).record(DicomAuditSink.Event.DICOM_SUSPICIOUS_TEXT);
         AuditEvent ev = sink.events.get(0);
         assertEquals(AuditOutcome.SUCCESS, ev.outcome());
         assertEquals("dicom_suspicious_text", ev.reason());

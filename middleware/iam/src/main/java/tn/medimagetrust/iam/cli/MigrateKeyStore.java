@@ -6,6 +6,7 @@ import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.log.SafeLog;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
 import tn.medimagetrust.iam.keys.KeySchedule;
@@ -166,8 +167,8 @@ public final class MigrateKeyStore {
                 throw new IllegalStateException("Copie du magasin incomplète ou clés de signature modifiées");
             }
             for (String alias : added) {
-                audit.record(new AuditEvent(AuditEventType.KEY_ROTATION, now, "none", "system", alias,
-                        AuditOutcome.SUCCESS, REASON));
+                audit.record(new AuditEvent(TenantIds.PLATFORM, AuditEventType.KEY_ROTATION, now, "none",
+                        "system", alias, AuditOutcome.SUCCESS, REASON)); // clés de la plateforme
             }
             Files.move(copy, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             copy = null;

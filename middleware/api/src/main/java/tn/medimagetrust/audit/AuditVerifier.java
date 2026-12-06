@@ -87,7 +87,7 @@ public final class AuditVerifier {
         long headSeq = headOpt.get().seq();
 
         if (first.seq() == 1) {
-            if (!MessageDigest.isEqual(first.prevHash(), AuditChain.GENESIS)) {
+            if (!MessageDigest.isEqual(first.prevHash(), store.genesis())) {
                 problems.add(new Problem(ProblemKind.PREV_MISMATCH, 1, "genèse"));
                 return 0;
             }

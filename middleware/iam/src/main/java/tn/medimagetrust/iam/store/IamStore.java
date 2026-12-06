@@ -15,20 +15,47 @@ import java.util.UUID;
  * jour qui protègent contre le rejeu (pas TOTP, code de secours) sont conditionnelles et atomiques : deux requêtes
  * simultanées ne peuvent pas utiliser deux fois la même valeur. Les codes d'autorisation et les jetons de
  * rafraîchissement ne sont <b>pas</b> stockés (jetons sans état, {@code iam.oauth.GrantTokens}).</p>
+ *
+ * <p><b>Multi-tenant.</b> Chaque opération sur un compte ou un code de secours porte le tenant
+ * ({@code iam/db/003_iam_multi_tenant.sql}) : il vient du tenant choisi à la connexion, puis du {@code tid} d'un
+ * code, d'un jeton de rafraîchissement ou d'un jeton d'accès vérifié, jamais d'une autre donnée du client. Le
+ * magasin de production ouvre chaque transaction dans ce tenant (partitionnement Hibernate {@code @TenantId}, et
+ * sécurité au niveau des lignes de PostgreSQL) : un compte d'un autre tenant est introuvable.</p>
  */
 public interface IamStore {
 
+    // ----------------------------------------------------------------- tenants
+
+    /**
+     * Tenant du registre.
+     *
+     * @param id     identifiant
+     * @param name   nom
+     * @param active vrai si le statut est {@code active} (seul statut qui permet de se connecter)
+     */
+    record TenantInfo(UUID id, String name, boolean active) {
+    }
+
+    /** Tenant du registre, ou vide s'il n'existe pas. */
+    Optional<TenantInfo> findTenant(UUID id);
+
+    /** Création d'un tenant actif (outil d'administration seulement). */
+    void createTenant(UUID id, String name);
+
     // ----------------------------------------------------------------- comptes
 
-    Optional<Account> findAccountByLogin(String login);
+    Optional<Account> findAccountByLogin(UUID tenant, String login);
 
-    Optional<Account> findAccount(UUID id);
+    Optional<Account> findAccount(UUID tenant, UUID id);
 
-    /** Création (outil d'administration seulement : le rôle SQL d'iam n'a pas le droit INSERT sur account). */
+    /**
+     * Création (outil d'administration seulement : le rôle SQL d'iam n'a pas le droit INSERT sur account), dans le
+     * tenant {@link Account#tenant()}.
+     */
     void createAccount(Account account);
 
     /** Remplace l'état de ralentissement du compte (remise à zéro après un succès). */
-    void saveThrottle(UUID id, ThrottlePolicy.State state);
+    void saveThrottle(UUID tenant, UUID id, ThrottlePolicy.State state);
 
     /**
      * Enregistre un échec de connexion du compte, atomiquement : la ligne est verrouillée, l'état relu, le nouvel état
@@ -37,21 +64,21 @@ public interface IamStore {
      *
      * @return l'état écrit (vide si le compte n'existe pas)
      */
-    Optional<ThrottlePolicy.State> recordFailure(UUID id, Instant now);
+    Optional<ThrottlePolicy.State> recordFailure(UUID tenant, UUID id, Instant now);
 
-    void updatePassword(UUID id, String phc);
+    void updatePassword(UUID tenant, UUID id, String phc);
 
     /** Enregistre le pas TOTP accepté, seulement s'il est postérieur au dernier ; faux sinon (rejeu). */
-    boolean advanceTotpStep(UUID id, long step);
+    boolean advanceTotpStep(UUID tenant, UUID id, long step);
 
     /** Première connexion : confirme le TOTP créé avec le compte, avec le pas accepté ; faux si rejeu. */
-    boolean confirmTotp(UUID id, long step);
+    boolean confirmTotp(UUID tenant, UUID id, long step);
 
     /** Enrôlement : secret en attente (chiffré). */
-    void setPendingTotp(UUID id, byte[] sealed);
+    void setPendingTotp(UUID tenant, UUID id, byte[] sealed);
 
     /** Confirmation de l'enrôlement : le secret en attente devient le secret actif ; faux si l'attente a changé. */
-    boolean activatePendingTotp(UUID id, byte[] expectedPending, byte[] sealedForActive, long step);
+    boolean activatePendingTotp(UUID tenant, UUID id, byte[] expectedPending, byte[] sealedForActive, long step);
 
     // ----------------------------------------------------------------- codes de secours
 
@@ -60,10 +87,17 @@ public interface IamStore {
     }
 
     /** Remplace les codes de secours : les anciens sont marqués utilisés, les nouveaux insérés. */
-    void replaceRecoveryCodes(UUID accountId, List<String> phcs, Instant now);
+    void replaceRecoveryCodes(UUID tenant, UUID accountId, List<String> phcs, Instant now);
 
-    List<StoredRecoveryCode> unusedRecoveryCodes(UUID accountId);
+    /**
+     * Premiers codes de secours d'un compte neuf : insertion seule. C'est l'appel de l'outil d'administration, dont le
+     * rôle ({@code iam_admin}) a le droit {@code INSERT} sur {@code recovery_code}, pas {@code UPDATE} : il n'y a aucun
+     * ancien code à invalider.
+     */
+    void createRecoveryCodes(UUID tenant, UUID accountId, List<String> phcs);
+
+    List<StoredRecoveryCode> unusedRecoveryCodes(UUID tenant, UUID accountId);
 
     /** Marque le code utilisé s'il ne l'était pas (atomique) ; faux si déjà utilisé. */
-    boolean useRecoveryCode(long id, Instant now);
+    boolean useRecoveryCode(UUID tenant, long id, Instant now);
 }

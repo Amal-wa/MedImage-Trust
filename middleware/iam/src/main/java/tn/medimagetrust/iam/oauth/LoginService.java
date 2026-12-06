@@ -5,6 +5,7 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.mfa.RecoveryCodes;
 import tn.medimagetrust.iam.mfa.Totp;
 import tn.medimagetrust.iam.mfa.TotpSecretCipher;
@@ -57,6 +58,14 @@ import java.util.regex.Pattern;
  * recevable, le compte n'est pas en attente, le mot de passe et le second facteur sont justes, passe à l'accord.
  * Aucun retour anticipé ne saute une vérification. Seuls deux refus précèdent tout calcul, parce qu'ils ne dépendent
  * que de la requête et protègent contre le déni de service : adresse IP ralentie (429), longueur hors de 12 à 128.</p>
+ *
+ * <p><b>Tenant déclaré.</b> La connexion porte le tenant choisi (paramètre {@code tenant} de {@code /oauth/authorize}).
+ * Tenant absent, mal formé, inconnu, suspendu, ou plateforme : même chemin qu'un compte inconnu. Le compte est cherché
+ * quand même, dans le tenant plateforme, où aucun compte ne peut exister (contrainte SQL) ; Argon2id est calculé sur
+ * l'entrée factice, l'échec compte pour l'adresse IP et pour la paire « tenant déclaré, identifiant », et la réponse est
+ * le même refus générique (aucune énumération des tenants). Un compte d'un autre tenant est introuvable : le compte
+ * n'est cherché que dans le tenant déclaré. Le tenant d'une ré-authentification est le {@code tid} du jeton vérifié ;
+ * suspendu, il est refusé de la même façon.</p>
  *
  * <p><b>Requête non recevable</b> (client, {@code redirect_uri} ou PKCE invalides, décidé par l'appelant) : même
  * calcul, refus générique, aucun second facteur consommé, aucun compteur du compte modifié ; échec pour l'adresse
@@ -116,15 +125,17 @@ public final class LoginService {
     /**
      * Connexion par identifiant, pour une requête recevable.
      *
-     * @see #login(String, String, String, String, String, boolean)
+     * @see #login(String, String, String, String, String, String, boolean)
      */
-    public Result login(String login, String password, String totp, String recoveryCode, String clientIp) {
-        return login(login, password, totp, recoveryCode, clientIp, true);
+    public Result login(String tenant, String login, String password, String totp, String recoveryCode,
+                        String clientIp) {
+        return login(tenant, login, password, totp, recoveryCode, clientIp, true);
     }
 
     /**
      * Connexion par identifiant.
      *
+     * @param tenant         tenant déclaré (identifiant canonique), tel que reçu
      * @param login          identifiant de connexion
      * @param password       mot de passe saisi (en clair, protégé par TLS)
      * @param totp           code TOTP à 6 chiffres, ou null
@@ -133,8 +144,8 @@ public final class LoginService {
      * @param admissible     vrai si la requête OAuth qui porte la connexion est valide (client, {@code redirect_uri},
      *                       PKCE) ; faux : même calcul, puis refus
      */
-    public Result login(String login, String password, String totp, String recoveryCode, String clientIp,
-                        boolean admissible) {
+    public Result login(String tenant, String login, String password, String totp, String recoveryCode,
+                        String clientIp, boolean admissible) {
         Instant now = clock.instant();
         Optional<Duration> ipWait = throttle.waitRemaining(ThrottleStore.Scope.IP, clientIp, now);
         if (ipWait.isPresent()) {
@@ -145,16 +156,24 @@ public final class LoginService {
             return badLength(clientIp, now); // ne dépend que de la saisie : refus sans Argon2id (décision documentée)
         }
         try {
+            Optional<UUID> known = activeTenant(TenantIds.parse(tenant));
+            // Tenant refusé : recherche dans la plateforme, où aucun compte n'existe (même chemin qu'un compte inconnu).
+            UUID searched = known.orElse(TenantIds.PLATFORM);
             String wellFormed = login != null && LOGIN.matcher(login).matches() ? login : NO_LOGIN;
-            Optional<Account> account = store.findAccountByLogin(wellFormed); // toujours cherché
-            return decide(account, String.valueOf(login), input, totp, recoveryCode, clientIp, now, admissible);
+            Optional<Account> account = store.findAccountByLogin(searched, wellFormed); // toujours cherché
+            return decide(searched, account, String.valueOf(tenant) + "/" + login, input, totp, recoveryCode,
+                    clientIp, now, admissible);
         } finally {
             Arrays.fill(input, (byte) 0);
         }
     }
 
-    /** Ré-authentification d'un compte déjà identifié par son jeton ({@code POST /reauth}). */
-    public Result reauthenticate(UUID accountId, String password, String totp, String recoveryCode,
+    /**
+     * Ré-authentification d'un compte déjà identifié par son jeton ({@code POST /reauth}).
+     *
+     * @param tenant tenant du jeton vérifié ({@code tid})
+     */
+    public Result reauthenticate(UUID tenant, UUID accountId, String password, String totp, String recoveryCode,
                                  String clientIp) {
         Instant now = clock.instant();
         Optional<Duration> ipWait = throttle.waitRemaining(ThrottleStore.Scope.IP, clientIp, now);
@@ -166,17 +185,28 @@ public final class LoginService {
             return badLength(clientIp, now);
         }
         try {
-            Optional<Account> account = store.findAccount(accountId);
-            return decide(account, accountId.toString(), input, totp, recoveryCode, clientIp, now, true);
+            Optional<UUID> known = activeTenant(Optional.ofNullable(tenant));
+            UUID searched = known.orElse(TenantIds.PLATFORM);
+            Optional<Account> account = store.findAccount(searched, accountId);
+            return decide(searched, account, tenant + "/" + accountId, input, totp, recoveryCode, clientIp, now,
+                    true);
         } finally {
             Arrays.fill(input, (byte) 0);
         }
     }
 
+    /** Tenant du registre, s'il existe et est actif ; vide sinon (inconnu, suspendu, plateforme, absent). */
+    private Optional<UUID> activeTenant(Optional<UUID> declared) {
+        return declared.filter(t -> !TenantIds.PLATFORM.equals(t))
+                .flatMap(store::findTenant)
+                .filter(IamStore.TenantInfo::active)
+                .map(IamStore.TenantInfo::id);
+    }
+
     /** Longueur hors de 12 à 128 : refus générique, sans Argon2id ni recherche du compte ; échec pour l'IP. */
     private Result badLength(String clientIp, Instant now) {
         throttle.failure(ThrottleStore.Scope.IP, clientIp, now);
-        record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
+        record(TenantIds.PLATFORM, AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
         return new Result.Refused();
     }
 
@@ -184,9 +214,10 @@ public final class LoginService {
      * Décision unique, à refus par défaut. Toutes les vérifications sont faites (Argon2id une fois, sur le compte ou
      * sur une entrée factice) ; seul le chemin où tout est valide passe à l'accord.
      */
-    private Result decide(Optional<Account> found, String login, byte[] input, String totp, String recoveryCode,
-                          String clientIp, Instant now, boolean admissible) {
-        Account account = found.orElse(null);
+    private Result decide(UUID tenant, Optional<Account> found, String login, byte[] input, String totp,
+                          String recoveryCode, String clientIp, Instant now, boolean admissible) {
+        // Un compte d'un autre tenant ne peut pas être rendu par le magasin ; contrôle redondant, à refus.
+        Account account = found.filter(a -> a.tenant().equals(tenant)).orElse(null);
         // Un seul Argon2id : PHC du compte, ou PHC nul (compte inconnu) qui calcule l'entrée factice au même coût.
         PasswordHasher.Verification v = hasher.verify(input, account == null ? null : account.passwordPhc());
         boolean waiting = account != null && ThrottlePolicy.waitRemaining(account.throttle(), now).isPresent();
@@ -201,32 +232,32 @@ public final class LoginService {
             if (v.needsRehash()) {
                 // Paramètres stockés plus faibles que les paramètres courants : condensat recalculé (seul moment où
                 // le serveur dispose du mot de passe).
-                store.updatePassword(account.id(), hasher.hash(input));
+                store.updatePassword(tenant, account.id(), hasher.hash(input));
             }
-            store.saveThrottle(account.id(), ThrottlePolicy.onSuccess());
+            store.saveThrottle(tenant, account.id(), ThrottlePolicy.onSuccess());
             throttle.success(ThrottleStore.Scope.IP, clientIp);
-            boolean written = record(AuditEventType.LOGIN_SUCCESS, account.id().toString(), AuditOutcome.SUCCESS,
+            boolean written = record(tenant, AuditEventType.LOGIN_SUCCESS, account.id().toString(), AuditOutcome.SUCCESS,
                     "amr_" + String.join("_", amr));
             decision = written ? new Result.Success(account, now, amr) : new Result.Unavailable();
         } else {
             throttle.failure(ThrottleStore.Scope.IP, clientIp, now);
             String actor = account == null ? null : account.id().toString();
             if (!admissible) {
-                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "invalid_request");
+                record(tenant, AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "invalid_request");
             } else if (account == null) {
                 String key = loginKey(login);
                 if (throttle.waitRemaining(ThrottleStore.Scope.LOGIN, key, now).isEmpty()) {
                     throttle.failure(ThrottleStore.Scope.LOGIN, key, now);
                 }
-                record(AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
+                record(tenant, AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
             } else if (waiting) {
-                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "throttled");
+                record(tenant, AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "throttled");
             } else if (!passwordOk) {
-                store.recordFailure(account.id(), now); // atomique : ligne du compte verrouillée
-                record(AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "bad_credentials");
+                store.recordFailure(tenant, account.id(), now); // atomique : ligne du compte verrouillée
+                record(tenant, AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "bad_credentials");
             } else {
-                store.recordFailure(account.id(), now);
-                record(AuditEventType.MFA_FAILURE, actor, AuditOutcome.FAILURE, "mfa_refused");
+                store.recordFailure(tenant, account.id(), now);
+                record(tenant, AuditEventType.MFA_FAILURE, actor, AuditOutcome.FAILURE, "mfa_refused");
             }
         }
         return decision;
@@ -246,8 +277,8 @@ public final class LoginService {
                     return null;
                 }
                 boolean recorded = account.totpConfirmed()
-                        ? store.advanceTotpStep(account.id(), step.getAsLong())
-                        : store.confirmTotp(account.id(), step.getAsLong());
+                        ? store.advanceTotpStep(account.tenant(), account.id(), step.getAsLong())
+                        : store.confirmTotp(account.tenant(), account.id(), step.getAsLong());
                 return recorded ? AMR_TOTP : null;
             } finally {
                 Arrays.fill(secret, (byte) 0);
@@ -259,19 +290,23 @@ public final class LoginService {
         }
         byte[] codeInput = RecoveryCodes.hashInput(code);
         long matched = -1;
-        for (IamStore.StoredRecoveryCode stored : store.unusedRecoveryCodes(account.id())) {
+        for (IamStore.StoredRecoveryCode stored : store.unusedRecoveryCodes(account.tenant(), account.id())) {
             if (hasher.verify(codeInput, stored.phc()).matches()) {
                 matched = stored.id();
             }
         }
-        return matched >= 0 && store.useRecoveryCode(matched, now) ? AMR_RECOVERY : null;
+        return matched >= 0 && store.useRecoveryCode(account.tenant(), matched, now) ? AMR_RECOVERY : null;
     }
 
-    private boolean record(AuditEventType type, String actor, AuditOutcome outcome, String reason) {
-        return Audit.record(audit.get(), AuditEvent.of(type, actor, null, outcome, reason, clock));
+    /** Événement dans la chaîne du tenant (plateforme si le tenant déclaré a été refusé). */
+    private boolean record(UUID tenant, AuditEventType type, String actor, AuditOutcome outcome, String reason) {
+        return Audit.record(audit.get(), AuditEvent.of(tenant, type, actor, null, outcome, reason, clock));
     }
 
-    /** Clé de ralentissement d'un identifiant inconnu : SHA-256 hexadécimal (l'identifiant n'est pas gardé). */
+    /**
+     * Clé de ralentissement d'un identifiant inconnu : SHA-256 hexadécimal de « tenant déclaré/identifiant »
+     * (ni l'un ni l'autre n'est gardé).
+     */
     private static String loginKey(String login) {
         try {
             byte[] h = MessageDigest.getInstance("SHA-256")

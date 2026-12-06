@@ -79,6 +79,8 @@ class PostgresInterchangeabilityTest {
     private static Instance a;
     private static Instance b;
     private static RepositoryIamStore admin;
+    /** Tenant des comptes : le tenant par défaut créé par la migration. */
+    private static UUID tenant;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final PasswordHasher.Params PARAMS = new PasswordHasher.Params(1024, 1, 1);
 
@@ -102,6 +104,7 @@ class PostgresInterchangeabilityTest {
         apiUnit = IamPersistence.open("revocation", IamPersistence.REVOCATION_ENTITIES, db.jdbcUrl(), db.user("api"),
                 db.password(), pool);
         admin = new RepositoryIamStore(() -> adminUnit);
+        tenant = db.defaultTenant();
 
         byte[] r = new byte[24];
         RANDOM.nextBytes(r);
@@ -189,7 +192,7 @@ class PostgresInterchangeabilityTest {
         char[] password = UUID.randomUUID().toString().toCharArray();
         byte[] secret = Totp.newSecret(RANDOM);
         String phc = a.hasher().hash(PasswordPolicy.hashInput(CharBuffer.wrap(password)));
-        admin.createAccount(new Account(id, login, phc, a.cipher().seal(id, secret), false, null, 0,
+        admin.createAccount(new Account(tenant, id, login, phc, a.cipher().seal(id, secret), false, null, 0,
                 List.of("clinicien"), "H1", ThrottlePolicy.State.CLEAR));
         return new Created(login, password, secret);
     }
@@ -204,7 +207,7 @@ class PostgresInterchangeabilityTest {
                                                                String verifier) {
         return TestSupport.form("response_type", "code", "client_id", "pwa", "redirect_uri", REDIRECT, "state",
                 "etat-" + UUID.randomUUID(), "code_challenge", Pkce.challengeOf(verifier), "code_challenge_method",
-                "S256", "username", login, "password", password, "totp", totp);
+                "S256", "tenant", tenant.toString(), "username", login, "password", password, "totp", totp);
     }
 
     private static String code(Instance i, Created c, String verifier, String ip) {

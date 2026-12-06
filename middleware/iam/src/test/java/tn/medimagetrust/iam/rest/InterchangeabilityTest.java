@@ -66,7 +66,7 @@ class InterchangeabilityTest {
         assertNotSame(a.components.services().orElseThrow().oauth(), b.components.services().orElseThrow().oauth());
         assertNotSame(a.hasher, b.hasher);
         assertNotSame(a.cipher, b.cipher);
-        assertTrue(b.store.findAccountByLogin(alice.login()).isPresent(), "compte créé sur A, vu par B");
+        assertTrue(b.store.findAccountByLogin(b.tenant, alice.login()).isPresent(), "compte créé sur A, vu par B");
     }
 
     @Test
@@ -165,9 +165,9 @@ class InterchangeabilityTest {
             IamFixture f = i % 2 == 0 ? a : b;
             wrongPassword(i % 2 == 0 ? oauthA : oauthB, f, alice.login(), freshIp());
         }
-        assertTrue(a.store.findAccount(alice.id()).orElseThrow().throttle().lockedUntil() != null,
+        assertTrue(a.store.findAccount(alice.tenant(), alice.id()).orElseThrow().throttle().lockedUntil() != null,
                 "5 échecs du compte répartis sur A et B : attente imposée");
-        Response lockedOnB = oauthB.authorize(form(alice.login(), alice.passwordText(), b.totpNow(alice),
+        Response lockedOnB = oauthB.authorize(form(b.tenant, alice.login(), alice.passwordText(), b.totpNow(alice),
                 Pkce.challengeOf(verifier())), TestSupport.connection(freshIp()));
         assertEquals(reference.getEntity(), lockedOnB.getEntity(), "bon mot de passe refusé sur B pendant l'attente");
         a.clock.advance(Duration.ofSeconds(61));
@@ -187,21 +187,24 @@ class InterchangeabilityTest {
         return Base64Url.encode(r);
     }
 
-    private static MultivaluedMap<String, String> form(String login, String password, String totp, String challenge) {
+    private static MultivaluedMap<String, String> form(UUID tenant, String login, String password, String totp,
+                                                       String challenge) {
         return TestSupport.form("response_type", "code", "client_id", IamFixture.CLIENT_ID, "redirect_uri",
                 IamFixture.REDIRECT, "state", "etat-" + UUID.randomUUID(), "code_challenge", challenge,
-                "code_challenge_method", "S256", "username", login, "password", password, "totp", totp);
+                "code_challenge_method", "S256", "tenant", tenant.toString(), "username", login, "password", password,
+                "totp", totp);
     }
 
     private static Response authorize(OAuthResource o, IamFixture f, IamFixture.TestAccount acc, String verifier) {
-        Response r = o.authorize(form(acc.login(), acc.passwordText(), f.totpNow(acc), Pkce.challengeOf(verifier)),
+        Response r = o.authorize(form(acc.tenant(), acc.login(), acc.passwordText(), f.totpNow(acc),
+                Pkce.challengeOf(verifier)),
                 TestSupport.connection(freshIp()));
         f.clock.advance(Duration.ofSeconds(30)); // pas TOTP suivant pour la connexion d'après
         return r;
     }
 
     private static Response wrongPassword(OAuthResource o, IamFixture f, String login, String ip) {
-        return o.authorize(form(login, f.randomPasswordText(), "000000", Pkce.challengeOf(verifier())),
+        return o.authorize(form(f.tenant, login, f.randomPasswordText(), "000000", Pkce.challengeOf(verifier())),
                 TestSupport.connection(ip));
     }
 

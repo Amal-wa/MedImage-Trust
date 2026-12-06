@@ -12,12 +12,14 @@ import java.lang.annotation.Target;
  *
  * <p>Deux formes seulement :</p>
  * <pre>
- * &#64;RequireAttribute(name = "etab", source = PATH_PARAM, param = "etab")  // établissement du jeton = paramètre
+ * &#64;RequireAttribute(name = "etab", source = PATH_PARAM, param = "etab")  // tenant (tid) du jeton = paramètre
  * &#64;RequireAttribute(name = "amr", equals = "otp")                       // second facteur utilisé
  * </pre>
  *
  * <ul>
- *   <li>{@code etab} désigne une ressource : un refus répond <b>404</b> uniforme (on ne révèle pas qu'elle existe).</li>
+ *   <li>{@code etab} désigne une ressource d'un établissement, c'est-à-dire d'un tenant : le paramètre de chemin doit
+ *       être égal au {@code tid} du jeton vérifié ; un refus répond <b>404</b> uniforme (on ne révèle pas qu'elle
+ *       existe dans un autre tenant).</li>
  *   <li>{@code amr} est un attribut d'identité : un refus répond <b>403</b>.</li>
  * </ul>
  *

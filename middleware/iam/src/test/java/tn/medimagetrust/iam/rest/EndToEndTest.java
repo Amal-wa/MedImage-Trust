@@ -90,7 +90,8 @@ class EndToEndTest {
                                String method, String ip) {
         MultivaluedMap<String, String> form = TestSupport.form("response_type", "code", "client_id",
                 IamFixture.CLIENT_ID, "redirect_uri", redirect, "state", state(), "code_challenge", challenge,
-                "code_challenge_method", method, "username", login, "password", password, "totp", totp);
+                "code_challenge_method", method, "tenant", f.tenant.toString(), "username", login, "password", password,
+                "totp", totp);
         return oauth.authorize(form, TestSupport.connection(ip));
     }
 
@@ -498,8 +499,8 @@ class EndToEndTest {
         String recovery = alice.recoveryCodes().get(3);
         MultivaluedMap<String, String> form = TestSupport.form("response_type", "code", "client_id",
                 IamFixture.CLIENT_ID, "redirect_uri", IamFixture.REDIRECT, "state", state(), "code_challenge",
-                Pkce.challengeOf(verifier()), "code_challenge_method", "S256", "username", alice.login(),
-                "password", alice.passwordText(), "recovery_code", recovery);
+                Pkce.challengeOf(verifier()), "code_challenge_method", "S256", "tenant", alice.tenant().toString(),
+                "username", alice.login(), "password", alice.passwordText(), "recovery_code", recovery);
         assertEquals(303, oauth.authorize(form, TestSupport.connection(freshIp())).getStatus());
         Response again = oauth.authorize(form, TestSupport.connection(freshIp()));
         assertEquals("{\"error\":\"access_denied\"}", again.getEntity(), "code de secours réutilisé");
@@ -529,7 +530,7 @@ class EndToEndTest {
     /** Jeton valide maintenant (mêmes revendications), signé par la paire donnée. */
     private String sign(AccessTokenClaims c, KeyPair kp) {
         Instant now = f.clock.instant();
-        AccessTokenClaims fresh = new AccessTokenClaims(c.iss(), c.sub(), c.aud(), now, now,
+        AccessTokenClaims fresh = new AccessTokenClaims(c.iss(), c.sub(), c.tid(), c.aud(), now, now,
                 now.plus(Duration.ofMinutes(5)), "jti-" + UUID.randomUUID().toString().substring(0, 18), c.roles(),
                 c.authTime(), c.amr(), c.fph(), c.etab());
         return PasetoV4Public.sign(fresh.toJson(), new Footer(Paserk.k4Pid(kp.getPublic())).toBytes(),

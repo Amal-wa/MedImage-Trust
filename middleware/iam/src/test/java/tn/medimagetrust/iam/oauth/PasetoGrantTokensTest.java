@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PasetoGrantTokensTest {
 
     private static final Instant T0 = Instant.parse("2026-12-01T10:00:00Z");
+    /** Tenant d'établissement (UUID canonique). */
+    private static final String TID = "6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04";
     private static final String CLIENT = "pwa";
     private static final String REDIRECT = "https://www.medimage.test/connexion/retour";
 
@@ -57,11 +59,11 @@ class PasetoGrantTokensTest {
     @Test
     @DisplayName("Aller-retour : revendications retrouvées (tid, sub, client_id, redirect_uri, code_challenge, jti, fam)")
     void roundTrip() {
-        GrantTokens.Code c = code(Tenant.DEFAULT);
+        GrantTokens.Code c = code(TID);
         String token = grants.sealCode(c);
         assertTrue(token.startsWith("v4.local."));
         assertEquals(c, grants.openCode(token, CLIENT, REDIRECT).orElseThrow());
-        GrantTokens.Refresh r = refresh(Tenant.DEFAULT);
+        GrantTokens.Refresh r = refresh(TID);
         assertEquals(r, grants.openRefresh(grants.sealRefresh(r)).orElseThrow());
         assertNotEquals(grants.sealCode(c), token, "nonce aléatoire : deux chiffrements différents");
     }
@@ -69,7 +71,7 @@ class PasetoGrantTokensTest {
     @Test
     @DisplayName("Chiffré : ni le compte, ni la redirect_uri, ni le défi PKCE ne sont lisibles dans le jeton")
     void confidential() {
-        GrantTokens.Code c = code(Tenant.DEFAULT);
+        GrantTokens.Code c = code(TID);
         String token = grants.sealCode(c);
         String body = new String(Base64Url.decode(token.substring("v4.local.".length()).split("\\.")[0]),
                 StandardCharsets.ISO_8859_1);
@@ -81,36 +83,42 @@ class PasetoGrantTokensTest {
     @Test
     @DisplayName("Assertion implicite : autre client ou autre redirect_uri → illisible")
     void boundToClientAndRedirect() {
-        String token = grants.sealCode(code(Tenant.DEFAULT));
+        String token = grants.sealCode(code(TID));
         assertTrue(grants.openCode(token, "autre", REDIRECT).isEmpty());
         assertTrue(grants.openCode(token, CLIENT, REDIRECT + "/").isEmpty());
         assertTrue(grants.openCode(token, CLIENT, "https://www.medimage.test/autre").isEmpty());
         assertTrue(grants.openCode(token, null, REDIRECT).isEmpty());
         PasetoGrantTokens otherClient = new PasetoGrantTokens(keys, "autre", clock, random);
-        assertTrue(otherClient.openRefresh(grants.sealRefresh(refresh(Tenant.DEFAULT))).isEmpty(),
+        assertTrue(otherClient.openRefresh(grants.sealRefresh(refresh(TID))).isEmpty(),
                 "jeton de rafraîchissement lié au client enregistré");
     }
 
     @Test
     @DisplayName("Types séparés : un code n'est pas un jeton de rafraîchissement, ni l'inverse")
     void noTypeConfusion() {
-        String code = grants.sealCode(code(Tenant.DEFAULT));
-        String refresh = grants.sealRefresh(refresh(Tenant.DEFAULT));
+        String code = grants.sealCode(code(TID));
+        String refresh = grants.sealRefresh(refresh(TID));
         assertTrue(grants.openRefresh(code).isEmpty());
         assertTrue(grants.openCode(refresh, CLIENT, REDIRECT).isEmpty());
     }
 
     @Test
-    @DisplayName("Tenant : seul le tenant par défaut est accepté (phase 3 : multi-tenant)")
-    void defaultTenantOnly() {
-        assertTrue(grants.openCode(grants.sealCode(code("autre-tenant")), CLIENT, REDIRECT).isEmpty());
-        assertTrue(grants.openRefresh(grants.sealRefresh(refresh("autre-tenant"))).isEmpty());
+    @DisplayName("Tenant : seul un UUID canonique d'établissement est accepté ; « default » (phase 2), plateforme, "
+            + "majuscules et texte libre refusés")
+    void tenantOnly() {
+        for (String tid : new String[] {Tenant.DEFAULT, "autre-tenant", "00000000-0000-0000-0000-000000000000",
+                TID.toUpperCase(java.util.Locale.ROOT), "", "{" + TID + "}"}) {
+            assertTrue(grants.openCode(grants.sealCode(code(tid)), CLIENT, REDIRECT).isEmpty(), tid);
+            assertTrue(grants.openRefresh(grants.sealRefresh(refresh(tid))).isEmpty(), tid);
+        }
+        String other = "0b7e5c2d-1a3f-4e6b-8c9d-2f4a6b8c0d1e";
+        assertEquals(other, grants.openRefresh(grants.sealRefresh(refresh(other))).orElseThrow().tid());
     }
 
     @Test
     @DisplayName("Altération : chaque caractère du corps, le pied, l'en-tête → illisible ; jamais d'exception")
     void tampering() {
-        String token = grants.sealRefresh(refresh(Tenant.DEFAULT));
+        String token = grants.sealRefresh(refresh(TID));
         int dot = token.lastIndexOf('.');
         for (int i = "v4.local.".length(); i < dot; i += 7) {
             char ch = token.charAt(i);
@@ -129,12 +137,12 @@ class PasetoGrantTokensTest {
     @DisplayName("Clés : autre magasin → illisible ; rotation : l'ancienne clé lit encore 8 h 05, puis plus")
     void keys() {
         TestSigningKeyProvider other = new TestSigningKeyProvider(T0.minus(Duration.ofDays(1)));
-        String token = grants.sealRefresh(refresh(Tenant.DEFAULT));
+        String token = grants.sealRefresh(refresh(TID));
         assertTrue(new PasetoGrantTokens(other, CLIENT, clock, random).openRefresh(token).isEmpty(), "autre clé");
 
         String newKey = keys.addLocalKey(T0.plus(Duration.ofMinutes(1)));
         clock.set(T0.plus(Duration.ofMinutes(1)));
-        String newer = grants.sealRefresh(refresh(Tenant.DEFAULT));
+        String newer = grants.sealRefresh(refresh(TID));
         assertTrue(newer.endsWith(Base64Url.encode(("{\"kid\":\"" + newKey + "\"}").getBytes(StandardCharsets.UTF_8))),
                 "nouvelle clé utilisée dès son activation");
         assertTrue(grants.openRefresh(token).isPresent(), "ancienne clé encore acceptée");

@@ -28,8 +28,10 @@ import java.util.Locale;
  *   <li>sinon, les tests sont <b>sautés avec un message</b> (jamais réussis en silence).</li>
  * </ul>
  *
- * <p>Chaque classe de test a sa base neuve ({@code api/db/001_audit_log.sql}, {@code iam/db/001_iam.sql} puis
- * {@code iam/db/002_iam_stateless.sql}) et ses
+ * <p>Chaque classe de test a sa base neuve ({@code api/db/001_audit_log.sql}, {@code iam/db/001_iam.sql},
+ * {@code iam/db/002_iam_stateless.sql}, {@code api/db/002_audit_log_multi_tenant.sql} puis
+ * {@code iam/db/003_iam_multi_tenant.sql} : registre des tenants, colonnes {@code tenant_id}, sécurité au niveau des
+ * lignes) et ses
  * comptes de connexion, membres des rôles du schéma, avec des mots de passe tirés à l'exécution.</p>
  */
 public final class PostgresSupport implements AutoCloseable {
@@ -57,13 +59,15 @@ public final class PostgresSupport implements AutoCloseable {
         this.database = "medimage_it_" + suffix;
         try (Connection c = DriverManager.getConnection(adminUrl, adminUser, adminPassword);
              Statement st = c.createStatement()) {
-            st.execute("CREATE DATABASE " + database);
+            st.execute(serverQuoted(c, "CREATE DATABASE %I", database));
         }
         try (Connection c = DriverManager.getConnection(urlFor(database), adminUser, adminPassword);
              Statement st = c.createStatement()) {
             st.execute(read(Path.of("..", "api", "db", "001_audit_log.sql")));
             st.execute(read(Path.of("db", "001_iam.sql")));
             st.execute(read(Path.of("db", "002_iam_stateless.sql")));
+            st.execute(read(Path.of("..", "api", "db", "002_audit_log_multi_tenant.sql")));
+            st.execute(read(Path.of("db", "003_iam_multi_tenant.sql")));
             String[] prefixes = {"iam", "api", "admin", "aucun"};
             String[][] memberOf = {{"iam_app", "app_role"}, {"revocation_reader"}, {"iam_admin"}, {}};
             for (int i = 0; i < prefixes.length; i++) {
@@ -72,6 +76,24 @@ public final class PostgresSupport implements AutoCloseable {
                 for (String member : memberOf[i]) {
                     grantRole(c, member, name);
                 }
+            }
+        }
+    }
+
+    /**
+     * Commande dont l'identifiant est cité par le serveur ({@code format} avec {@code %I}) : modèle constant et
+     * identifiant passent en paramètres liés, aucun identifiant n'entre dans le texte SQL côté client.
+     * Sert aux commandes interdites dans un bloc {@code DO} ({@code CREATE DATABASE}, {@code DROP DATABASE}).
+     */
+    private static String serverQuoted(Connection c, String template, String identifier) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT format(?::text, ?::text)")) {
+            ps.setString(1, template);
+            ps.setString(2, identifier);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new SQLException("format() sans résultat");
+                }
+                return rs.getString(1);
             }
         }
     }
@@ -177,6 +199,15 @@ public final class PostgresSupport implements AutoCloseable {
         return rolePassword;
     }
 
+    /** Tenant par défaut créé par la migration (celui des données de la phase 2). */
+    public java.util.UUID defaultTenant() throws SQLException {
+        try (Connection c = admin(); Statement st = c.createStatement();
+             java.sql.ResultSet rs = st.executeQuery("SELECT id FROM tenant WHERE legacy_default")) {
+            rs.next();
+            return rs.getObject(1, java.util.UUID.class);
+        }
+    }
+
     /** Connexion superutilisateur à la base de test (contrôles). */
     public Connection admin() throws SQLException {
         return DriverManager.getConnection(urlFor(database), adminUser, adminPassword);
@@ -186,9 +217,9 @@ public final class PostgresSupport implements AutoCloseable {
     public void close() throws SQLException {
         try (Connection c = DriverManager.getConnection(adminUrl, adminUser, adminPassword);
              Statement st = c.createStatement()) {
-            st.execute("DROP DATABASE IF EXISTS " + database + " WITH (FORCE)");
+            st.execute(serverQuoted(c, "DROP DATABASE IF EXISTS %I WITH (FORCE)", database));
             for (String role : new String[] {"iam", "api", "admin", "aucun"}) {
-                st.execute("DROP ROLE IF EXISTS " + role + "_it_" + suffix);
+                st.execute(serverQuoted(c, "DROP ROLE IF EXISTS %I", role + "_it_" + suffix));
             }
         }
     }

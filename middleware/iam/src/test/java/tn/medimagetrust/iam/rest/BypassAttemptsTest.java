@@ -81,6 +81,7 @@ class BypassAttemptsTest {
         l.add(new String[] {"state", "etat-" + UUID.randomUUID()});
         l.add(new String[] {"code_challenge", Pkce.challengeOf(verifier)});
         l.add(new String[] {"code_challenge_method", "S256"});
+        l.add(new String[] {"tenant", a.tenant().toString()});
         l.add(new String[] {"username", a.login()});
         l.add(new String[] {"password", a.passwordText()});
         l.add(new String[] {"totp", f.totpNow(a)});

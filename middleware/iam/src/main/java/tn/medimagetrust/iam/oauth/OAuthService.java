@@ -7,6 +7,7 @@ import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.TokenRevocationList;
 import tn.medimagetrust.common.security.UsedTokenList;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.common.token.AccessTokenClaims;
 import tn.medimagetrust.common.token.AccessTokenVerifier;
 import tn.medimagetrust.common.token.InvalidTokenException;
@@ -46,6 +47,13 @@ import java.util.stream.Stream;
  *   <li>Erreurs au format RFC 6749 §5.2, sans détail qui distingue les causes d'un même refus.</li>
  * </ul>
  *
+ * <p><b>Multi-tenant.</b> Le tenant d'une connexion est le paramètre {@code tenant} de {@code /oauth/authorize}
+ * (vérifié par {@link LoginService} : inconnu, suspendu ou compte d'un autre tenant donnent le même refus générique).
+ * Ensuite il vient seulement du {@code tid} authentifié : celui du code, du jeton de rafraîchissement ou du jeton
+ * d'accès, jamais d'un autre paramètre. Usage unique, familles et révocations sont propres au tenant (clé
+ * {@code (tenant_id, jti)} de {@code revoked_token}) ; le tenant doit encore être actif à l'échange, au
+ * rafraîchissement et à la ré-authentification.</p>
+ *
  * <p><b>Décision à refus par défaut</b> (comme {@code AuthenticationFilter} de core). Chaque point d'entrée calcule
  * tous ses contrôles, sans retour anticipé qui en saute un, puis une seule variable de décision, initialisée au
  * refus. Seul le chemin où tout est valide la passe à l'accord ; le code ou les jetons ne sont émis qu'ensuite, hors
@@ -65,7 +73,7 @@ public final class OAuthService {
 
     /** Paramètres de {@code POST /oauth/authorize}. */
     public record AuthorizeRequest(String responseType, String clientId, String redirectUri, String state,
-                                   String codeChallenge, String codeChallengeMethod, String login,
+                                   String codeChallenge, String codeChallengeMethod, String tenant, String login,
                                    String password, String totp, String recoveryCode) {
         @Override
         public String toString() {
@@ -181,8 +189,8 @@ public final class OAuthService {
         boolean stateOk = r.state() != null && STATE.matcher(r.state()).matches();
         boolean admissible = clientOk & redirect.isPresent() & pkceOk & stateOk;
 
-        LoginService.Result result = login.login(r.login(), r.password(), r.totp(), r.recoveryCode(), clientIp,
-                admissible);
+        LoginService.Result result = login.login(r.tenant(), r.login(), r.password(), r.totp(), r.recoveryCode(),
+                clientIp, admissible);
 
         CodeDecision decision = new CodeDecision.Refuse(new AuthorizeResult.Error(OAuthError.ACCESS_DENIED));
         switch (result) {
@@ -209,7 +217,8 @@ public final class OAuthService {
     private AuthorizeResult issueCode(CodeDecision.Grant g, AuthorizeRequest r) {
         LoginService.Result.Success s = g.login();
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-        String code = grants.sealCode(new GrantTokens.Code(Tenant.DEFAULT, s.account().id(), settings.clientId(),
+        String code = grants.sealCode(new GrantTokens.Code(s.account().tenant().toString(), s.account().id(),
+                settings.clientId(),
                 g.redirectUri(), r.codeChallenge(), issuer.randomId(16), issuer.randomId(16), s.authTime(), s.amr(),
                 now, now.plus(CODE_TTL)));
         return new AuthorizeResult.Redirect(g.redirectUri() + (g.redirectUri().contains("?") ? "&" : "?")
@@ -237,26 +246,31 @@ public final class OAuthService {
     public TokenResult exchange(String clientId, String code, String redirectUri, String codeVerifier) {
         Instant now = clock.instant();
         boolean clientOk = settings.clientId().equals(clientId);
-        Optional<GrantTokens.Code> opened = grants.openCode(code, clientId, redirectUri);
+        // Tenant : seulement celui du code authentique (tid contrôlé à l'ouverture).
+        Optional<GrantTokens.Code> opened = grants.openCode(code, clientId, redirectUri)
+                .filter(c -> TenantIds.isTenant(c.tid()));
+        UUID tenant = opened.map(c -> UUID.fromString(c.tid())).orElse(null);
         // Usage unique : inscrit avant toute autre vérification (jamais sauté pour un code authentique).
-        boolean fresh = opened.isPresent() && used.markUsed(opened.get().jti(), opened.get().exp());
+        boolean fresh = opened.isPresent() && used.markUsed(tenant, opened.get().jti(), opened.get().exp());
 
         TokenDecision decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_GRANT));
         if (opened.isPresent() && !fresh) {
             GrantTokens.Code c = opened.get();
-            revokeFamily(c.fam(), c.sub(), c.authTime(), "code_replay"); // rejeu : la famille ouverte par le code
+            // rejeu : la famille ouverte par le code
+            revokeFamily(tenant, c.fam(), c.sub(), c.authTime(), "code_replay");
         } else if (fresh) {
             GrantTokens.Code c = opened.get();
-            boolean familyRevoked = revocations.isRevoked(c.fam()); // liste illisible : vrai (échec fermé)
+            boolean familyRevoked = revocations.isRevoked(tenant, c.fam()); // liste illisible : vrai (échec fermé)
             boolean valid = clientOk & now.isBefore(c.exp()) & c.clientId().equals(clientId)
                     & c.redirectUri().equals(redirectUri) & Pkce.matches(codeVerifier, c.codeChallenge())
-                    & Tenant.DEFAULT.equals(c.tid()) & !familyRevoked;
-            Optional<Account> account = store.findAccount(c.sub());
+                    & tenantActive(tenant) & !familyRevoked;
+            Optional<Account> account = store.findAccount(tenant, c.sub());
             if (valid & account.isPresent()) {
                 decision = new TokenDecision.FromCode(account.get(), c);
             } else if (!familyRevoked) {
-                // code authentique refusé (expiré, rejoué après purge, mauvais code_verifier…) : famille inscrite
-                revokeFamily(c.fam(), c.sub(), c.authTime(), "code_rejected");
+                // code authentique refusé (expiré, rejoué après purge, mauvais code_verifier, tenant suspendu…) :
+                // famille inscrite
+                revokeFamily(tenant, c.fam(), c.sub(), c.authTime(), "code_rejected");
             }
         }
         if (!clientOk) {
@@ -272,24 +286,26 @@ public final class OAuthService {
     public TokenResult refresh(String clientId, String refreshToken) {
         Instant now = clock.instant();
         boolean clientOk = settings.clientId().equals(clientId);
-        Optional<GrantTokens.Refresh> opened = grants.openRefresh(refreshToken);
-        boolean fresh = opened.isPresent() && used.markUsed(opened.get().jti(), opened.get().exp());
+        Optional<GrantTokens.Refresh> opened = grants.openRefresh(refreshToken)
+                .filter(t -> TenantIds.isTenant(t.tid()));
+        UUID tenant = opened.map(t -> UUID.fromString(t.tid())).orElse(null);
+        boolean fresh = opened.isPresent() && used.markUsed(tenant, opened.get().jti(), opened.get().exp());
 
         TokenDecision decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_GRANT));
         if (opened.isPresent() && !fresh) {
             GrantTokens.Refresh t = opened.get();
-            revokeFamily(t.fam(), t.sub(), t.authTime(), "refresh_reuse");
+            revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), "refresh_reuse");
         } else if (fresh) {
             GrantTokens.Refresh t = opened.get();
-            boolean familyRevoked = revocations.isRevoked(t.fam()); // liste illisible : vrai (échec fermé)
+            boolean familyRevoked = revocations.isRevoked(tenant, t.fam()); // liste illisible : vrai (échec fermé)
             boolean valid = clientOk & now.isBefore(t.exp()) & now.isBefore(t.authTime().plus(settings.refreshMax()))
-                    & t.clientId().equals(clientId) & Tenant.DEFAULT.equals(t.tid()) & !familyRevoked;
-            Optional<Account> account = store.findAccount(t.sub());
+                    & t.clientId().equals(clientId) & tenantActive(tenant) & !familyRevoked;
+            Optional<Account> account = store.findAccount(tenant, t.sub());
             if (valid & account.isPresent()) {
                 decision = new TokenDecision.FromRefresh(account.get(), t);
             } else if (!familyRevoked) {
                 // jeton authentique refusé (hors délai, autre client, rejoué après purge, compte absent) : famille
-                revokeFamily(t.fam(), t.sub(), t.authTime(), valid ? "refresh_rejected" : "refresh_expired");
+                revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), valid ? "refresh_rejected" : "refresh_expired");
             }
         }
         if (!clientOk) {
@@ -311,8 +327,11 @@ public final class OAuthService {
 
     // ----------------------------------------------------------------- révocation et déconnexion
 
-    /** Inscription à écrire dans la liste partagée : identifiant ({@code jti} ou famille) et fin de conservation. */
-    private record Revocation(String id, Instant until) {
+    /**
+     * Inscription à écrire dans la liste partagée : tenant (celui du jeton authentique), identifiant ({@code jti} ou
+     * famille) et fin de conservation.
+     */
+    private record Revocation(UUID tenant, String id, Instant until) {
     }
 
     /**
@@ -328,22 +347,28 @@ public final class OAuthService {
      */
     public boolean revoke(String bearerToken, String refreshToken) {
         String actor;
+        UUID tenant;
         try {
             Optional<AccessTokenClaims> access = verifyIamToken(bearerToken);
-            Optional<GrantTokens.Refresh> refresh = grants.openRefresh(refreshToken);
+            Optional<GrantTokens.Refresh> refresh = grants.openRefresh(refreshToken)
+                    .filter(t -> TenantIds.isTenant(t.tid()));
+            Optional<UUID> accessTenant = access.map(c -> UUID.fromString(c.tid()));
+            Optional<UUID> refreshTenant = refresh.map(t -> UUID.fromString(t.tid()));
             List<Revocation> targets = Stream.of(
-                            access.map(c -> new Revocation(c.jti(), c.exp())),
-                            access.filter(c -> c.fam() != null).map(c -> new Revocation(c.fam(),
-                                    familyEnd(Objects.requireNonNullElse(c.authTime(), c.iat())))),
-                            refresh.map(t -> new Revocation(t.fam(), familyEnd(t.authTime()))))
+                            access.map(c -> new Revocation(accessTenant.orElseThrow(), c.jti(), c.exp())),
+                            access.filter(c -> c.fam() != null).map(c -> new Revocation(accessTenant.orElseThrow(),
+                                    c.fam(), familyEnd(Objects.requireNonNullElse(c.authTime(), c.iat())))),
+                            refresh.map(t -> new Revocation(refreshTenant.orElseThrow(), t.fam(),
+                                    familyEnd(t.authTime()))))
                     .flatMap(Optional::stream)
                     .toList();
-            targets.forEach(r -> revocations.revoke(r.id(), r.until()));
+            targets.forEach(r -> revocations.revoke(r.tenant(), r.id(), r.until()));
             actor = access.map(AccessTokenClaims::sub).or(() -> refresh.map(t -> t.sub().toString())).orElse(null);
+            tenant = accessTenant.or(() -> refreshTenant).orElse(TenantIds.PLATFORM);
         } catch (RuntimeException e) {
             return false;
         }
-        return Audit.record(audit.get(), AuditEvent.of(AuditEventType.TOKEN_REVOKED, actor, null,
+        return Audit.record(audit.get(), AuditEvent.of(tenant, AuditEventType.TOKEN_REVOKED, actor, null,
                 AuditOutcome.SUCCESS, "logout", clock));
     }
 
@@ -354,19 +379,21 @@ public final class OAuthService {
     public TokenResult reauthenticate(AccessTokenClaims current, String password, String totp,
                                       String recoveryCode, String clientIp) {
         UUID id;
+        UUID tenant;
         try {
             id = UUID.fromString(current.sub());
+            tenant = UUID.fromString(current.tid()); // tid vérifié (AccessTokenClaims)
         } catch (IllegalArgumentException e) {
             return new TokenResult.Error(OAuthError.ACCESS_DENIED);
         }
-        LoginService.Result r = login.reauthenticate(id, password, totp, recoveryCode, clientIp);
+        LoginService.Result r = login.reauthenticate(tenant, id, password, totp, recoveryCode, clientIp);
         return switch (r) {
             case LoginService.Result.IpThrottled t -> new TokenResult.Throttled(t.retryAfter());
             case LoginService.Result.Refused x -> new TokenResult.Error(OAuthError.ACCESS_DENIED);
             case LoginService.Result.Unavailable x -> new TokenResult.Error(OAuthError.TEMPORARILY_UNAVAILABLE);
             case LoginService.Result.Success s -> {
                 TokenIssuer.Issued issued = issuer.issue(s.account(), s.authTime(), s.amr(), current.fam());
-                revocations.revoke(current.jti(), current.exp());
+                revocations.revoke(tenant, current.jti(), current.exp());
                 yield new TokenResult.Issued(new Tokens(issued, null, null));
             }
         };
@@ -375,8 +402,8 @@ public final class OAuthService {
     /** Jeton d'accès émis par iam, vérifié avec ses propres clés publiées ; vide s'il est invalide. */
     public Optional<AccessTokenClaims> verifyIamToken(String token) {
         Instant now = clock.instant();
-        AccessTokenVerifier verifier = new AccessTokenVerifier(settings.issuer(), OAuthSettings.IAM_AUDIENCE,
-                pid -> keys.find(pid, now), revocations::isRevoked, clock);
+        AccessTokenVerifier verifier = AccessTokenVerifier.ofTenants(settings.issuer(), OAuthSettings.IAM_AUDIENCE,
+                pid -> keys.find(pid, now), (tid, id) -> revocations.isRevoked(UUID.fromString(tid), id), clock);
         try {
             return Optional.of(verifier.verify(token));
         } catch (InvalidTokenException e) {
@@ -392,8 +419,8 @@ public final class OAuthService {
         Instant familyExpiresAt = authTime.truncatedTo(ChronoUnit.SECONDS).plus(settings.refreshMax());
         Instant idle = iat.plus(settings.refreshIdle());
         Instant expires = idle.isBefore(familyExpiresAt) ? idle : familyExpiresAt;
-        String refresh = grants.sealRefresh(new GrantTokens.Refresh(Tenant.DEFAULT, account.id(), settings.clientId(),
-                family, issuer.randomId(16), authTime, amr, iat, expires));
+        String refresh = grants.sealRefresh(new GrantTokens.Refresh(account.tenant().toString(), account.id(),
+                settings.clientId(), family, issuer.randomId(16), authTime, amr, iat, expires));
         return new Tokens(access, refresh, familyExpiresAt);
     }
 
@@ -401,10 +428,15 @@ public final class OAuthService {
      * Inscription d'une famille : tout jeton qui la porte (rafraîchissement, accès) est refusé. Gardée jusqu'à la fin
      * possible de la famille, plus la durée de vie d'un jeton d'accès et la tolérance d'horloge.
      */
-    private void revokeFamily(String family, UUID account, Instant authTime, String reason) {
-        revocations.revoke(family, familyEnd(authTime));
-        Audit.record(audit.get(), AuditEvent.of(AuditEventType.TOKEN_REVOKED, account.toString(), null,
+    private void revokeFamily(UUID tenant, String family, UUID account, Instant authTime, String reason) {
+        revocations.revoke(tenant, family, familyEnd(authTime));
+        Audit.record(audit.get(), AuditEvent.of(tenant, AuditEventType.TOKEN_REVOKED, account.toString(), null,
                 AuditOutcome.SUCCESS, reason, clock));
+    }
+
+    /** Vrai si le tenant est au registre et actif ; registre illisible : exception (opération refusée). */
+    private boolean tenantActive(UUID tenant) {
+        return store.findTenant(tenant).map(IamStore.TenantInfo::active).orElse(false);
     }
 
     /** Fin de la famille ouverte à {@code authTime}, plus la durée de vie d'un jeton d'accès et la tolérance. */

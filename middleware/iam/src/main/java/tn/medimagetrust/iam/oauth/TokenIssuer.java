@@ -19,7 +19,7 @@ import java.util.Objects;
 /**
  * Émission des jetons d'accès PASETO {@code v4.public} : signés par la clé courante ({@link SigningKeyProvider}),
  * pied {@code {"kid": paserkId}} ({@link Footer}), revendications de {@link AccessTokenClaims} : {@code iss},
- * {@code sub} pseudonyme (uuid du compte), {@code aud} ({@code medimage-api} et {@code medimage-iam}), {@code iat},
+ * {@code sub} pseudonyme (uuid du compte), {@code tid} (tenant du compte), {@code aud} ({@code medimage-api} et {@code medimage-iam}), {@code iat},
  * {@code nbf}, {@code exp ≤ iat + 5 min}, {@code jti} aléatoire de 128 bits, {@code roles}, {@code auth_time},
  * {@code amr}, {@code fph} (empreinte d'un cookie {@code __Secure-Fgp} neuf), {@code etab} et {@code fam} (famille de
  * la connexion : un rejeu ou une déconnexion l'inscrit dans la liste de révocation, et le jeton est refusé).
@@ -65,7 +65,7 @@ public final class TokenIssuer {
         String jti = randomId(16);
         FingerprintCookie.Fingerprint fingerprint = FingerprintCookie.generate();
         AccessTokenClaims claims = new AccessTokenClaims(settings.issuer(), account.id().toString(),
-                settings.audiences(), now, now, exp, jti, account.roles(), authTime, amr, fingerprint.hash(),
+                account.tenant().toString(), settings.audiences(), now, now, exp, jti, account.roles(), authTime, amr, fingerprint.hash(),
                 account.etab(), family);
         String token = PasetoV4Public.sign(claims.toJson(), new Footer(key.paserkId()).toBytes(),
                 AccessTokenVerifier.IMPLICIT_ASSERTION, key.privateKey());

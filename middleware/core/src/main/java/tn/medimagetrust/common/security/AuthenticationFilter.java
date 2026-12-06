@@ -16,6 +16,7 @@ import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.error.Problems;
 import tn.medimagetrust.common.log.SafeLog;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.common.token.AccessTokenClaims;
 import tn.medimagetrust.common.token.AccessTokenVerifier;
 import tn.medimagetrust.common.token.InvalidTokenException;
@@ -24,6 +25,7 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -160,8 +162,11 @@ public class AuthenticationFilter implements ContainerRequestFilter {
         if (audit.get().isEmpty()) {
             return new Decision.Rejected("audit_unavailable");
         }
-        AccessTokenVerifier verifier = new AccessTokenVerifier(settings.get().issuer(), settings.get().audience(),
-                settings.get().keys()::resolve, revocationList.get()::isRevoked, clock);
+        TokenRevocationList list = revocationList.get();
+        // Liste lue dans le tenant du jeton (tid vérifié) : rien d'autre que le jeton ne choisit le tenant.
+        AccessTokenVerifier verifier = AccessTokenVerifier.ofTenants(settings.get().issuer(),
+                settings.get().audience(), settings.get().keys()::resolve,
+                (tid, id) -> list.isRevoked(UUID.fromString(tid), id), clock);
         AccessTokenClaims claims;
         try {
             claims = verifier.verify(m.group(1));
@@ -214,8 +219,9 @@ public class AuthenticationFilter implements ContainerRequestFilter {
     private void reject(ContainerRequestContext request, String reason) {
         request.abortWith(Problems.unauthorized(INVALID_TOKEN));
         try {
-            Audit.record(audit.get(), AuditEvent.of(AuditEventType.AUTH_TOKEN_REJECTED, null, null,
-                    AuditOutcome.FAILURE, reason, clock));
+            // Jeton refusé : aucun tenant authentifié, chaîne de la plateforme.
+            Audit.record(audit.get(), AuditEvent.of(TenantIds.PLATFORM, AuditEventType.AUTH_TOKEN_REJECTED, null,
+                    null, AuditOutcome.FAILURE, reason, clock));
         } catch (RuntimeException e) {
             SafeLog.error("Audit du refus d'authentification impossible ; requête refusée");
         }

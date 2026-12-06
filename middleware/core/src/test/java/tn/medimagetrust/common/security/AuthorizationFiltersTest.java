@@ -33,13 +33,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("ABAC (établissement, second facteur) et ré-authentification")
 class AuthorizationFiltersTest {
 
+    /** Établissement du jeton de test : son tenant ({@code tid}). */
+    private static final String H1 = TestTokens.TENANT;
+    /** Un autre tenant. */
+    private static final String H2 = "0b7e5c2d-1a3f-4e6b-8c9d-2f4a6b8c0d1e";
+
     private final RecordingAuditSink audit = new RecordingAuditSink();
     private final Clock clock = Clock.fixed(TestTokens.NOW, ZoneOffset.UTC);
 
     private static FakeRequest authenticated(String etab, List<String> amr, Instant authTime) {
         FakeRequest r = new FakeRequest();
         r.securityContext = new TokenSecurityContext(
-                new MedImagePrincipal("u-7f3a9c", Set.of(Roles.CLINICIEN), etab, authTime, amr, "jti-1"), true);
+                new MedImagePrincipal("u-7f3a9c", TestTokens.TENANT_ID, Set.of(Roles.CLINICIEN), etab, authTime, amr, "jti-1"), true);
         return r;
     }
 
@@ -64,7 +69,7 @@ class AuthorizationFiltersTest {
     @Test
     @DisplayName("Bon établissement : accepté")
     void sameEtab() {
-        FakeRequest r = authenticated("H1", List.of("pwd"), TestTokens.NOW).pathParam("etab", "H1");
+        FakeRequest r = authenticated("H1", List.of("pwd"), TestTokens.NOW).pathParam("etab", H1);
         abac("list", r);
         assertNull(r.aborted);
         assertTrue(audit.events().isEmpty());
@@ -73,7 +78,7 @@ class AuthorizationFiltersTest {
     @Test
     @DisplayName("Autre établissement : 404 uniforme (comme une ressource inexistante), ACCESS_DENIED audité")
     void otherEtab() {
-        FakeRequest r = authenticated("H1", List.of("pwd", "otp"), TestTokens.NOW).pathParam("etab", "H2");
+        FakeRequest r = authenticated("H1", List.of("pwd", "otp"), TestTokens.NOW).pathParam("etab", H2);
         abac("list", r);
         assertProblem(r.aborted, 404);
         assertEquals(Problems.response(404).getEntity(), r.aborted.getEntity(), "corps identique à un 404 ordinaire");
@@ -83,7 +88,7 @@ class AuthorizationFiltersTest {
     }
 
     @Test
-    @DisplayName("Jeton sans établissement : 404")
+    @DisplayName("Jeton sans établissement : 404 (seul le tid compte ; ancien code d'établissement au chemin : 404)")
     void noEtabInToken() {
         FakeRequest r = authenticated(null, List.of("pwd"), TestTokens.NOW).pathParam("etab", "H1");
         abac("list", r);
@@ -93,12 +98,12 @@ class AuthorizationFiltersTest {
     @Test
     @DisplayName("amr sans otp : 403 ; avec otp : accepté")
     void secondFactor() {
-        FakeRequest pwd = authenticated("H1", List.of("pwd"), TestTokens.NOW).pathParam("etab", "H1");
+        FakeRequest pwd = authenticated("H1", List.of("pwd"), TestTokens.NOW).pathParam("etab", H1);
         abac("otpOnly", pwd);
         assertProblem(pwd.aborted, 403);
         assertEquals("amr_missing", audit.events().getLast().reason());
 
-        FakeRequest otp = authenticated("H1", List.of("pwd", "otp"), TestTokens.NOW).pathParam("etab", "H1");
+        FakeRequest otp = authenticated("H1", List.of("pwd", "otp"), TestTokens.NOW).pathParam("etab", H1);
         abac("otpOnly", otp);
         assertNull(otp.aborted);
     }
@@ -106,7 +111,7 @@ class AuthorizationFiltersTest {
     @Test
     @DisplayName("Autre établissement et pas d'otp : 404 d'abord (ne révèle pas l'existence de la ressource)")
     void resourceBeforeIdentity() {
-        FakeRequest r = authenticated("H1", List.of("pwd"), TestTokens.NOW).pathParam("etab", "H2");
+        FakeRequest r = authenticated("H1", List.of("pwd"), TestTokens.NOW).pathParam("etab", H2);
         abac("extract", r);
         assertProblem(r.aborted, 404);
     }
@@ -114,7 +119,7 @@ class AuthorizationFiltersTest {
     @Test
     @DisplayName("Règle ABAC sans principal : 401")
     void abacWithoutPrincipal() {
-        FakeRequest r = new FakeRequest().pathParam("etab", "H1");
+        FakeRequest r = new FakeRequest().pathParam("etab", H1);
         abac("list", r);
         assertProblem(r.aborted, 401);
     }
@@ -184,9 +189,23 @@ class AuthorizationFiltersTest {
     @Test
     @DisplayName("Annotation mal formée atteinte quand même à l'exécution : refus 403, jamais d'accès")
     void malformedAtRuntimeDenied() {
-        FakeRequest r = authenticated("H1", List.of("pwd", "otp"), TestTokens.NOW).pathParam("etab", "H1");
+        FakeRequest r = authenticated("H1", List.of("pwd", "otp"), TestTokens.NOW).pathParam("etab", H1);
         new AttributeAuthorizationFilter(new FakeResourceInfo(MalformedResource.class, "unknownAttribute"),
                 () -> Optional.of(audit), clock).filter(r.context());
         assertProblem(r.aborted, 403);
+    }
+
+    @Test
+    @DisplayName("Isolation : jeton du tenant A, chemin du tenant B → 404, même si la revendication etab vaut B")
+    void tenantMismatch() {
+        FakeRequest r = authenticated(H2, List.of("pwd", "otp"), TestTokens.NOW).pathParam("etab", H2);
+        abac("list", r);
+        assertProblem(r.aborted, 404);
+        assertEquals(Problems.response(404).getEntity(), r.aborted.getEntity());
+        assertEquals("etab_mismatch", audit.events().getLast().reason());
+        assertEquals(TestTokens.TENANT_ID, audit.events().getLast().tenant(), "refus audité dans le tenant du jeton");
+        FakeRequest upper = authenticated(H1, List.of("pwd"), TestTokens.NOW).pathParam("etab", H1.toUpperCase());
+        abac("list", upper);
+        assertProblem(upper.aborted, 404);
     }
 }
