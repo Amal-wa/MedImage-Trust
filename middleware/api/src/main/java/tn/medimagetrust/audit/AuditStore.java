@@ -14,7 +14,7 @@ import java.util.Optional;
  *
  * <p><b>Une chaîne par tenant.</b> Un magasin porte la chaîne d'un seul tenant (établissement) : séquence et
  * {@code prev_hash} sont propres au tenant. En PostgreSQL : clé primaire {@code (tenant_id, seq)}, sécurité au niveau
- * des lignes ({@code api/db/002_audit_log_multi_tenant.sql}). La première entrée d'une chaîne a pour
+ * des lignes ({@code api/db/migration/V2__audit_log_multi_tenant.sql}). La première entrée d'une chaîne a pour
  * {@code prev_hash} la {@link #genesis() genèse} du magasin.</p>
  */
 public interface AuditStore {

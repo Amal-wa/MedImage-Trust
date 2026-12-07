@@ -10,10 +10,12 @@
 # administrateur) ; --tenant <uuid> crée le compte dans un tenant existant et actif. Le même identifiant de connexion
 # peut exister dans deux tenants.
 #
-# Le mot de passe du compte et celui de la base sont SAISIS AU CLAVIER par l'outil (jamais en argument ni en
-# variable d'environnement). Le compte est créé avec un secret TOTP : l'URI otpauth:// et les 10 codes de secours
-# sont affichés une seule fois, et la première connexion exige un code TOTP juste.
-# Le compte de base doit être membre de iam_admin (middleware/iam/db/001_iam.sql).
+# Le mot de passe du compte est SAISI AU CLAVIER par l'outil, deux fois, sans écho (jamais en argument ni en variable
+# d'environnement) ; sans terminal interactif, l'outil refuse de démarrer. Celui de la base aussi, sauf avec
+# --db-password-file <fichier> (lisible par son seul propriétaire : en prod, celui de scripts/prod/create-first-admin.sh).
+# Le compte est créé avec un secret TOTP : l'URI otpauth:// et les 10 codes de secours sont affichés une seule fois,
+# et la première connexion exige un code TOTP juste. Code de sortie : 0 créé, 2 usage, 3 refus (rien n'est écrit).
+# Le compte de base doit être membre de iam_admin (middleware/iam/db/migration/V3__iam.sql).
 #
 # L'outil passe par le dépôt Jakarta Data du WAR (Hibernate, transactions locales) : Hibernate et les API Jakarta,
 # fournis par WildFly au WAR, sont pris dans IAM_CLI_LIB (copiés par mvn package, mêmes versions que WildFly).

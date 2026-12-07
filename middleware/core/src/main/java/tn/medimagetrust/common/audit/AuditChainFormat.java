@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  *   genèse(t)  = SHA-256( "MIT-LOG-v1" ‖ 0x00 ‖ 0x00×32 ‖ JCS({tid: t}) )
  * </pre>
  *
- * <p><b>Une chaîne par tenant</b> (phase 3, {@code api/db/002_audit_log_multi_tenant.sql}) : {@code seq} et
+ * <p><b>Une chaîne par tenant</b> (phase 3, {@code api/db/migration/V2__audit_log_multi_tenant.sql}) : {@code seq} et
  * {@code prev_hash} sont ceux du tenant ({@code seq} recommence à 1, {@code prev_hash} de la première entrée =
  * {@link #genesis(UUID) genèse du tenant}). La formule d'une entrée ne change pas ; le tenant est lié à toute sa
  * chaîne par la genèse, dérivée de son identifiant : une entrée ou une chaîne déplacée vers un autre tenant ne s'y
@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  * <p><b>Seule implémentation Java du format</b> : {@code tn.medimagetrust.audit.AuditChain} (api) l'appelle (règle
  * ArchUnit 4 : {@code audit} ne dépend que de {@code crypto} et de {@code common.audit}), iam aussi
  * ({@code RepositoryAuditSink}). Même octet pour octet que le trigger {@code audit_log_check_insert}
- * ({@code api/db/001_audit_log.sql}), prouvé par les vecteurs communs {@code api/db/test/audit_hash_vectors.tsv},
+ * ({@code api/db/migration/V1__audit_log.sql}), prouvé par les vecteurs communs {@code api/db/test/audit_hash_vectors.tsv},
  * relus par {@code AuditChainFormatTest} (core), {@code AuditHashVectorsTest} (api) et le test SQL.</p>
  *
  * <p>Les valeurs sont limitées par liste blanche (mêmes listes que le {@code CHECK} SQL) : aucun caractère à échapper,

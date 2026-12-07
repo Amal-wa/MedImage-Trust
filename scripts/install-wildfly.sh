@@ -14,12 +14,13 @@
 #      magasin existant d'un format antérieur complété par wildfly/iam-migrate-keys.sh (idempotent, audité) ;
 #   4. démarre WildFly, puis applique dans l'ordre tls.cli, limits.cli, default-host.cli, add-host.cli (admin),
 #      hsts.cli, add-api.cli (hôtes api.<domaine> et iam.<domaine>), api-properties.cli,
-#      iam-datasources.cli, iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties ;
+#      iam-datasources.cli (prod : iam-datasources-prod.cli, si le magasin d'identifiants de
+#      scripts/prod/bootstrap-postgres.sh existe), iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties ;
 #   5. prod : arrête l'instance lancée par nohup et confie WildFly au service systemd medimage-wildfly.
 #
 # Variables : MIT_BASE (défaut /opt/medimage), MIT_DOMAIN (prod), MIT_BIND (adresse publique ; défaut 127.0.0.1 en
-# dev, 0.0.0.0 en prod), MIT_FORCE=1 pour remplacer une installation existante de la même version ; en prod,
-# MEDIMAGE_DB_API_PASSWORD et MEDIMAGE_DB_IAM_PASSWORD (comptes de base d'api et d'iam, à la première installation).
+# dev, 0.0.0.0 en prod), MIT_FORCE=1 pour remplacer une installation existante de la même version. En prod, aucun mot
+# de passe de base : scripts/prod/bootstrap-postgres.sh les tire sur le serveur (magasin d'identifiants Elytron).
 # Les ports 80 et 443 exigent la capacité CAP_NET_BIND_SERVICE pour java (voir scripts/README.md).
 set -euo pipefail
 

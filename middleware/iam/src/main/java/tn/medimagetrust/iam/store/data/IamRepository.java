@@ -36,6 +36,9 @@ public interface IamRepository {
     @Find
     Optional<TenantEntity> tenant(UUID id);
 
+    @Find
+    Optional<TenantEntity> tenantNamed(String name);
+
     @Insert
     void insert(TenantEntity tenant);
 

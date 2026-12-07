@@ -1,11 +1,13 @@
 -- =============================================================================
 -- MedImage-Trust : plateforme multi-tenant (un tenant = un établissement) et journal
--- d'audit chaîné PAR tenant. À appliquer après 001_audit_log.sql. PostgreSQL 18.
+-- d'audit chaîné PAR tenant. Après V1__audit_log.sql. PostgreSQL 18.
 -- Voir middleware/README.md (« Multi-tenant ») et middleware/api/docs/audit-schema.md.
 --
--- À exécuter UNE FOIS, en superutilisateur :
---   psql -v ON_ERROR_STOP=1 -f 002_audit_log_multi_tenant.sql medimage
--- puis, côté iam, iam/db/003_iam_multi_tenant.sql (qui exige la table tenant).
+-- Migration Flyway (configuration commune : middleware/db/flyway.conf), appliquée par le
+-- déploiement avec le rôle propriétaire des migrations (scripts/prod/activate.sh), jamais
+-- à la main. Transaction : celle de Flyway (group=true : toutes les migrations d'un
+-- déploiement ensemble). Une migration publiée sur main ne change plus jamais.
+-- Côté iam, V5__iam_multi_tenant.sql exige la table tenant créée ici.
 --
 -- 1. Registre des tenants (table tenant), sans sécurité au niveau des lignes : il
 --    ne contient que des identifiants opaques, un nom et un statut. Deux tenants
@@ -38,15 +40,13 @@
 -- db/test/002_audit_log_multi_tenant_test.sql).
 -- =============================================================================
 
-BEGIN;
-
 DO $$
 BEGIN
   IF to_regclass('public.audit_log') IS NULL THEN
-    RAISE EXCEPTION '002_audit_log_multi_tenant : appliquer 001_audit_log.sql d''abord' USING ERRCODE = '55000';
+    RAISE EXCEPTION 'V2__audit_log_multi_tenant : V1__audit_log.sql absente' USING ERRCODE = '55000';
   END IF;
   IF to_regclass('public.tenant') IS NOT NULL THEN
-    RAISE EXCEPTION '002_audit_log_multi_tenant : déjà appliqué (table tenant présente)' USING ERRCODE = '55000';
+    RAISE EXCEPTION 'V2__audit_log_multi_tenant : déjà appliquée (table tenant présente)' USING ERRCODE = '55000';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'platform_owner') THEN
     CREATE ROLE platform_owner NOLOGIN;   -- propriétaire du registre des tenants, sans connexion
@@ -232,7 +232,7 @@ DROP FUNCTION audit_purge_through(BIGINT);
 
 -- ---------------------------------------------------------------------------
 -- Droits. Le registre est lisible par le service d'audit (parcours des chaînes) ;
--- iam reçoit ses droits dans iam/db/003_iam_multi_tenant.sql.
+-- iam reçoit ses droits dans iam/db/migration/V5__iam_multi_tenant.sql.
 -- ---------------------------------------------------------------------------
 REVOKE ALL ON tenant FROM PUBLIC;
 GRANT SELECT ON tenant TO audit_maint_role;
@@ -247,5 +247,3 @@ ALTER FUNCTION audit_genesis(UUID)               OWNER TO platform_owner;
 ALTER FUNCTION audit_log_check_insert()          OWNER TO audit_owner;
 ALTER FUNCTION audit_log_guard_delete()          OWNER TO audit_owner;
 ALTER FUNCTION audit_purge_through(UUID, BIGINT) OWNER TO audit_owner;
-
-COMMIT;

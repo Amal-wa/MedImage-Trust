@@ -12,7 +12,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * Ligne de la table {@code account} ({@code iam/db/001_iam.sql}). {@code created_at} n'est pas lu : sa valeur par
+ * Ligne de la table {@code account} ({@code iam/db/migration/V3__iam.sql}). {@code created_at} n'est pas lu : sa valeur par
  * défaut ({@code now()}) est posée par la base. Les mises à jour passent par des requêtes JDQL ciblées
  * ({@link IamRepository}), jamais par une mise à jour de l'entité entière : le rôle {@code iam_app} n'a le droit
  * UPDATE que sur les colonnes de connexion.

@@ -3,13 +3,16 @@
 -- Packages Java associés : tn.medimagetrust.iam.store.data (dépôts Jakarta Data), common.security.data
 -- PostgreSQL 18. Voir middleware/iam/docs/iam.md et middleware/README.md.
 --
--- À exécuter UNE FOIS, en superutilisateur, à l'installation :
---   psql -v ON_ERROR_STOP=1 -f 001_iam.sql medimage
+-- Migration Flyway (configuration commune : middleware/db/flyway.conf), appliquée par le
+-- déploiement avec le rôle propriétaire des migrations (scripts/prod/activate.sh), jamais
+-- à la main. Transaction : celle de Flyway (group=true : toutes les migrations d'un
+-- déploiement ensemble). Une migration publiée sur main ne change plus jamais.
 -- Les tables et fonctions sont ensuite transférées au rôle "iam_owner", sans
 -- connexion (NOLOGIN) : aucun compte ne se connecte en propriétaire.
 --
--- Rôles (tous NOLOGIN, sans mot de passe ; les comptes de connexion sont créés
--- à l'installation, jamais dans le dépôt) :
+-- Rôles (tous NOLOGIN, sans mot de passe ; créés d'avance en production par
+-- scripts/prod/bootstrap-postgres.sh, liste middleware/db/roles.conf ; les comptes de
+-- connexion aussi, jamais dans le dépôt) :
 --   iam_app            : WAR iam. Lit les comptes, ne met à jour que les colonnes
 --                        de connexion (condensat, TOTP, compteurs) ; jamais les
 --                        rôles, l'établissement ni l'identifiant ; aucun DELETE.
@@ -20,8 +23,6 @@
 -- et un identifiant de connexion opaque. Tous les jetons et codes sont stockés
 -- sous forme de condensat (SHA-256) ou chiffrés (secret TOTP, AES-256-GCM).
 -- =============================================================================
-
-BEGIN;
 
 DO $$
 BEGIN
@@ -196,5 +197,3 @@ ALTER TABLE    refresh_token                       OWNER TO iam_owner;
 ALTER TABLE    recovery_code                       OWNER TO iam_owner;
 ALTER TABLE    revoked_token                       OWNER TO iam_owner;
 ALTER FUNCTION iam_purge_expired(TIMESTAMPTZ)      OWNER TO iam_owner;
-
-COMMIT;

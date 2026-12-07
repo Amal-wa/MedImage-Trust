@@ -15,13 +15,13 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
- * SEC09 : le schéma PostgreSQL (db/001_audit_log.sql) doit rester synchronisé avec le code Java.
+ * SEC09 : le schéma PostgreSQL (db/migration/V1__audit_log.sql) doit rester synchronisé avec le code Java.
  * Si on ajoute un EventType ou un Result sans mettre à jour les CHECK SQL, la CI devient rouge
  * (sinon la base refuserait des événements que Java accepte).
  */
 class AuditSchemaSyncTest {
 
-    private static final Path SQL = Path.of("db", "001_audit_log.sql");
+    private static final Path SQL = Path.of("db", "migration", "V1__audit_log.sql");
 
     private static String sql() throws IOException {
         return Files.readString(SQL, StandardCharsets.UTF_8);

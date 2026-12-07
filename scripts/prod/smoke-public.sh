@@ -8,7 +8,7 @@
 # Contrôles : santé (api.<domaine>, iam.<domaine>), jeu de clés et métadonnées RFC 8414 d'iam, hôtes distincts (iam
 # absent de l'hôte d'api et inversement), HSTS exact (valeur de scripts/wildfly/prod.properties) sur les cinq noms,
 # redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé, chaîne de certificat, SAN, expiration, CAA, DNSSEC
-# (scripts/lib/prod-checks.sh).
+# (scripts/lib/prod-checks.sh), et un appel d'iam qui lit la base (400 access_denied attendu, jamais 500 ni 503).
 set -euo pipefail
 
 MIT_SCRIPT="smoke-public"
@@ -124,6 +124,16 @@ sc_redirect() {
 }
 
 
+# Base de données, vue d'internet : un appel d'iam qui lit la base répond l'erreur attendue (400 access_denied),
+# jamais 500 ni 503 (pc_check_database). Client et redirect_uri : ceux de prod.properties, comme la PWA.
+sc_database() {
+    local client redirect
+    client="$(read_prop "${MIT_CLI_DIR}/prod.properties" medimage.iam.client-id)"
+    redirect="$(read_prop "${MIT_CLI_DIR}/prod.properties" medimage.iam.redirect-uris)"
+    redirect="${redirect%%,*}"
+    pc_check_database "$ISSUER" "$client" "${redirect//@MIT_DOMAIN@/${DOMAIN}}"
+}
+
 sc_tls12_refused() {
     if openssl s_client -connect "api.${DOMAIN}:443" -servername "api.${DOMAIN}" -tls1_2 </dev/null >/dev/null 2>&1; then
         echo "TLS 1.2 accepté (openssl s_client -tls1_2)"
@@ -156,6 +166,7 @@ main() {
     run_check "expiration > ${PC_MIN_DAYS} jours" pc_check_expiry "$API_HOST"
     run_check "CAA" pc_check_caa "$DOMAIN"
     run_check "DNSSEC" pc_check_dnssec "$DOMAIN" "$API_HOST" "$IAM_HOST" "www.${DOMAIN}" "admin.${DOMAIN}"
+    run_check "base de données (iam)" sc_database
 
     {
         echo "| Contrôle | Résultat | Détail |"

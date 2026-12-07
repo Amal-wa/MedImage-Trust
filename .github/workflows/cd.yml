@@ -7,8 +7,11 @@
 # deploy-prod : après chaque deploy-dev réussi sur main (job en attente d'approbation), ou à la demande
 # (environment=prod) ; environnement GitHub « prod » (approbation manuelle, branche main). Les WAR testés en dev sont
 # livrés dans /opt/medimage/releases/<sha>/ du serveur (domaine Cloudflare, variable MIT_DOMAIN) ; SSH ouvert juste à
-# temps dans le NSG Azure pour l'adresse du runner, puis refermé ; retour arrière automatique si un test de fumée
-# échoue. S'arrête proprement avec « prod non configurée » tant que des valeurs manquent. Procédure complète :
+# temps dans le NSG Azure pour l'adresse du runner, puis refermé. Sur le serveur, activate.sh applique d'abord les
+# migrations livrées avec la version, par l'outil de migration livré avec elle (db-migrate.jar, java du serveur :
+# validate puis migrate, propriétaire des migrations), puis la migration du
+# magasin de clés d'iam, et seulement ensuite bascule et redémarre ; une migration en échec arrête tout avant la
+# bascule. Retour arrière automatique (code seulement, la base reste) si un test de fumée échoue. S'arrête proprement avec « prod non configurée » tant que des valeurs manquent. Procédure complète :
 # docs/mise-en-production.md.
 name: CD
 
@@ -70,9 +73,11 @@ jobs:
         run: mvn -B -o -f middleware/pom.xml -DskipTests package
       - name: Sommes SHA-256 des WAR (livrés tels quels en prod)
         # cli-lib : bibliothèques de l'outil de migration du magasin de clés d'iam (deploy.sh, migrate_iam_keys).
+        # db/target : outil de migration des bases (activate.sh), jar et bibliothèques.
         run: |
           sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war \
-            middleware/iam/target/cli-lib/*.jar > middleware/wars.sha256
+            middleware/iam/target/cli-lib/*.jar middleware/db/target/db-migrate.jar \
+            middleware/db/target/lib/*.jar > middleware/wars.sha256
       - name: WAR testés en dev, pour deploy-prod
         # Pas pour une PR : deploy-prod ne s'exécute jamais sur une pull request.
         if: github.event_name != 'pull_request'
@@ -83,6 +88,8 @@ jobs:
             middleware/api/target/api-1.0.war
             middleware/iam/target/iam-1.0.war
             middleware/iam/target/cli-lib/
+            middleware/db/target/db-migrate.jar
+            middleware/db/target/lib/
             middleware/wars.sha256
           if-no-files-found: error
           retention-days: 30
@@ -313,22 +320,30 @@ jobs:
           done
           echo "::error::SSH injoignable après ouverture du NSG (clé d'hôte, règle NSG ou fail2ban ?)"
           exit 1
-      - name: Livraison dans /opt/medimage/releases/<sha>
+      - name: Livraison dans /opt/medimage/releases/<sha> (WAR, outils d'iam, outil de migration, migrations)
         if: steps.config.outputs.configured == 'true'
         run: |
           d="${REMOTE_BASE}/releases/${RELEASE_SHA}"
+          # Migrations et configuration Flyway du même commit que les WAR, vérifiées sur le serveur comme eux.
+          sha256sum middleware/db/flyway.conf middleware/db/roles.conf middleware/api/db/migration/*.sql \
+            middleware/iam/db/migration/*.sql > middleware/migrations.sha256
           # Les variables des commandes distantes sont développées ici, côté runner, volontairement (valeurs vérifiées).
           # shellcheck disable=SC2029
           {
-            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target/cli-lib'"
+            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target/cli-lib' '$d/middleware/db/target/lib' '$d/middleware/api/db/migration' '$d/middleware/iam/db/migration'"
             scp -q -r scripts "prod:$d/"
             scp -q middleware/api/target/api-1.0.war "prod:$d/middleware/api/target/"
             scp -q middleware/iam/target/iam-1.0.war "prod:$d/middleware/iam/target/"
             scp -q middleware/iam/target/cli-lib/*.jar "prod:$d/middleware/iam/target/cli-lib/"
-            scp -q middleware/wars.sha256 "prod:$d/middleware/"
-            ssh prod "cd '$d' && sha256sum --check --strict middleware/wars.sha256"
+            scp -q middleware/db/target/db-migrate.jar "prod:$d/middleware/db/target/"
+            scp -q middleware/db/target/lib/*.jar "prod:$d/middleware/db/target/lib/"
+            scp -q middleware/db/flyway.conf middleware/db/roles.conf "prod:$d/middleware/db/"
+            scp -q middleware/api/db/migration/*.sql "prod:$d/middleware/api/db/migration/"
+            scp -q middleware/iam/db/migration/*.sql "prod:$d/middleware/iam/db/migration/"
+            scp -q middleware/wars.sha256 middleware/migrations.sha256 "prod:$d/middleware/"
+            ssh prod "cd '$d' && sha256sum --check --strict middleware/wars.sha256 && sha256sum --check --strict middleware/migrations.sha256"
           }
-      - name: Bascule et deploy.sh prod (test de fumée sur le serveur)
+      - name: Migrations, clés d'iam, bascule et deploy.sh prod (test de fumée sur le serveur)
         id: deploy
         if: steps.config.outputs.configured == 'true'
         run: |

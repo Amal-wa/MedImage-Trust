@@ -53,9 +53,23 @@ import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_
  * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard), 8 (pas de {@code java.util.Random}), 13
  * (journal par SafeLog seulement) et 14 (données par Jakarta Data seulement) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut
  * pas dépendre des tests d'un autre WAR. Règle 15, propre à iam : aucune session HTTP (iam sans état).
+ *
+ * <p>Classes analysées : celles du WAR d'iam et de core. L'outil de migration ({@code tn.medimagetrust.db}, module
+ * {@code db}) est sur le chemin des tests d'iam (portée test, configuration Flyway de {@code PostgresSupport}) mais
+ * n'entre pas dans le WAR : c'est un programme en ligne de commande, dont la sortie standard est l'interface ; il est
+ * écarté par {@link HorsWar}.</p>
  */
-@AnalyzeClasses(packages = "tn.medimagetrust", importOptions = ImportOption.DoNotIncludeTests.class)
+@AnalyzeClasses(packages = "tn.medimagetrust",
+        importOptions = {ImportOption.DoNotIncludeTests.class, IamArchitectureTest.HorsWar.class})
 class IamArchitectureTest {
+
+    /** Écarte l'outil de migration ({@code tn.medimagetrust.db}), qui n'est pas dans le WAR d'iam. */
+    static final class HorsWar implements ImportOption {
+        @Override
+        public boolean includes(com.tngtech.archunit.core.importer.Location location) {
+            return !location.contains("/tn/medimagetrust/db/");
+        }
+    }
 
     private static final List<Class<? extends Annotation>> HTTP_METHODS =
             List.of(GET.class, POST.class, PUT.class, DELETE.class, PATCH.class);

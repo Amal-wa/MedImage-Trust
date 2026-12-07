@@ -116,3 +116,47 @@ pc_check_dnssec() {
     done
     echo "DNSSEC validé par ${PC_RESOLVER} : $*"
 }
+
+# UUID aléatoire de version 4, forme canonique en minuscules.
+pc_random_uuid() {
+    local hex
+    hex="$(openssl rand -hex 16)"
+    printf '%s-%s-4%s-%x%s-%s\n' "${hex:0:8}" "${hex:8:4}" "${hex:13:3}" $(( (16#${hex:16:1} & 3) | 8 )) \
+        "${hex:17:3}" "${hex:20:12}"
+}
+
+# Appel public qui lit la base (iam, POST https://<hôte iam>/oauth/authorize), sans rien créer : demande admissible
+# (client $2, redirect_uri $3, PKCE S256 et state valides, comme la PWA), tenant inconnu tiré au hasard, identifiant et
+# mot de passe factices. iam lit les compteurs de ralentissement et le registre des tenants, puis refuse :
+#   - 400 access_denied attendu ; 429 accepté (adresse ralentie : la base a répondu aussi) ;
+#   - 503 temporarily_unavailable : base injoignable ou mot de passe du pool refusé ; 500 : erreur du serveur.
+# Trace laissée : un échec de connexion dans l'audit (LOGIN_FAILURE) et un compteur de ralentissement de l'adresse
+# (purgé automatiquement). Aucun tenant ni compte n'est créé. Arguments suivants : options de curl ($4…).
+pc_check_database() {
+    local issuer="$1" client="$2" redirect="$3" body code error
+    shift 3
+    body="$(mktemp)"
+    code="$(curl -sS --max-time 20 "$@" -o "$body" -w '%{http_code}' \
+        --data-urlencode "response_type=code" --data-urlencode "client_id=${client}" \
+        --data-urlencode "redirect_uri=${redirect}" --data-urlencode "state=smoke-$(openssl rand -hex 12)" \
+        --data-urlencode "code_challenge=$(openssl rand 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')" \
+        --data-urlencode "code_challenge_method=S256" --data-urlencode "tenant=$(pc_random_uuid)" \
+        --data-urlencode "username=smoke-test" --data-urlencode "password=$(openssl rand -hex 16)" \
+        "${issuer}/oauth/authorize" 2>/dev/null)" || code="000"
+    error="$(grep -o '"error":"[a-z_]*"' "$body" | head -n 1 || true)"
+    rm -f "$body"
+    case "$code" in
+        400)
+            [[ "$error" == '"error":"access_denied"' ]] \
+                || { echo "${issuer}/oauth/authorize : 400 ${error:-sans code} au lieu de access_denied"; return 1; }
+            echo "${issuer}/oauth/authorize (tenant inconnu) → 400 access_denied : registre des tenants et compteurs lus en base"
+            ;;
+        429)
+            echo "${issuer}/oauth/authorize → 429 (adresse ralentie) : compteurs lus en base"
+            ;;
+        *)
+            echo "${issuer}/oauth/authorize répond ${code} ${error} au lieu de 400 access_denied (503 : base injoignable ou mot de passe refusé)"
+            return 1
+            ;;
+    esac
+}

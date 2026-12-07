@@ -1,0 +1,66 @@
+# Sources de données PostgreSQL 18 de PRODUCTION (dev : iam-datasources.cli, inchangé).
+#
+#   java:jboss/datasources/MedImageDS     api et filtres de core : compte db.api.user (membre de revocation_reader)
+#   java:jboss/datasources/MedImageIamDS  iam : compte db.iam.user (membre de iam_app et de app_role)
+#
+# Mots de passe : jamais ici ni dans les propriétés. Ils sont dans le magasin d'identifiants Elytron
+# db.credential.store (alias = nom du compte), créé et rempli sur le serveur par scripts/prod/bootstrap-postgres.sh ;
+# les sources de données les lisent par credential-reference={store, alias}.
+#
+# Appliqué par bootstrap-postgres.sh (serveur déjà en service) et par install-wildfly.sh / update-wildfly.sh prod
+# (configure_wildfly). Idempotent : source absente, créée ; source présente, chaque attribut est réécrit (passage des
+# anciens mots de passe en clair au magasin, taille des pools). Magasin absent : la première commande échoue et
+# jboss-cli s'arrête (échec fermé).
+#
+# Propriétés (prod.properties, un seul endroit) : db.url, db.api.user, db.iam.user, db.credential.store,
+# db.api.pool.max, db.iam.pool.max. Validation de chaque connexion à l'emprunt (validate-on-match, vérificateur et
+# trieur d'exceptions PostgreSQL d'IronJacamar) ; aucune connexion ouverte au démarrage (min-pool-size=0).
+set dbUrl=`:resolve-expression(expression="${db.url}")`
+set apiUser=`:resolve-expression(expression="${db.api.user}")`
+set iamUser=`:resolve-expression(expression="${db.iam.user}")`
+set store=`:resolve-expression(expression="${db.credential.store}")`
+set apiMax=`:resolve-expression(expression="${db.api.pool.max}")`
+set iamMax=`:resolve-expression(expression="${db.iam.pool.max}")`
+/subsystem=elytron/credential-store=$store:read-resource
+if (outcome != success) of /subsystem=datasources/jdbc-driver=postgresql:read-resource
+    echo ">>> pilote JDBC postgresql (module org.postgresql)"
+    /subsystem=datasources/jdbc-driver=postgresql:add(driver-name=postgresql,driver-module-name=org.postgresql,driver-class-name=org.postgresql.Driver)
+else
+    echo ">>> pilote JDBC postgresql déjà déclaré"
+end-if
+if (outcome != success) of /subsystem=datasources/data-source=MedImageDS:read-resource
+    echo ">>> source de données MedImageDS (api) : création"
+    /subsystem=datasources/data-source=MedImageDS:add(jndi-name=java:jboss/datasources/MedImageDS,driver-name=postgresql,connection-url=$dbUrl,user-name=$apiUser,credential-reference={store=$store,alias=$apiUser},min-pool-size=0,max-pool-size=$apiMax,validate-on-match=true,background-validation=false,valid-connection-checker-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker,exception-sorter-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
+else
+    echo ">>> source de données MedImageDS (api) : mise à jour"
+    batch
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=connection-url,value=$dbUrl)
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=user-name,value=$apiUser)
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=credential-reference,value={store=$store,alias=$apiUser})
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=min-pool-size,value=0)
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=max-pool-size,value=$apiMax)
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=validate-on-match,value=true)
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=background-validation,value=false)
+    /subsystem=datasources/data-source=MedImageDS:undefine-attribute(name=check-valid-connection-sql)
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=valid-connection-checker-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker)
+    /subsystem=datasources/data-source=MedImageDS:write-attribute(name=exception-sorter-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
+    run-batch
+end-if
+if (outcome != success) of /subsystem=datasources/data-source=MedImageIamDS:read-resource
+    echo ">>> source de données MedImageIamDS (iam) : création"
+    /subsystem=datasources/data-source=MedImageIamDS:add(jndi-name=java:jboss/datasources/MedImageIamDS,driver-name=postgresql,connection-url=$dbUrl,user-name=$iamUser,credential-reference={store=$store,alias=$iamUser},min-pool-size=0,max-pool-size=$iamMax,validate-on-match=true,background-validation=false,valid-connection-checker-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker,exception-sorter-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
+else
+    echo ">>> source de données MedImageIamDS (iam) : mise à jour"
+    batch
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=connection-url,value=$dbUrl)
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=user-name,value=$iamUser)
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=credential-reference,value={store=$store,alias=$iamUser})
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=min-pool-size,value=0)
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=max-pool-size,value=$iamMax)
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=validate-on-match,value=true)
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=background-validation,value=false)
+    /subsystem=datasources/data-source=MedImageIamDS:undefine-attribute(name=check-valid-connection-sql)
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=valid-connection-checker-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker)
+    /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=exception-sorter-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
+    run-batch
+end-if

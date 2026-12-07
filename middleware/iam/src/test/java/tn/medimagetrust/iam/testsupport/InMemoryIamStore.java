@@ -42,8 +42,14 @@ public final class InMemoryIamStore implements IamStore {
     }
 
     @Override
+    public synchronized Optional<TenantInfo> findTenantByName(String name) {
+        return tenants.values().stream().filter(t -> t.name().equals(name)).findFirst();
+    }
+
+    @Override
     public synchronized void createTenant(UUID id, String name) {
-        if (TenantIds.PLATFORM.equals(id) || tenants.containsKey(id)) {
+        // Comme la base : identifiant et nom uniques (clé primaire, contrainte UNIQUE sur name).
+        if (TenantIds.PLATFORM.equals(id) || tenants.containsKey(id) || findTenantByName(name).isPresent()) {
             throw new IllegalStateException("tenant déjà présent");
         }
         tenants.put(id, new TenantInfo(id, name, true));

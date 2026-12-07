@@ -16,19 +16,27 @@ import tn.medimagetrust.iam.store.data.RepositoryIamStore;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 
 import java.io.Console;
+import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
  * Création d'un compte (le premier administrateur, puis les autres comptes) en ligne de commande, lancée par
- * {@code scripts/iam/create-account.sh}.
+ * {@code scripts/iam/create-account.sh} et {@code scripts/prod/create-first-admin.sh}.
  *
  * <pre>
  *   create-account.sh --jdbc-url jdbc:postgresql://localhost:5432/medimage --db-user medimage_admin \
@@ -39,18 +47,24 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li><b>Tenant.</b> Exactement une option : {@code --tenant <uuid>} (tenant existant et actif, par exemple le
  *       tenant par défaut créé par la migration) ou {@code --create-tenant <nom>} (crée un tenant actif d'identifiant
- *       aléatoire, affiché, puis le compte dedans ; c'est ainsi qu'on crée le premier tenant). L'identifiant de compte
- *       est unique dans son tenant ; deux tenants peuvent avoir le même.</li>
- *   <li>Le mot de passe du compte et celui de la base sont <b>saisis au clavier</b> ({@link Console#readPassword}),
- *       jamais passés en argument ni en variable d'environnement ; saisi deux fois, puis chaîne serveur de
- *       {@link PasswordPolicy#hashNew} (NFKC, 12 à 128 caractères, liste des mots de passe courants, mots du service,
- *       Argon2id).</li>
+ *       aléatoire, affiché, puis le compte dedans ; c'est ainsi qu'on crée le premier tenant). Un nom de tenant déjà
+ *       pris est refusé avant toute écriture. L'identifiant de compte est unique dans son tenant ; deux tenants
+ *       peuvent avoir le même.</li>
+ *   <li>Le mot de passe du compte est <b>saisi au clavier, deux fois, sans écho</b> ({@link Console#readPassword}),
+ *       jamais passé en argument ni en variable d'environnement. L'outil refuse de démarrer sans terminal interactif
+ *       ({@link #requireTerminal}) : une entrée redirigée (tube, fichier) n'est jamais lue comme mot de passe.
+ *       Chaîne serveur de {@link PasswordPolicy#hashNew} (NFKC, 12 à 128 caractères, liste des mots de passe
+ *       courants, mots du service, Argon2id).</li>
+ *   <li>Mot de passe de la base : {@code --db-password-file <fichier>} (première ligne, fichier lisible par son seul
+ *       propriétaire : refus sinon), ou saisi au clavier sans cette option. Jamais en argument.</li>
  *   <li>Le compte est créé avec un secret TOTP (non confirmé) : l'URI {@code otpauth://} est affichée une seule fois,
  *       et la <b>première connexion exige un code TOTP juste</b>, qui confirme le secret. Les codes de secours sont
  *       affichés une seule fois ; ils ne servent qu'une fois le TOTP confirmé.</li>
  *   <li>Clé AES du TOTP : magasin PKCS#12 d'iam ({@code -Dmedimage.iam.keystore.path}, mot de passe dans
  *       {@code MEDIMAGE_IAM_KEYSTORE_PASSWORD}).</li>
  *   <li>Le compte de base de données doit être membre de {@code iam_admin} (création de compte).</li>
+ *   <li>Code de sortie : 0 compte créé ; 2 usage ; 3 refus (saisies différentes, mot de passe refusé, tenant inconnu,
+ *       suspendu ou déjà existant) : rien n'est écrit. Un script peut donc s'arrêter au premier refus.</li>
  *   <li>Accès aux données par le même dépôt Jakarta Data que le WAR ({@link RepositoryIamStore}), sur l'unité
  *       {@code iam} décrite par {@link IamPersistence} (transactions locales) : aucune connexion JDBC ouverte à la
  *       main. Hibernate est pris dans {@code middleware/iam/target/cli-lib} (même version que WildFly).</li>
@@ -61,12 +75,27 @@ public final class CreateAccount {
     /** Nom de tenant : même règle que la contrainte SQL de la table {@code tenant}. */
     private static final Pattern TENANT_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}");
 
+    /** Code de sortie : compte créé. */
+    static final int CREATED = 0;
+    /** Code de sortie : options invalides. */
+    static final int USAGE = 2;
+    /** Code de sortie : refus, rien n'est écrit. */
+    static final int REFUSED = 3;
+
     private CreateAccount() {
     }
 
-    /** Options de la ligne de commande, validées ; exactement un choix de tenant ({@code tenant} ou {@code newTenantName}). */
+    /**
+     * Options de la ligne de commande, validées ; exactement un choix de tenant ({@code tenant} ou
+     * {@code newTenantName}). {@code dbPasswordFile} : fichier du mot de passe de la base, ou vide (saisie).
+     */
     record Options(String url, String dbUser, String login, String etab, Optional<UUID> tenant, String newTenantName,
-                   List<String> roles) {
+                   List<String> roles, Optional<Path> dbPasswordFile) {
+
+        Options(String url, String dbUser, String login, String etab, Optional<UUID> tenant, String newTenantName,
+                List<String> roles) {
+            this(url, dbUser, login, etab, tenant, newTenantName, roles, Optional.empty());
+        }
     }
 
     /** Compte créé : son tenant, son identifiant, le secret TOTP et les codes de secours (affichés une fois). */
@@ -87,11 +116,13 @@ public final class CreateAccount {
         String etab = null;
         String tenantText = null;
         String newTenantName = null;
+        String dbPasswordFile = null;
         List<String> roles = new ArrayList<>();
         for (int i = 0; i + 1 < args.length; i += 2) {
             switch (args[i]) {
                 case "--jdbc-url" -> url = args[i + 1];
                 case "--db-user" -> dbUser = args[i + 1];
+                case "--db-password-file" -> dbPasswordFile = args[i + 1];
                 case "--login" -> login = args[i + 1];
                 case "--etab" -> etab = args[i + 1];
                 case "--tenant" -> tenantText = args[i + 1];
@@ -105,26 +136,81 @@ public final class CreateAccount {
                 ? tenant.isPresent()
                 : tenantText == null && TENANT_NAME.matcher(newTenantName).matches();
         if (url == null || dbUser == null || login == null || etab == null || roles.isEmpty() || !tenantChoice
-                || !Roles.ALL.containsAll(roles) || args.length % 2 != 0) {
+                || !Roles.ALL.containsAll(roles) || args.length % 2 != 0
+                || (dbPasswordFile != null && dbPasswordFile.isBlank())) {
             return Optional.empty();
         }
-        return Optional.of(new Options(url, dbUser, login, etab, tenant, newTenantName, List.copyOf(roles)));
+        return Optional.of(new Options(url, dbUser, login, etab, tenant, newTenantName, List.copyOf(roles),
+                Optional.ofNullable(dbPasswordFile).map(Path::of)));
     }
 
     /**
-     * Tenant du compte : créé ({@code --create-tenant}, actif, identifiant aléatoire) ou existant et actif
-     * ({@code --tenant}). Vide (compte non créé) si le tenant est inconnu, suspendu ou la plateforme.
+     * Console interactive exigée : {@code System.console()} absent, ou présent sans terminal (entrée ou sortie
+     * redirigée : depuis le JDK 22, {@code System.console()} peut rendre une console même sans terminal), refus.
+     *
+     * @throws IllegalStateException pas de terminal interactif
+     */
+    static Console requireTerminal(Console console) {
+        if (console == null || !console.isTerminal()) {
+            throw new IllegalStateException("Terminal interactif requis : le mot de passe est saisi au clavier");
+        }
+        return console;
+    }
+
+    /**
+     * Mot de passe de la base, première ligne du fichier. Refus si le fichier est vide, illisible, ou si son groupe ou
+     * les autres utilisateurs ont un droit dessus (POSIX : mode 600 ou 400 attendu).
+     *
+     * @throws IllegalStateException fichier refusé (le message ne contient jamais le mot de passe)
+     */
+    static char[] readDbPasswordFile(Path file) {
+        try {
+            PosixFileAttributeView posix = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+            if (posix != null) {
+                Set<PosixFilePermission> open = EnumSet.copyOf(posix.readAttributes().permissions());
+                open.retainAll(EnumSet.of(PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_WRITE,
+                        PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.OTHERS_READ,
+                        PosixFilePermission.OTHERS_WRITE, PosixFilePermission.OTHERS_EXECUTE));
+                if (!open.isEmpty()) {
+                    throw new IllegalStateException("Fichier du mot de passe de la base ouvert au groupe ou aux "
+                            + "autres (mode 600 attendu) : " + file);
+                }
+            }
+            String content = Files.readString(file, StandardCharsets.UTF_8);
+            int end = content.indexOf('\n');
+            String line = (end < 0 ? content : content.substring(0, end)).strip();
+            if (line.isEmpty()) {
+                throw new IllegalStateException("Mot de passe de la base vide : " + file);
+            }
+            return line.toCharArray();
+        } catch (IOException e) {
+            throw new IllegalStateException("Fichier du mot de passe de la base illisible : " + file);
+        }
+    }
+
+    /**
+     * Tenant du compte : créé ({@code --create-tenant}, actif, identifiant aléatoire ; refus si le nom existe déjà) ou
+     * existant et actif ({@code --tenant}). Vide (compte non créé) si le tenant est inconnu, suspendu, déjà existant
+     * ou la plateforme.
      */
     static Optional<UUID> tenantFor(IamStore store, Options o, PrintWriter out) {
         if (o.newTenantName() != null) {
+            if (store.findTenantByName(o.newTenantName()).isPresent()) {
+                out.println("Tenant déjà existant : " + o.newTenantName() + ". Rien n'est créé.");
+                return Optional.empty();
+            }
             UUID created = UUID.randomUUID();
             store.createTenant(created, o.newTenantName());
             out.println("Tenant créé : " + o.newTenantName() + ", identifiant " + created);
             return Optional.of(created);
         }
-        return o.tenant()
+        Optional<UUID> found = o.tenant()
                 .filter(t -> !TenantIds.PLATFORM.equals(t))
                 .filter(t -> store.findTenant(t).filter(IamStore.TenantInfo::active).isPresent());
+        if (found.isEmpty()) {
+            out.println("Tenant inconnu ou suspendu : compte non créé.");
+        }
+        return found;
     }
 
     /**
@@ -136,7 +222,6 @@ public final class CreateAccount {
                                     PasswordHasher hasher, SecureRandom random, PrintWriter out) {
         Optional<UUID> tenant = tenantFor(store, o, out);
         if (tenant.isEmpty()) {
-            out.println("Tenant inconnu ou suspendu : compte non créé.");
             return Optional.empty();
         }
         UUID id = UUID.randomUUID();
@@ -158,22 +243,25 @@ public final class CreateAccount {
     }
 
     public static void main(String[] args) {
-        Console console = System.console();
-        if (console == null) {
-            throw new IllegalStateException("Terminal interactif requis : le mot de passe est saisi au clavier");
-        }
+        System.exit(run(requireTerminal(System.console()), args));
+    }
+
+    /** Déroulé de l'outil sur un terminal interactif ; rend le code de sortie. */
+    static int run(Console console, String[] args) {
         PrintWriter out = console.writer();
         Optional<Options> parsed = options(args);
         if (parsed.isEmpty()) {
-            out.println("Usage : --jdbc-url <url> --db-user <compte> (--tenant <uuid> | --create-tenant <nom>) "
-                    + "--login <identifiant> --etab <établissement> --roles <rôle[,rôle]>  (rôles : "
-                    + String.join(", ", Roles.ALL) + ")");
+            out.println("Usage : --jdbc-url <url> --db-user <compte> [--db-password-file <fichier 600>] "
+                    + "(--tenant <uuid> | --create-tenant <nom>) --login <identifiant> --etab <établissement> "
+                    + "--roles <rôle[,rôle]>  (rôles : " + String.join(", ", Roles.ALL) + ")");
             out.flush();
-            return;
+            return USAGE;
         }
         Options o = parsed.get();
         String login = o.login();
         String dbUser = o.dbUser();
+        // Fichier du mot de passe de la base contrôlé avant toute saisie : un refus ne fait rien taper pour rien.
+        char[] dbPassword = o.dbPasswordFile().map(CreateAccount::readDbPasswordFile).orElse(null);
         PasswordPolicy policy = PasswordPolicy.load();
         PasswordHasher hasher = PasswordHasher.specification();
         char[] password = console.readPassword("Mot de passe du compte %s : ", login);
@@ -183,14 +271,14 @@ public final class CreateAccount {
             if (password == null || !Arrays.equals(password, again)) {
                 out.println("Les deux saisies diffèrent : compte non créé.");
                 out.flush();
-                return;
+                return REFUSED;
             }
             passwordPhc = policy.hashNew(password, hasher);
         } catch (PasswordPolicy.RefusedException e) {
             out.println("Mot de passe refusé (" + e.refusal() + ") : 12 à 128 caractères, absent de la liste des "
                     + "mots de passe courants, sans le nom du service.");
             out.flush();
-            return;
+            return REFUSED;
         } finally {
             if (password != null) {
                 Arrays.fill(password, '\0');
@@ -199,7 +287,12 @@ public final class CreateAccount {
                 Arrays.fill(again, '\0');
             }
         }
-        char[] dbPassword = console.readPassword("Mot de passe de la base pour %s : ", dbUser);
+        if (dbPassword == null) {
+            dbPassword = console.readPassword("Mot de passe de la base pour %s : ", dbUser);
+            if (dbPassword == null) {
+                return REFUSED;
+            }
+        }
         SecureRandom random = new SecureRandom();
         KeyStoreSigningKeyProvider keys = new KeyStoreSigningKeyProvider();
         TotpSecretCipher cipher = new TotpSecretCipher(keys::totpKey, random);
@@ -209,7 +302,7 @@ public final class CreateAccount {
             created = create(store, o, passwordPhc, cipher, hasher, random, out);
             if (created.isEmpty()) {
                 out.flush();
-                return;
+                return REFUSED;
             }
             Created c = created.get();
             out.println("Compte créé dans le tenant " + c.tenant() + ". Identifiant pseudonyme (sub) : " + c.id());
@@ -221,6 +314,7 @@ public final class CreateAccount {
             }
             out.println("La première connexion exige un code TOTP juste.");
             out.flush();
+            return CREATED;
         } finally {
             created.ifPresent(c -> Arrays.fill(c.totpSecret(), (byte) 0));
             Arrays.fill(dbPassword, '\0');

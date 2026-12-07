@@ -16,7 +16,7 @@ import tn.medimagetrust.common.audit.AuditEventType;
 /**
  * Listes blanches des identifiants d'audit (revue de cohérence, constat 15) : une seule définition par champ, recopiée
  * à l'identique dans core ({@code common.audit.AuditEvent}), dans la chaîne d'api ({@link AuditEvent}) et dans le
- * {@code CHECK} de {@code db/001_audit_log.sql}. Toute divergence fait échouer ce test. Le package audit ne peut pas
+ * {@code CHECK} de {@code db/migration/V1__audit_log.sql}. Toute divergence fait échouer ce test. Le package audit ne peut pas
  * dépendre de core (règle ArchUnit 4) : l'égalité est donc prouvée ici, dans les sources de test.
  */
 class AuditIdentifiersSyncTest {
@@ -27,7 +27,7 @@ class AuditIdentifiersSyncTest {
     private static final String CORE_REASON = tn.medimagetrust.common.audit.AuditEvent.REASON_REGEX;
 
     private static String sql() throws IOException {
-        return Files.readString(Path.of("db", "001_audit_log.sql"), StandardCharsets.UTF_8);
+        return Files.readString(Path.of("db", "migration", "V1__audit_log.sql"), StandardCharsets.UTF_8);
     }
 
     /** Alphabet d'une expression {@code [classe]{min,max}}. */

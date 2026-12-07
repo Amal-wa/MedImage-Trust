@@ -63,6 +63,13 @@ public final class RepositoryIamStore implements IamStore {
     }
 
     @Override
+    public Optional<TenantInfo> findTenantByName(String name) {
+        Objects.requireNonNull(name, "name");
+        return tx(TenantIds.PLATFORM, r -> r.tenantNamed(name).map(t -> new TenantInfo(t.id, t.name,
+                TenantEntity.ACTIVE.equals(t.status))));
+    }
+
+    @Override
     public void createTenant(UUID id, String name) {
         TenantEntity t = new TenantEntity(Objects.requireNonNull(id, "id"), Objects.requireNonNull(name, "name"),
                 TenantEntity.ACTIVE);

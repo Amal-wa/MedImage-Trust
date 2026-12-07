@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>tn.medimage</groupId>
+    <artifactId>medimage-middleware</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
+  </parent>
+
+  <artifactId>medimage-db-migrate</artifactId>
+  <packaging>jar</packaging>
+  <name>MedImage-Trust :: db (outil de migration Flyway : validate, migrate, info)</name>
+
+  <!--
+    Outil de migration des bases, lancé hors de WildFly par scripts/lib/db.sh (déploiement, CI, tests SQL) :
+      java -jar middleware/db/target/db-migrate.jar (racine, fichier de connexion, validate, migrate ou info)
+    Il embarque seulement flyway-core, flyway-database-postgresql et le pilote PostgreSQL (et leurs dépendances
+    d'exécution), aux versions du POM parent, les mêmes que les tests : construit par Maven, il figure donc dans le
+    SBOM et dans la revue des dépendances. Aucune commande clean. Jamais dans un WAR.
+    Livré dans releases/<sha>/middleware/db/target/ (db-migrate.jar et lib/), avec la configuration
+    middleware/db/flyway.conf du même commit.
+  -->
+  <dependencies>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <scope>compile</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <scope>compile</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>db-migrate</finalName>
+    <plugins>
+      <!-- java -jar : classe principale et chemin des bibliothèques (lib/, à côté du jar) dans le manifeste. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifest>
+              <mainClass>tn.medimagetrust.db.DbMigrate</mainClass>
+              <addClasspath>true</addClasspath>
+              <classpathPrefix>lib/</classpathPrefix>
+            </manifest>
+          </archive>
+        </configuration>
+      </plugin>
+      <!-- Bibliothèques d'exécution seulement (portées compile et runtime), copiées dans target/lib à l'empaquetage. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>db-migrate-lib</id>
+            <phase>package</phase>
+            <goals>
+              <goal>copy-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeScope>runtime</includeScope>
+              <outputDirectory>${project.build.directory}/lib</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

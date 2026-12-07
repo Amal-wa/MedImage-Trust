@@ -1,9 +1,11 @@
 -- =============================================================================
--- MedImage-Trust : iam sans état (phase 2). À appliquer après 001_iam.sql.
+-- MedImage-Trust : iam sans état (phase 2). Après V3__iam.sql.
 -- PostgreSQL 18. Voir middleware/iam/docs/iam.md (« iam sans état »).
 --
--- À exécuter UNE FOIS, en superutilisateur :
---   psql -v ON_ERROR_STOP=1 -f 002_iam_stateless.sql medimage
+-- Migration Flyway (configuration commune : middleware/db/flyway.conf), appliquée par le
+-- déploiement avec le rôle propriétaire des migrations (scripts/prod/activate.sh), jamais
+-- à la main. Transaction : celle de Flyway (group=true : toutes les migrations d'un
+-- déploiement ensemble). Une migration publiée sur main ne change plus jamais.
 --
 -- 1. Codes d'autorisation et jetons de rafraîchissement ne sont plus stockés :
 --    ce sont des jetons PASETO v4.local chiffrés (clé symétrique du magasin
@@ -25,12 +27,10 @@
 -- cours restent valides jusqu'à leur expiration (15 min au plus).
 -- =============================================================================
 
-BEGIN;
-
 DO $$
 BEGIN
   IF to_regclass('public.account') IS NULL OR to_regclass('public.revoked_token') IS NULL THEN
-    RAISE EXCEPTION '002_iam_stateless : appliquer 001_iam.sql d''abord' USING ERRCODE = '55000';
+    RAISE EXCEPTION 'V4__iam_stateless : V3__iam.sql absente' USING ERRCODE = '55000';
   END IF;
 END
 $$;
@@ -102,5 +102,3 @@ GRANT EXECUTE ON FUNCTION iam_purge_expired(TIMESTAMPTZ) TO iam_app;
 
 ALTER TABLE    login_throttle                 OWNER TO iam_owner;
 ALTER FUNCTION iam_purge_expired(TIMESTAMPTZ) OWNER TO iam_owner;
-
-COMMIT;

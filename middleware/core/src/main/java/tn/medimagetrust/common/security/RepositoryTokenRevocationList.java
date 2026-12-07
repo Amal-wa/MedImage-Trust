@@ -14,7 +14,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * Liste de révocation PostgreSQL (table {@code revoked_token} de {@code iam/db/001_iam.sql}), par le dépôt Jakarta
+ * Liste de révocation PostgreSQL (table {@code revoked_token} de {@code iam/db/migration/V3__iam.sql}), par le dépôt Jakarta
  * Data {@link tn.medimagetrust.common.security.data.RevokedTokenRepository}.
  *
  * <p>Bean CDI (api, et filtres d'iam) : unité de persistance {@value #UNIT} (source JNDI

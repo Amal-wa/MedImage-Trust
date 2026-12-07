@@ -8,7 +8,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Accès aux données d'iam (schéma {@code iam/db/001_iam.sql}). Implémentation de production :
+ * Accès aux données d'iam (schéma {@code iam/db/migration/V3__iam.sql}). Implémentation de production :
  * {@code iam.store.data.RepositoryIamStore} (dépôt Jakarta Data) ; implémentation en mémoire : sources de test seulement.
  *
  * <p>Toute erreur d'accès lève une exception non vérifiée : l'appelant refuse l'opération (échec fermé). Les mises à
@@ -17,7 +17,7 @@ import java.util.UUID;
  * rafraîchissement ne sont <b>pas</b> stockés (jetons sans état, {@code iam.oauth.GrantTokens}).</p>
  *
  * <p><b>Multi-tenant.</b> Chaque opération sur un compte ou un code de secours porte le tenant
- * ({@code iam/db/003_iam_multi_tenant.sql}) : il vient du tenant choisi à la connexion, puis du {@code tid} d'un
+ * ({@code iam/db/migration/V5__iam_multi_tenant.sql}) : il vient du tenant choisi à la connexion, puis du {@code tid} d'un
  * code, d'un jeton de rafraîchissement ou d'un jeton d'accès vérifié, jamais d'une autre donnée du client. Le
  * magasin de production ouvre chaque transaction dans ce tenant (partitionnement Hibernate {@code @TenantId}, et
  * sécurité au niveau des lignes de PostgreSQL) : un compte d'un autre tenant est introuvable.</p>
@@ -38,6 +38,12 @@ public interface IamStore {
 
     /** Tenant du registre, ou vide s'il n'existe pas. */
     Optional<TenantInfo> findTenant(UUID id);
+
+    /**
+     * Tenant du registre portant ce nom (unique, contrainte SQL), ou vide. Outil d'administration seulement : refus
+     * propre d'un {@code --create-tenant} dont le nom existe déjà.
+     */
+    Optional<TenantInfo> findTenantByName(String name);
 
     /** Création d'un tenant actif (outil d'administration seulement). */
     void createTenant(UUID id, String name);

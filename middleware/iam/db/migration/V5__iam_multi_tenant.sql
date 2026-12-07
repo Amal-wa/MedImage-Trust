@@ -1,12 +1,14 @@
 -- =============================================================================
--- MedImage-Trust : iam multi-tenant (un tenant = un établissement). À appliquer
--- après 002_iam_stateless.sql ET api/db/002_audit_log_multi_tenant.sql (qui crée
+-- MedImage-Trust : iam multi-tenant (un tenant = un établissement). Après
+-- V4__iam_stateless.sql ET api/db/migration/V2__audit_log_multi_tenant.sql (qui crée
 -- le registre tenant, la plateforme, le tenant par défaut et
 -- medimage_current_tenant()). PostgreSQL 18. Voir middleware/iam/docs/iam.md
 -- (« Multi-tenant ») et middleware/README.md.
 --
--- À exécuter UNE FOIS, en superutilisateur :
---   psql -v ON_ERROR_STOP=1 -f 003_iam_multi_tenant.sql medimage
+-- Migration Flyway (configuration commune : middleware/db/flyway.conf), appliquée par le
+-- déploiement avec le rôle propriétaire des migrations (scripts/prod/activate.sh), jamais
+-- à la main. Transaction : celle de Flyway (group=true : toutes les migrations d'un
+-- déploiement ensemble). Une migration publiée sur main ne change plus jamais.
 --
 -- 1. tenant_id non nul sur account, recovery_code, revoked_token et
 --    login_throttle. Les lignes existantes reçoivent le tenant par défaut
@@ -26,21 +28,19 @@
 --    le tenant de session de l'appelant.
 -- =============================================================================
 
-BEGIN;
-
 DO $$
 BEGIN
   IF to_regclass('public.account') IS NULL OR to_regclass('public.login_throttle') IS NULL THEN
-    RAISE EXCEPTION '003_iam_multi_tenant : appliquer 001_iam.sql puis 002_iam_stateless.sql d''abord'
+    RAISE EXCEPTION 'V5__iam_multi_tenant : V3__iam.sql ou V4__iam_stateless.sql absente'
       USING ERRCODE = '55000';
   END IF;
   IF to_regclass('public.tenant') IS NULL OR to_regprocedure('public.medimage_current_tenant()') IS NULL
      OR NOT EXISTS (SELECT 1 FROM public.tenant WHERE legacy_default) THEN
-    RAISE EXCEPTION '003_iam_multi_tenant : appliquer api/db/002_audit_log_multi_tenant.sql d''abord'
+    RAISE EXCEPTION 'V5__iam_multi_tenant : api/db/migration/V2__audit_log_multi_tenant.sql absente'
       USING ERRCODE = '55000';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.account'::regclass AND attname = 'tenant_id') THEN
-    RAISE EXCEPTION '003_iam_multi_tenant : déjà appliqué' USING ERRCODE = '55000';
+    RAISE EXCEPTION 'V5__iam_multi_tenant : déjà appliquée' USING ERRCODE = '55000';
   END IF;
 END
 $$;
@@ -161,5 +161,3 @@ GRANT UPDATE (name, status) ON tenant TO iam_admin;
 GRANT REFERENCES ON tenant TO iam_owner;
 
 ALTER FUNCTION iam_purge_expired(TIMESTAMPTZ) OWNER TO iam_owner;
-
-COMMIT;

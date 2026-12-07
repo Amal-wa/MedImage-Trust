@@ -197,23 +197,37 @@ iam_host_properties() {
 # Applique toute la configuration jboss-cli (Infrastructure as Code) à l'instance démarrée $1, pour l'environnement $2.
 # Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), hsts.cli (valeur HSTS de l'environnement),
 # add-api.cli deux fois (api-host pour api.<domaine>, puis iam-host pour iam.<domaine> : deux hôtes distincts),
-# api-properties.cli, iam-datasources.cli, iam-keys.cli, iam-properties.cli, puis rechargement.
+# api-properties.cli, sources de données (dev : iam-datasources.cli ; prod : iam-datasources-prod.cli, mots de passe
+# dans le magasin d'identifiants Elytron de bootstrap-postgres.sh), iam-keys.cli, iam-properties.cli, rechargement.
 configure_wildfly() {
-    local home="$1" env="$2" props iam_props tmpdir secret
+    local home="$1" env="$2" props iam_props tmpdir secret secrets=(keystore.pass) datasources=iam-datasources.cli
+    if [[ "$env" == "dev" ]]; then
+        secrets+=(db-api.pass db-iam.pass)
+    else
+        datasources=iam-datasources-prod.cli
+    fi
     tmpdir="$(mktemp -d)"
-    # Fichier temporaire : il contient les mots de passe (TLS, clés d'iam, bases), effacé à la fin de la fonction.
+    # Fichier temporaire : il contient les mots de passe (TLS, clés d'iam ; bases en dev), effacé à la fin.
     props="${tmpdir}/${env}.properties"
     effective_properties "$env" "$props"
     [[ -s "${MIT_TLS_DIR}/keystore.pass" ]] || die "mot de passe du magasin TLS absent (${MIT_TLS_DIR}/keystore.pass)"
     printf 'tls.keystore.password=%s\n' "$(cat "${MIT_TLS_DIR}/keystore.pass")" >> "$props"
-    for secret in keystore.pass db-api.pass db-iam.pass; do
+    for secret in "${secrets[@]}"; do
         [[ -s "${MIT_IAM_DIR}/${secret}" ]] || { rm -rf "$tmpdir"; die "secret d'iam absent (${MIT_IAM_DIR}/${secret})"; }
     done
-    {
-        printf 'iam.keystore.password=%s\n' "$(cat "${MIT_IAM_DIR}/keystore.pass")"
-        printf 'db.api.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-api.pass")"
-        printf 'db.iam.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-iam.pass")"
-    } >> "$props"
+    printf 'iam.keystore.password=%s\n' "$(cat "${MIT_IAM_DIR}/keystore.pass")" >> "$props"
+    if [[ "$env" == "dev" ]]; then
+        {
+            printf 'db.api.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-api.pass")"
+            printf 'db.iam.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-iam.pass")"
+        } >> "$props"
+    elif ! jboss_cli "$home" --command="/subsystem=elytron/credential-store=$(read_prop "$props" db.credential.store):read-resource" \
+        >/dev/null 2>&1; then
+        # Premier serveur : la base n'existe pas encore. bootstrap-postgres.sh crée le magasin, puis applique
+        # iam-datasources-prod.cli. D'ici là, iam refuse ce qui touche la base (503, échec fermé).
+        log "AVERTISSEMENT : magasin d'identifiants absent ; sources de données configurées par scripts/prod/bootstrap-postgres.sh"
+        datasources=""
+    fi
 
     local step
     for step in tls.cli limits.cli default-host.cli add-host.cli hsts.cli; do
@@ -231,7 +245,7 @@ configure_wildfly() {
     log "jboss-cli : add-api.cli (hôte iam-host, iam.$(domain_for "$env"))"
     jboss_cli "$home" --file="${MIT_CLI_DIR}/add-api.cli" --properties="$iam_props" \
         || { rm -rf "$tmpdir"; die "échec de add-api.cli (iam)"; }
-    for step in api-properties.cli iam-datasources.cli iam-keys.cli iam-properties.cli; do
+    for step in api-properties.cli ${datasources} iam-keys.cli iam-properties.cli; do
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
@@ -291,29 +305,23 @@ EOF
 }
 
 # Prépare les secrets et le magasin de clés d'iam (dossier $MIT_IAM_DIR, 700 ; fichiers 600), avant le démarrage :
-# mot de passe du magasin (aléatoire) ; mots de passe des comptes de base (aléatoires en dev, sans base dans le job CD ;
-# en prod, lus dans MEDIMAGE_DB_API_PASSWORD et MEDIMAGE_DB_IAM_PASSWORD, comptes créés par l'administrateur de la
-# base) ; iam.env, lu par bin/standalone.conf ; puis le magasin PKCS#12 (première clé Ed25519 active, clé AES du TOTP)
-# s'il n'existe pas (magasin existant : complété ensuite par migrate_iam_keys). Rien de tout cela n'est écrit dans le
-# dépôt.
+# mot de passe du magasin (aléatoire) ; en dev seulement, mots de passe des comptes de base (aléatoires, sans base dans
+# le job CD) ; en prod, aucun : scripts/prod/bootstrap-postgres.sh les tire sur le serveur et les met dans le magasin
+# d'identifiants Elytron des sources de données ; iam.env, lu par bin/standalone.conf ; puis le magasin PKCS#12
+# (première clé Ed25519 active, clé AES du TOTP) s'il n'existe pas (magasin existant : complété ensuite par
+# migrate_iam_keys). Rien de tout cela n'est écrit dans le dépôt.
 prepare_iam() {
-    local env="$1" ks="${MIT_IAM_DIR}/iam-keys.p12" name var value old_umask
+    local env="$1" ks="${MIT_IAM_DIR}/iam-keys.p12" name old_umask
     old_umask="$(umask)"
     mkdir -p "$MIT_IAM_DIR"
     chmod 700 "$MIT_IAM_DIR"
     umask 077
     [[ -s "${MIT_IAM_DIR}/keystore.pass" ]] || openssl rand -hex 24 > "${MIT_IAM_DIR}/keystore.pass"
-    for name in api iam; do
-        [[ -s "${MIT_IAM_DIR}/db-${name}.pass" ]] && continue
-        if [[ "$env" == "dev" ]]; then
-            openssl rand -hex 24 > "${MIT_IAM_DIR}/db-${name}.pass"
-        else
-            var="MEDIMAGE_DB_${name^^}_PASSWORD"
-            value="${!var:-}"
-            [[ -n "$value" ]] || die "$var est obligatoire en prod (compte de base de ${name})"
-            printf '%s\n' "$value" > "${MIT_IAM_DIR}/db-${name}.pass"
-        fi
-    done
+    if [[ "$env" == "dev" ]]; then
+        for name in api iam; do
+            [[ -s "${MIT_IAM_DIR}/db-${name}.pass" ]] || openssl rand -hex 24 > "${MIT_IAM_DIR}/db-${name}.pass"
+        done
+    fi
     printf 'MEDIMAGE_IAM_KEYSTORE_PASSWORD=%s\nexport MEDIMAGE_IAM_KEYSTORE_PASSWORD\n' \
         "$(cat "${MIT_IAM_DIR}/keystore.pass")" > "${MIT_IAM_DIR}/iam.env"
     if [[ ! -f "$ks" ]]; then
@@ -327,17 +335,25 @@ prepare_iam() {
 
 # Migration idempotente du magasin de clés d'iam (iam sans état, wildfly/iam-migrate-keys.sh) pour l'instance $1 et
 # l'environnement $2 : clé symétrique mit-local-… et clé HMAC des compteurs ajoutées si elles manquent, avec un
-# événement d'audit ; magasin complet : rien n'est fait, la base n'est pas contactée. Appelée par install-wildfly.sh et
-# deploy.sh, avant le test de fumée. Échec (base injoignable, WAR ou bibliothèques absents) : arrêt, magasin inchangé.
+# événement d'audit ; magasin complet : rien n'est fait, la base n'est pas contactée. Appelée par activate.sh (avant
+# la bascule), install-wildfly.sh et deploy.sh. Échec (base injoignable, WAR ou bibliothèques absents) : arrêt, magasin
+# inchangé. Compte de base : dev, celui d'iam ; prod, celui de l'outil d'administration (db.admin.user, mot de passe
+# dans db.admin.password-file : les mots de passe d'iam ne sont que dans le magasin Elytron de WildFly).
 migrate_iam_keys() {
-    local home="$1" env="$2" ks="${MIT_IAM_DIR}/iam-keys.p12" version url user
+    local home="$1" env="$2" ks="${MIT_IAM_DIR}/iam-keys.p12" version url user password_file
     [[ -f "$ks" ]] || die "magasin de clés d'iam absent (${ks}) : lancer d'abord install-wildfly.sh"
     [[ -s "${MIT_IAM_DIR}/keystore.pass" ]] || die "mot de passe du magasin de clés d'iam absent"
     version="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_JDBC_VERSION)"
     url="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.url)"
-    user="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.iam.user)"
+    if [[ "$env" == "dev" ]]; then
+        user="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.iam.user)"
+        password_file="${MIT_IAM_DIR}/db-iam.pass"
+    else
+        user="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.admin.user)"
+        password_file="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.admin.password-file)"
+    fi
     MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" \
-        IAM_JDBC_URL="$url" IAM_DB_USER="$user" IAM_DB_PASSWORD_FILE="${MIT_IAM_DIR}/db-iam.pass" \
+        IAM_JDBC_URL="$url" IAM_DB_USER="$user" IAM_DB_PASSWORD_FILE="$password_file" \
         PG_JDBC_JAR="${home}/modules/org/postgresql/main/postgresql-${version}.jar" \
         IAM_WAR="${MIT_IAM_WAR:-${MIT_REPO}/middleware/iam/target/iam-1.0.war}" \
         IAM_CLI_LIB="${MIT_IAM_CLI_LIB:-${MIT_REPO}/middleware/iam/target/cli-lib}" \

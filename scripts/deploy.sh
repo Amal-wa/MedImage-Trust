@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Complète au besoin le magasin de clés d'iam (migrate_iam_keys, idempotent), déploie les deux WAR et la PWA sur
-# l'instance WildFly active, recharge, puis lance le test de fumée.
+# Complète au besoin le magasin de clés d'iam (migrate_iam_keys, idempotent ; en prod, activate.sh l'a déjà fait avant
+# la bascule, rien à faire ici), déploie les deux WAR et la PWA sur l'instance WildFly active, recharge, puis lance le
+# test de fumée (en prod : base active, locale, migrations à jour, appel public qui lit la base).
 #
 # Usage : scripts/deploy.sh <dev|prod>
 #
@@ -16,6 +17,8 @@ MIT_SCRIPT="deploy"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=lib/prod-checks.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/prod-checks.sh"
+# shellcheck source=lib/db.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
 
 [[ $# -eq 1 ]] || die "usage : $0 <dev|prod>"
 ENV_NAME="$1"
@@ -270,6 +273,42 @@ check_whoami() {
     log "OK : /api/whoami sans jeton → 401 application/problem+json, sans trace"
 }
 
+# Base de prod, sur le serveur : PostgreSQL actif, à l'écoute de l'interface locale seulement, et aucune migration en
+# attente ni en échec (commande info de l'outil de migration, compte d'administration en lecture de l'historique). Puis, par l'adresse publique d'iam, un appel qui lit
+# la base répond l'erreur attendue, jamais 500 ni 503 (pc_check_database).
+check_database() {
+    local major url port lines local_addr bad="" info detail client redirect
+    major="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_MAJOR)"
+    systemctl is-active --quiet "postgresql@${major}-main.service" \
+        || fail "PostgreSQL ${major} n'est pas actif (postgresql@${major}-main.service)"
+    url="$(read_prop "${MIT_CLI_DIR}/${ENV_NAME}.properties" db.url)"
+    [[ "$url" =~ ^jdbc:postgresql://localhost:([0-9]+)/ ]] || fail "db.url ne désigne pas localhost : $url"
+    port="${BASH_REMATCH[1]}"
+    lines="$(ss -ltnH "sport = :${port}")"
+    [[ -n "$lines" ]] || fail "PostgreSQL n'écoute pas sur le port ${port}"
+    while read -r _ _ _ local_addr _; do
+        case "${local_addr%:*}" in
+            127.0.0.1|'[::1]') ;;
+            *) bad+="${local_addr} " ;;
+        esac
+    done <<<"$lines"
+    [[ -z "$bad" ]] || fail "PostgreSQL écoute hors de l'interface locale : ${bad}"
+    log "OK : PostgreSQL ${major} actif, à l'écoute de $(awk '{print $4}' <<<"$lines" | tr '\n' ' ')seulement"
+    # Outil de migration de la version déployée (releases/<sha>/middleware/db/target), livré avec elle.
+    # Compte d'administration (lecture de l'historique) : hors fenêtre, le propriétaire ne peut pas se connecter.
+    db_reader_connection "${MIT_CLI_DIR}/${ENV_NAME}.properties"
+    info="$(db_check_info "$MIT_REPO")" || { rm -f "$MIT_DB_CONNECTION"; fail "info des migrations : $info"; }
+    rm -f "$MIT_DB_CONNECTION"
+    unset MIT_DB_CONNECTION
+    log "OK : info des migrations : $info"
+    client="$(read_prop "${MIT_CLI_DIR}/${ENV_NAME}.properties" medimage.iam.client-id)"
+    redirect="$(read_prop "${MIT_CLI_DIR}/${ENV_NAME}.properties" medimage.iam.redirect-uris)"
+    redirect="${redirect%%,*}"
+    redirect="${redirect//@MIT_DOMAIN@/${DOMAIN}}"
+    detail="$(pc_check_database "$ISSUER_EXPECTED" "$client" "$redirect" "${CURL_TLS[@]}")" || fail "$detail"
+    log "OK : $detail"
+}
+
 # Contrôles de prod (scripts/lib/prod-checks.sh), à la place de l'agrafage OCSP (fin d'OCSP chez Let's Encrypt) :
 # chaîne vérifiée contre le magasin système (api, iam et domaine nu), SAN, expiration à plus de 14 jours, CAA limité à
 # letsencrypt.org, DNSSEC validé par un résolveur validant.
@@ -290,6 +329,7 @@ check_prod_only() {
     log "OK : $detail"
     detail="$(pc_check_dnssec "$DOMAIN" "$API_HOST" "$IAM_HOST")" || fail "$detail"
     log "OK : $detail"
+    check_database
 }
 
 main() {

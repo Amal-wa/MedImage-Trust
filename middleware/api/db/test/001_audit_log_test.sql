@@ -1,4 +1,4 @@
--- Tests du schéma 001_audit_log.sql. À lancer sur une base JETABLE, en superutilisateur, par
+-- Tests du schéma V1__audit_log.sql. À lancer sur une base JETABLE, en superutilisateur, par
 --   db/test/run.sh   (qui se place dans db/ : le fichier de vecteurs est lu par un chemin relatif)
 -- Chaque cas négatif prouve qu'une attaque est refusée (« test du test ») ; le script
 -- s'arrête avec une erreur si un cas négatif passe ou échoue pour la mauvaise raison.

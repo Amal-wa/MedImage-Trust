@@ -2,10 +2,10 @@
 
 iam authentifie (OAuth 2.1, code d'autorisation + PKCE `S256` ; mot de passe + TOTP) et émet les jetons d'accès
 PASETO `v4.public` que vérifient api et iam par `AccessTokenVerifier` de core. Exigences : SEC01, SEC02, SEC07
-(dossier v2.6 §7, §8.2, annexe des exigences). Schéma : [`../db/001_iam.sql`](../db/001_iam.sql),
-[`../db/002_iam_stateless.sql`](../db/002_iam_stateless.sql) puis, après
-[`../../api/db/002_audit_log_multi_tenant.sql`](../../api/db/002_audit_log_multi_tenant.sql),
-[`../db/003_iam_multi_tenant.sql`](../db/003_iam_multi_tenant.sql). iam est **sans état** (voir « iam sans état ») et
+(dossier v2.6 §7, §8.2, annexe des exigences). Schéma : [`../db/migration/V3__iam.sql`](../db/migration/V3__iam.sql),
+[`../db/migration/V4__iam_stateless.sql`](../db/migration/V4__iam_stateless.sql) puis, après
+[`../../api/db/migration/V2__audit_log_multi_tenant.sql`](../../api/db/migration/V2__audit_log_multi_tenant.sql),
+[`../db/migration/V5__iam_multi_tenant.sql`](../db/migration/V5__iam_multi_tenant.sql). iam est **sans état** (voir « iam sans état ») et
 **multi-tenant** : un tenant = un établissement (voir « Multi-tenant »).
 
 ## Packages
@@ -216,7 +216,7 @@ sur la même base et le même magasin de clés sont interchangeables (`Interchan
   appelle `iam_purge_expired()` : entrées expirées de `revoked_token` (1 min de marge) et compteurs inactifs de
   `login_throttle` (1 h). Idempotente : deux instances qui purgent ensemble ne se gênent pas.
 - **TOTP** : le dernier pas accepté (`totp_last_step`) reste une donnée du compte, en base.
-- **Plus de tables `auth_code` ni `refresh_token`** (supprimées par `002_iam_stateless.sql`, avec leur code). À la
+- **Plus de tables `auth_code` ni `refresh_token`** (supprimées par `V4__iam_stateless.sql`, avec leur code). À la
   migration, les connexions en cours doivent être refaites (les jetons d'accès déjà émis restent valables jusqu'à leur
   expiration, 5 min au plus).
 
@@ -261,7 +261,7 @@ Un tenant = un établissement ; base partagée, colonne `tenant_id` non nulle su
 - **Audit** : une chaîne par tenant (`RepositoryAuditSink` verrouille la chaîne du tenant de l'événement, genèse
   `AuditChainFormat.genesis(tenant)`). Rotation et migration des clés : chaîne de la plateforme.
 - **Deux niveaux.** Hibernate `@TenantId` sur les entités, session ouverte avec le tenant
-  (`DataSessions.inTransaction`), et sécurité au niveau des lignes `ENABLE` + `FORCE` (`003_iam_multi_tenant.sql`).
+  (`DataSessions.inTransaction`), et sécurité au niveau des lignes `ENABLE` + `FORCE` (`V5__iam_multi_tenant.sql`).
   Les compteurs de ralentissement par adresse et par identifiant inconnu sont dans le tenant plateforme ; ceux d'un
   compte sont des colonnes du compte, donc de son tenant.
 - **Création.** `scripts/iam/create-account.sh` exige exactement une option : `--tenant <uuid>` (tenant existant et
@@ -325,27 +325,85 @@ test de fumée, par la fonction `migrate_iam_keys` de `scripts/lib/common.sh`. E
   l'ancien par un renommage atomique. Audit impossible (base injoignable, droits) : magasin inchangé, déploiement
   arrêté avant le test de fumée (échec fermé ; le retour arrière garde l'ancien magasin, que l'ancienne version lit).
 
-Le compte et l'URL de la base viennent de `<env>.properties` (`db.url`, `db.iam.user`), le mot de passe de
-`$MIT_BASE/iam/db-iam.pass`, le pilote du module `org.postgresql` de WildFly ; l'outil a besoin du WAR et de
+Le compte et l'URL de la base viennent de `<env>.properties` : en dev, `db.url`, `db.iam.user` et le mot de passe
+de `$MIT_BASE/iam/db-iam.pass` ; en prod, `db.url`, `db.admin.user` (`medimage_admin`) et le mot de passe de
+`db.admin.password-file` (`/etc/medimage/db-admin.pass`, 600, deploy, créé par `scripts/prod/bootstrap-postgres.sh`).
+Le pilote vient du module `org.postgresql` de WildFly ; l'outil a besoin du WAR et de
 `iam/target/cli-lib`, livrés avec chaque version (`cd.yml`, sommes SHA-256 vérifiées sur le serveur).
 
 **Audit de la rotation.** L'événement `KEY_ROTATION` (acteur `system`, ressource `mit-sign-<activation>`, motif
 `key_scheduled`) est écrit par le script, par l'outil `iam.cli.RecordKeyRotation` : les clés sont ajoutées à une
 copie du magasin, l'outil vérifie la copie et écrit l'événement, puis la copie remplace le magasin. Audit
 impossible : le magasin reste inchangé. Variables : `IAM_JDBC_URL`, `IAM_DB_USER` (compte d'iam),
-`IAM_DB_PASSWORD_FILE` (fichier, jamais le mot de passe), `PG_JDBC_JAR`. `--init` (installation) crée toutes les
+`IAM_DB_PASSWORD_FILE` (fichier, jamais le mot de passe), `PG_JDBC_JAR`. En prod, `IAM_DB_USER=medimage_admin` et
+`IAM_DB_PASSWORD_FILE=/etc/medimage/db-admin.pass` : les mots de passe des comptes de WildFly sont dans le magasin
+d'identifiants Elytron et n'existent plus dans un fichier. `--init` (installation) crée toutes les
 clés (signature, symétrique, TOTP, HMAC) et n'écrit pas d'événement : la base peut ne pas exister encore. Dev : `scripts/dev/iam-keys.sh` ou `.ps1`, dans `.dev/iam/` (ignoré
 par git, vérifié par `git check-ignore`).
 
 ## Base de données
 
-`iam/db/001_iam.sql`, `iam/db/002_iam_stateless.sql`, `api/db/002_audit_log_multi_tenant.sql` puis
-`iam/db/003_iam_multi_tenant.sql` (à appliquer dans cet ordre, une fois chacun, en superutilisateur ; `001_audit_log.sql`
-d'api avant le tout). Après : `tenant` (registre), `account`, `recovery_code`, `revoked_token` (révocations, usages
+Une seule base, `medimage`, pour api et iam : les tables d'iam portent des clés étrangères vers `tenant`, et api lit
+`revoked_token`. Migrations Flyway, dans l'ordre des numéros (une seule suite pour les deux dossiers) :
+`api/db/migration/V1__audit_log.sql`, `api/db/migration/V2__audit_log_multi_tenant.sql`,
+`iam/db/migration/V3__iam.sql`, `iam/db/migration/V4__iam_stateless.sql`, `iam/db/migration/V5__iam_multi_tenant.sql`.
+Configuration commune : `middleware/db/flyway.conf` ; règles (migrations immuables, retour arrière) :
+`docs/mise-en-production.md`, section « Base de données ».
+
+Après : `tenant` (registre), `account`, `recovery_code`, `revoked_token` (révocations, usages
 uniques, familles), `login_throttle` (compteurs par IP et identifiant inconnu), toutes avec `tenant_id` et la sécurité
-au niveau des lignes (`ENABLE` + `FORCE`), fonction `iam_purge_expired()` (`SECURITY DEFINER`, parcourt les tenants). `auth_code` et `refresh_token` n'existent plus. Rôles `NOLOGIN` : `iam_owner` (propriétaire),
-`iam_app` (lecture, mises à jour des seules colonnes de connexion et des compteurs, aucun `DELETE`), `iam_admin`
-(création de compte, rôles), `revocation_reader` (api : lecture de `revoked_token`).
+au niveau des lignes (`ENABLE` + `FORCE`), fonction `iam_purge_expired()` (`SECURITY DEFINER`, parcourt les tenants). `auth_code` et `refresh_token` n'existent plus.
+
+### Rôles
+
+Deux sortes de rôles. Les rôles de groupe (`NOLOGIN`) portent les droits ; ils sont créés par les migrations et
+listés dans `middleware/db/roles.conf`. Les comptes de connexion (`LOGIN`) n'ont aucun droit propre : ils héritent
+d'un ou deux groupes. `roles.conf` est la seule liste ; `scripts/prod/bootstrap-postgres.sh` (serveur) et
+`PostgresSupport` (tests) la lisent.
+
+| Rôle | Sorte | Droits |
+|---|---|---|
+| `medimage_owner` | Flyway seulement, `NOLOGIN` hors fenêtre de migration | propriétaire de la base ; `USAGE, CREATE` sur `public` (schéma possédé par `platform_owner`) ; membre de `audit_owner`, `platform_owner`, `iam_owner` **pendant la fenêtre seulement** (`medimage-db-window open`/`close`, constat 62) ; applique les migrations |
+| `audit_owner`, `platform_owner`, `iam_owner` | groupe | propriétaires des objets d'api, du registre et d'iam |
+| `app_role` | groupe | api : écriture de l'audit (insertion seulement) |
+| `audit_maint_role` | groupe | maintenance de l'audit (aucun compte de connexion en prod) |
+| `iam_app` | groupe | iam : lecture, mises à jour des seules colonnes de connexion et des compteurs, aucun `DELETE` |
+| `iam_admin` | groupe | création de compte et de tenant, rôles |
+| `revocation_reader` | groupe | api : lecture de `revoked_token` |
+| `migration_reader` | groupe | lecture de `flyway_schema_history` (commande `info` hors fenêtre) |
+| `medimage_api` | connexion, WildFly (`MedImageDS`) | `revocation_reader` |
+| `medimage_iam` | connexion, WildFly (`MedImageIamDS`) | `iam_app`, `app_role` |
+| `medimage_admin` | connexion, outils seulement | `iam_admin`, `app_role`, `migration_reader` (`CreateAccount`, `MigrateKeyStore`, `iam-rotate-key.sh`, `info` des migrations) |
+
+Tous les comptes de connexion sont `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` ; ils héritent
+des seuls groupes de `roles.conf` (toute autre appartenance est retirée à chaque passage du script). `PUBLIC` n'a aucun droit sur la base ni sur le schéma `public`. Les privilèges
+par défaut de l'owner ne donnent rien : chaque droit est accordé par une migration, nommément.
+
+### Pourquoi l'application n'a pas de DDL
+
+- Le schéma ne change que par une migration relue, versionnée et contrôlée par la CI (somme, ordre, immuabilité).
+  Un compte applicatif qui pourrait créer, modifier ou supprimer un objet contournerait ce contrôle.
+- La sécurité au niveau des lignes (`FORCE`) ne protège que si le compte ne peut ni la désactiver
+  (`ALTER TABLE … DISABLE/NO FORCE ROW LEVEL SECURITY`, réservé au propriétaire), ni la contourner (`BYPASSRLS`), ni
+  modifier une politique. Les comptes de WildFly ne sont propriétaires de rien et n'ont pas `CREATE` sur le schéma.
+- Une faille dans l'application (injection SQL, par exemple) ne peut donc ni lire un autre tenant en retirant la
+  politique, ni effacer l'audit en changeant la table, ni créer une fonction `SECURITY DEFINER`.
+- Hibernate valide le schéma au démarrage (`validate`) et ne le crée jamais.
+
+`DatabaseRolesTest` (groupe `postgres`) le prouve sur PostgreSQL 18 : avec les comptes de l'application, `CREATE
+TABLE` (y compris temporaire), `ALTER TABLE`, `DROP TABLE`, `CREATE FUNCTION`, le changement de propriétaire, la
+désactivation de la sécurité au niveau des lignes, `DROP POLICY` et `CREATE POLICY` échouent ; avec
+`row_security = off`, la lecture d'une table protégée échoue ; aucun compte n'a `BYPASSRLS`, `SUPERUSER`,
+`CREATEROLE`, `CREATEDB` ni `REPLICATION`.
+
+### Mots de passe
+
+Générés sur le serveur par `bootstrap-postgres.sh` (`openssl rand`, 32 octets au moins), jamais affichés ni passés en
+argument, jamais régénérés à la relance (`--renew-password <compte>` pour un changement voulu). Comptes de WildFly :
+magasin d'identifiants Elytron `medimage-db` (alias = nom du compte), lu par `credential-reference` des sources de
+données. `medimage_owner` : `/etc/medimage/flyway-medimage.conf` (600, deploy), lu par Flyway lors du déploiement.
+`medimage_admin` : `/etc/medimage/db-admin.pass` (outils). WildFly ne peut pas lire `/etc/medimage`
+(`InaccessiblePaths` de son unité systemd).
 
 ### Accès aux données : Jakarta Data
 
@@ -420,11 +478,15 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `PersistenceXmlTest` | `persistence.xml` d'iam et d'api : unités, JTA, sources JNDI, réglages identiques à `IamPersistence` ; toute `@Entity` du code de production est déclarée |
 | `NoDatabaseAtStartupTest` | base absente : unités construites sans connexion, puis magasin, audit et révocation refusent |
 | `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13, 14, 15 (aucune session HTTP) et 16 (vérificateur de jetons par tenant) d'iam |
-| `CreateAccountTest` | outil de création : `--tenant` inconnu ou suspendu refusé (rien écrit) ; `--create-tenant` crée un tenant actif et le compte dedans (10 codes de secours) ; plateforme refusée ; options exclusives et canoniques ; sur PostgreSQL (groupe `postgres`, rôle `iam_admin`) : registre réel, plateforme active refusée, droits suffisants |
+| `CreateAccountTest` | outil de création : `--tenant` inconnu ou suspendu refusé (rien écrit) ; `--create-tenant` crée un tenant actif et le compte dedans (10 codes de secours) ; nom de tenant déjà pris refusé (code 3, rien écrit) ; plateforme refusée ; options exclusives et canoniques ; sans terminal interactif : refus ; `--db-password-file` : fichier vide, illisible ou lisible par le groupe ou les autres refusé, mot de passe jamais dans le message ; sur PostgreSQL (groupe `postgres`, rôle `iam_admin`) : registre réel, plateforme active refusée, nom en double refusé, droits suffisants |
+| `DatabaseRolesTest` (groupe `postgres`) | base préparée comme en prod (owner, `roles.conf`, `PUBLIC` révoqué, Flyway) : les comptes de l'application ne peuvent faire aucun DDL, ni désactiver ou contourner la sécurité au niveau des lignes ; aucun n'a `BYPASSRLS` ni `SUPERUSER` |
+| `FlywayMigrationsTest` (groupe `postgres`) | base vide : toutes les migrations appliquées par l'API Flyway avec la configuration commune ; second `migrate` sans effet ; `validate` et `info` au vert ; `clean` refusé ; migration modifiée après coup : `validate` et `migrate` en échec |
 
 `mvn -B -f middleware/pom.xml -pl iam -am test -Dgroups=postgres` : Testcontainers (`postgres:18`), ou la grappe de
 `MEDIMAGE_TEST_PG_URL` ; sans l'un ni l'autre, les tests sont sautés avec un message (et le job CI échoue).
-SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh` (`001` à `003`, dont `003_iam_multi_tenant_test.sql` :
+Le schéma de chaque test est appliqué par l'API Flyway (`PostgresSupport`), avec le compte propriétaire, comme en prod.
+SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh` (Flyway jusqu'à chaque version, puis les tests `001` à
+`003` ; dont `003_iam_multi_tenant_test.sql` :
 sécurité au niveau des lignes, identifiant unique par tenant, purge par tenant, aucun rôle `BYPASSRLS`).
 
 ## Limites

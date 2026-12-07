@@ -171,15 +171,14 @@ le supprimer (`gh secret delete PROD_USER --env prod`). Ensuite :
 
 ## 6. Premier `install-wildfly.sh prod`, puis premier `deploy-prod`
 
-Sur le serveur, en `<admin>`, une fois. iam attend deux mots de passe de comptes PostgreSQL ; tant qu'aucune base
-n'existe, en générer deux (ils sont gardés dans `/opt/medimage/iam/db-*.pass`, 600, et serviront à créer les comptes) :
+Sur le serveur, en `<admin>`, une fois. Aucun mot de passe de base ici : la base et ses comptes sont créés ensuite
+(« Base de données », étape 1), et les sources de données reçoivent alors leurs mots de passe par le magasin Elytron.
 
 ```bash
 sudo -iu deploy
 git clone --depth 1 https://github.com/<dépôt>.git /opt/medimage/install-src
 cd /opt/medimage/install-src
 export MIT_DOMAIN=medimage-trust.dev
-export MEDIMAGE_DB_API_PASSWORD="$(openssl rand -hex 24)" MEDIMAGE_DB_IAM_PASSWORD="$(openssl rand -hex 24)"
 bash scripts/install-wildfly.sh prod
 systemctl status medimage-wildfly --no-pager
 exit
@@ -187,9 +186,11 @@ exit
 
 `install-wildfly.sh prod` vérifie la somme de WildFly, reprend le magasin TLS préparé par `bootstrap-server.sh`, prépare iam, applique les `.cli`
 (dont `hsts.cli`), puis confie WildFly au service systemd. Sans base de données, iam refuse les connexions, mais santé
-et jeu de clés répondent : le test de fumée passe.
+et jeu de clés répondent.
 
-Puis, depuis le poste, le premier déploiement (ou attendre le prochain push sur `main`) :
+Puis préparer la base (« Base de données », étape 1), et seulement ensuite, depuis le poste, le premier déploiement
+(étape 2 ; ou attendre le prochain push sur `main`) : sans base, le contrôle « base de données » du test de fumée
+échoue et la version n'est pas activée.
 
 ```powershell
 gh workflow run cd.yml --ref main -f environment=prod
@@ -199,6 +200,223 @@ gh run watch
 Approuver le job `prod` dans l'onglet Actions. Au premier déploiement, il n'y a pas de version précédente : un échec
 ne peut pas être annulé automatiquement (le job le dit). Ensuite, supprimer la copie d'installation :
 `sudo rm -rf /opt/medimage/install-src ~/medimage-bootstrap`.
+
+## Base de données
+
+PostgreSQL 18 sur le serveur lui-même, à l'écoute de l'interface locale seulement. Une base, `medimage` (journal
+d'audit, registre des tenants, iam) ; schémas appliqués par **Flyway** au déploiement, jamais à la main.
+
+| Élément | Où | Qui le crée |
+|---|---|---|
+| Paquets, configuration, `pg_hba.conf`, rôles, base, sauvegarde | serveur | `scripts/prod/bootstrap-postgres.sh` (root) |
+| Rôles NOLOGIN des migrations et appartenances des comptes | `middleware/db/roles.conf` (une seule liste, tests compris) | idem |
+| Mot de passe du propriétaire des migrations (`medimage_owner`, NOLOGIN hors fenêtre de migration) | `/etc/medimage/flyway-medimage.conf` (deploy, 600) | idem |
+| Fenêtre de migration : script root, configuration, règle sudo, fermeture au démarrage | `/usr/local/sbin/medimage-db-window` (root, 755), `/usr/local/lib/medimage/db-window.conf` (root, 644), `/etc/sudoers.d/medimage-db-window` (440), `medimage-db-window-boot.service` | idem |
+| Mot de passe de l'outil d'administration (`medimage_admin`) | `/etc/medimage/db-admin.pass` (deploy, 600) | idem |
+| Mots de passe d'api et d'iam (`medimage_api`, `medimage_iam`) | magasin d'identifiants Elytron `medimage-db` (`/opt/medimage/iam/db-credentials.cs`), lu par les sources de données | idem |
+| Schémas (migrations `V1` à `V5`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
+
+Les mots de passe sont tirés sur le serveur (`openssl rand`, 32 octets), jamais affichés, jamais passés en argument,
+et **ne sortent jamais du serveur**. WildFly ne peut pas lire `/etc/medimage` (`InaccessiblePaths` dans le service
+systemd) ; il lit ses deux mots de passe dans le magasin Elytron. Une relance de `bootstrap-postgres.sh` ne change
+aucun mot de passe ; pour en changer un : `sudo bash scripts/prod/bootstrap-postgres.sh --renew-password <compte>`.
+
+### Accès SSH de l'administratrice : juste-à-temps
+
+Depuis le poste, avant chaque session sur le serveur, puis à la fin (même règle que le runner, autre nom et autre
+priorité) :
+
+```powershell
+$rg = "<rg>"; $nsg = "<nom du NSG>"
+$myIp = (Invoke-RestMethod https://api.ipify.org)
+az network nsg rule create -g $rg --nsg-name $nsg -n admin-ssh-jit --priority 305 --direction Inbound --access Allow `
+  --protocol Tcp --source-address-prefixes "$myIp/32" --destination-port-ranges 22 --only-show-errors
+ssh <admin>@<IP>
+```
+
+À la fin de la session (même en cas d'erreur), refermer et vérifier :
+
+```powershell
+az network nsg rule delete -g $rg --nsg-name $nsg -n admin-ssh-jit --only-show-errors
+az network nsg rule list -g $rg --nsg-name $nsg --query "[?destinationPortRange=='22'].name" -o tsv   # attendu : vide
+```
+
+### Étape 1 : `bootstrap-postgres.sh` (serveur, root)
+
+Prérequis : sections 3 et 6 faites, `medimage-wildfly` actif. Sur le serveur, en `<admin>` :
+
+```bash
+rm -rf ~/medimage-bootstrap
+git clone --depth 1 https://github.com/<dépôt>.git ~/medimage-bootstrap
+cd ~/medimage-bootstrap
+sudo bash scripts/prod/bootstrap-postgres.sh
+```
+
+Ce que fait le script (idempotent ; toute étape en échec l'arrête avec un message ; rien de ce qui tourne n'est
+cassé) :
+
+- dépôt APT PGDG après vérification de l'empreinte de sa clé (`B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8`), paquet
+  `postgresql-18`, grappe `18/main` (sommes de contrôle des pages actives par défaut en 18) ; correctifs mineurs par
+  `unattended-upgrades` ;
+- `conf.d/90-medimage.conf` : `listen_addresses = 'localhost'` (contrôlé ensuite par `ss -ltn` : seuls `127.0.0.1` et
+  `[::1]` sont admis), `password_encryption = 'scram-sha-256'`, journal des connexions, déconnexions, échecs
+  d'authentification et du DDL (`log_statement = 'ddl'`) avec heure, compte, base et adresse ; mémoire réglée pour
+  une VM de 8 Go partagée avec WildFly (chaque valeur commentée dans le fichier) ; `max_connections = 50`, contrôlé
+  contre les pools de `prod.properties` ;
+- `pg_hba.conf` réécrit en entier : SCRAM-SHA-256 seulement, local seulement, une ligne par compte et par base, aucun
+  `trust` ; seule exception, `postgres` par le socket Unix en `peer` (administration et sauvegarde) ;
+- rôles NOLOGIN de `roles.conf`, comptes de connexion `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION`,
+  base `medimage` possédée par `medimage_owner`, droits de `PUBLIC` retirés sur la base et le schéma `public`,
+  privilèges par défaut des objets du propriétaire retirés à `PUBLIC` ; schéma `public` possédé par
+  `platform_owner` (NOLOGIN) : `medimage_owner` n'y a que `USAGE, CREATE` ;
+- fenêtre de migration (constat 62 de `docs/revue-coherence.md`) : au repos, `medimage_owner` est `NOLOGIN` et
+  membre d'aucun rôle propriétaire. Installés : le script root `/usr/local/sbin/medimage-db-window` (`open`,
+  `close`, rien d'autre), sa configuration (aucun secret), la seule règle sudo de `deploy` pour la base :
+
+  ```
+  deploy ALL=(root) NOPASSWD: /usr/local/sbin/medimage-db-window open, /usr/local/sbin/medimage-db-window close
+  ```
+
+  et `medimage-db-window-boot.service` (fenêtre fermée à chaque démarrage). Le mot de passe de `medimage_owner` est
+  contrôlé par une connexion, `LOGIN` le temps de ce contrôle, puis la fenêtre est refermée et l'état vérifié ;
+- mots de passe (voir le tableau), puis sources de données `MedImageDS` et `MedImageIamDS` passées au magasin
+  Elytron (`scripts/wildfly/iam-datasources-prod.cli` : pools de 10 et 20, validation de chaque connexion), WildFly
+  rechargé, test de connexion de chaque pool ; les anciens fichiers `/opt/medimage/iam/db-*.pass` sont supprimés ;
+- WildFly redémarré **une fois** (première exécution seulement) pour rendre `/etc/medimage` inaccessible ;
+- sauvegarde quotidienne (voir plus bas) et une sauvegarde de contrôle tout de suite ;
+- résumé : version, grappe, écoute, base, rôles (attributs interdits : colonne vide attendue), alias du magasin,
+  dernière et prochaine sauvegarde. **Aucun mot de passe.**
+
+Les migrations ne sont pas appliquées à cette étape : la base est vide.
+
+### Étape 2 : déploiement de prod (migrations, puis clés d'iam)
+
+Depuis le poste :
+
+```powershell
+gh workflow run cd.yml --ref main -f environment=prod
+gh run watch
+```
+
+Approuver le job `prod`. Sur le serveur, rien n'est téléchargé pour la base : l'outil de migration
+(`middleware/db/target/db-migrate.jar` et `lib/`, construit par Maven avec les WAR, sommes SHA-256 vérifiées à la
+livraison) arrive avec la version et tourne avec le java du serveur. `activate.sh` lance, **avant la bascule** :
+
+1. `sudo -n /usr/local/sbin/medimage-db-window open` : `medimage_owner` peut se connecter et prendre les rôles
+   propriétaires ; un minuteur systemd (`medimage-db-window-close.timer`) refermera la fenêtre dans 15 min au plus,
+   même si le job est tué ou si la connexion SSH coupe ;
+2. `validate` : les migrations déjà appliquées n'ont pas changé (sommes, noms) ;
+3. `migrate` avec `medimage_owner` : toutes les migrations en attente dans **une** transaction (`group=true`) ;
+4. `info` : aucune migration en attente ni en échec ;
+5. `sudo -n /usr/local/sbin/medimage-db-window close`, que les migrations aient réussi ou non (et par le piège de
+   `activate.sh` sur `EXIT`, `HUP`, `INT`, `TERM`) : `NOLOGIN`, appartenances retirées, sessions coupées, état
+   contrôlé ;
+6. `iam-migrate-keys.sh` : magasin de clés d'iam complété si besoin (audit avec `medimage_admin`).
+
+Une migration en échec arrête tout avant la bascule : la fenêtre est refermée, la version active reste en service,
+la base est inchangée (transaction annulée). Ensuite seulement : bascule, redéploiement, test de fumée (serveur et
+internet), avec les contrôles de base décrits plus bas. Journal attendu : `OK : base à jour, fenêtre de migration
+refermée : 5 migrations appliquées, dernière version V5`. Journal système :
+
+```bash
+journalctl -t medimage-db-window -t medimage-activate --since today   # ouvertures, fermetures, version, résultat
+systemctl list-timers 'medimage-db-window-close*'                     # vide hors migration
+sudo -u postgres psql -d medimage -Atc "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'medimage_owner'"   # f
+```
+
+Fenêtre restée ouverte (minuteur et piège en échec, cas non attendu) : en root,
+`/usr/local/sbin/medimage-db-window close`, puis lire `journalctl -t medimage-db-window`.
+
+### Étape 3 : premier tenant et premier administrateur
+
+Sur le serveur, une fois l'étape 2 réussie :
+
+```bash
+sudo -iu deploy
+bash /opt/medimage/current/scripts/prod/create-first-admin.sh --tenant-name <nom du tenant> --login <identifiant> --etab <établissement>
+exit
+```
+
+Le script vérifie que la base est à jour, puis lance `CreateAccount` de la version active avec `--create-tenant` :
+tenant créé (identifiant aléatoire), puis compte `administrateur` dedans. Le mot de passe du compte est saisi sur le
+terminal, **deux fois, sans écho** (12 à 128 caractères, hors liste des mots de passe courants) ; il n'est jamais
+passé en argument ni en variable d'environnement, et l'outil refuse de démarrer sans terminal interactif. Un nom de
+tenant déjà pris est refusé proprement : rien n'est créé (code de sortie 3).
+
+Affichage : l'identifiant du tenant et celui du compte ; puis, **une seule fois**, l'URI `otpauth://` du TOTP et les
+10 codes de secours. **Activation du TOTP, obligatoire** :
+
+1. enregistrer l'URI dans l'application TOTP de l'administratrice, sur son téléphone (saisie de l'URI ou du secret),
+   sans capture d'écran ni copie dans un fichier ;
+2. noter les codes de secours hors ligne (papier, coffre) ; ils ne servent qu'une fois le TOTP confirmé ;
+3. première connexion (PWA `admin`) : identifiant, mot de passe **et** code TOTP du moment. Elle est refusée sans code
+   juste ; un code juste confirme le secret. Le tenant à saisir est l'identifiant affiché par le script.
+
+### Étape 4 : vérification de bout en bout
+
+Sur le serveur :
+
+```bash
+systemctl is-active postgresql@18-main medimage-wildfly medimage-pg-backup.timer   # trois fois « active »
+sudo ss -ltnH 'sport = :5432'                                                        # 127.0.0.1 et [::1] seulement
+sudo -u postgres psql -d medimage -Atc "SELECT version, description, success FROM flyway_schema_history ORDER BY installed_rank"
+sudo -u postgres psql -d medimage -Atc "SELECT name, status FROM tenant ORDER BY name"
+```
+
+Attendu : migrations 1 à 5, `success` à `t` ; le tenant plateforme, le tenant par défaut et le tenant créé à l'étape
+3, `active`. Depuis un poste Linux ou WSL, le test de fumée public complet, dont le contrôle « base de données (iam) » :
+
+```bash
+bash scripts/prod/smoke-public.sh medimage-trust.dev
+```
+
+Enfin, la connexion de l'administratrice (étape 3, point 3) prouve la chaîne complète : PWA, iam, base, TOTP.
+
+### Étape 5 : restaurer une sauvegarde dans une base de test
+
+Sauvegarde : `medimage-pg-backup.timer` chaque nuit (02:30 UTC, rattrapée au démarrage si la VM était arrêtée),
+`pg_dump -Fc` contrôlé par `pg_restore --list` avant d'être gardé, rôles sans mot de passe
+(`pg_dumpall --globals-only --no-role-passwords`), dans `/var/backups/medimage/` (postgres, 700), **7 jours gardés**.
+**Aucune copie hors du serveur pour l'instant** : la perte du disque de la VM perd aussi les sauvegardes (voir « Ce
+qui n'est pas automatisé »).
+
+Restauration de la dernière sauvegarde dans une base jetable, puis contrôle et suppression (à faire après chaque
+changement de schéma, et au moins une fois par mois) :
+
+```bash
+f="$(sudo -u postgres bash -c 'ls -1t /var/backups/medimage/medimage-*.dump | head -n 1')"; echo "$f"
+sudo -u postgres createdb -T template0 -E UTF8 -O medimage_owner medimage_restore_test
+sudo -u postgres pg_restore --exit-on-error -d medimage_restore_test "$f"
+sudo -u postgres psql -d medimage_restore_test -Atc "SELECT max(version::int) FROM flyway_schema_history WHERE success"
+sudo -u postgres psql -d medimage_restore_test -Atc "SELECT (SELECT count(*) FROM tenant), (SELECT count(*) FROM audit_log)"
+sudo -u postgres dropdb medimage_restore_test
+```
+
+Attendu : `5` (dernière migration), puis des nombres égaux à ceux de `medimage` au moment de la sauvegarde. Aucun
+compte d'application ne peut se connecter à `medimage_restore_test` (`pg_hba.conf` : base `medimage` seulement).
+
+### Migrations : règles
+
+- **Immuables.** Une migration publiée sur `main` ne change plus jamais, et n'est jamais supprimée ni renommée. Le
+  job CI « migrations immuables » compare chaque `V*.sql` de `main` avec la branche et échoue au moindre écart ;
+  Flyway refuserait de toute façon sa somme au déploiement (`validate`). Une erreur se corrige par une
+  nouvelle migration.
+- **Nommage.** `V<n>__<description>.sql`, `n` plus grand que toutes les versions publiées, unique sur les deux
+  dossiers (une seule base) ; `outOfOrder=false`.
+- **Retour arrière = code seulement.** Le retour arrière automatique (`rollback.sh`) remet la version précédente du
+  code ; la base garde les migrations appliquées. Il n'existe aucune migration d'annulation. D'où la règle
+  **étendre, utiliser, retirer** :
+  1. *étendre* : une migration n'ajoute que ce que l'ancien code ignore sans erreur (table, colonne nullable ou avec
+     valeur par défaut, index, fonction nouvelle) ;
+  2. *utiliser* : une version ultérieure du code s'en sert ;
+  3. *retirer* : l'ancien élément (colonne, table, contrainte) n'est supprimé que par une migration **plus tard**,
+     quand ni la version active ni la version précédente (`previous`, cible du retour arrière) ne l'utilisent plus.
+  Un renommage devient donc : ajout du nouvel élément, code qui écrit les deux et lit le nouveau, recopie, puis
+  retrait de l'ancien deux versions plus tard.
+- **Rôles.** Une migration ne crée pas de compte de connexion et ne donne aucun droit à `PUBLIC`. Un nouveau rôle
+  NOLOGIN s'ajoute d'abord à `middleware/db/roles.conf` (relancer `bootstrap-postgres.sh` avant le déploiement), car
+  `medimage_owner` n'a pas `CREATEROLE`. Un nouveau rôle propriétaire (« oui ») entre aussi dans la fenêtre de
+  migration : `bootstrap-postgres.sh` réécrit `/usr/local/lib/medimage/db-window.conf`.
 
 ## 7. Vérifications finales
 
@@ -245,8 +463,13 @@ Pendant l'arrêt, un job `deploy-prod` approuvé échoue (SSH injoignable) sans 
 
 ## Ce qui n'est pas automatisé
 
-- PostgreSQL de prod (base, comptes `medimage_api` et `medimage_iam`, schémas d'api et d'iam) : hors de ce script.
-- Le premier compte administrateur d'iam : `scripts/iam/create-account.sh`, une fois la base prête.
+- Copie des sauvegardes de la base **hors du serveur** : aucune pour l'instant. Les 7 sauvegardes quotidiennes de
+  `/var/backups/medimage` sont sur le disque de la VM : sa perte (suppression de la VM, du disque, chiffrement par un
+  attaquant) perd aussi les sauvegardes. À prévoir : Azure Backup de la VM, ou copie chiffrée vers un compte de
+  stockage à rétention immuable.
+- Lancement de `bootstrap-postgres.sh` (root, une fois, puis à chaque changement de `roles.conf`) et de
+  `create-first-admin.sh` (une fois) : à la main, « Base de données », étapes 1 et 3.
+- Contrôle de restauration d'une sauvegarde : à la main, « Base de données », étape 5.
 - Le préchargement HSTS (`preload`) : à décider une fois la prod stable.
 - Redémarrage automatique après une mise à jour du noyau : non activé ; surveiller `/var/run/reboot-required` et
   redémarrer à la main (WildFly repart seul).

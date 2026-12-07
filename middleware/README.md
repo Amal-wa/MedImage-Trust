@@ -1,4 +1,4 @@
-# Middleware MedImage-Trust (3 modules Maven)
+# Middleware MedImage-Trust (3 modules applicatifs et l'outil de migration)
 
 Référence : dossier **v2.4**, [`docs/MedImage-Trust_v2.4_complet.pdf`](../docs/MedImage-Trust_v2.4_complet.pdf).
 Le PDF v2.3 est obsolète.
@@ -7,7 +7,11 @@ Le PDF v2.3 est obsolète.
 
 ```
 middleware/
-├── pom.xml          parent  tn.medimage:medimage-middleware:0.1.0-SNAPSHOT (packaging pom ; modules core, api, iam)
+├── pom.xml          parent  tn.medimage:medimage-middleware:0.1.0-SNAPSHOT (packaging pom ; modules db, core, api, iam)
+├── db/              jar     tn.medimage:medimage-db-migrate → db-migrate.jar et lib/ ← outil de migration, hors des WAR
+│   ├── flyway.conf          configuration Flyway commune (déploiement, CI, tests)
+│   ├── roles.conf           rôles PostgreSQL (bootstrap-postgres.sh, tests)
+│   └── src/main/java/tn/medimagetrust/db/DbMigrate.java   validate, migrate, info ; aucune commande clean
 ├── core/            jar     tn.medimage:medimage-core   ← ce qui est commun aux deux WAR
 │   ├── src/main/java/tn/medimagetrust/common/
 │   │   ├── web/         NoStore, NoStoreFilter
@@ -35,15 +39,15 @@ middleware/
 │   │   └── api/rest/        Nour     RestApplication (@ApplicationPath("/api")), HealthResource, WhoAmIResource,
 │   │                                 AuditChainSink (core → journal chaîné), DicomAuditAdapter (dicom → AuditSink)
 │   ├── src/test/java/tn/medimagetrust/…   tous les tests, mêmes packages ; ArchitectureTest (ArchUnit)
-│   ├── db/          001_audit_log.sql (journal chaîné), 002_audit_log_multi_tenant.sql (registre des tenants, une
-│   │                chaîne par tenant, sécurité au niveau des lignes), test/run.sh
+│   ├── db/          migration/ (Flyway) : V1__audit_log.sql (journal chaîné), V2__audit_log_multi_tenant.sql
+│   │                (registre des tenants, une chaîne par tenant, sécurité au niveau des lignes) ; test/run.sh
 │   └── docs/        crypto.md, embedding.md, dicom.md, stego.md, fingerprint.md, watermark.md, audit.md
 └── iam/             war     tn.medimage:medimage-iam    → iam-1.0.war   ← fournisseur d'identité (prompt 13)
     ├── src/main/java/tn/medimagetrust/iam/   IamApplication (hôte iam.<domaine>), password, mfa, throttle, keys,
     │                                         store, audit, oauth, rest, web, cli (voir iam/docs/iam.md) ; sans état
-    ├── db/          001_iam.sql (comptes, révocations), 002_iam_stateless.sql (iam sans état : plus de codes ni de
-    │                jetons stockés, compteurs de ralentissement partagés), 003_iam_multi_tenant.sql (tenant_id,
-    │                identifiant unique par tenant, sécurité au niveau des lignes), test/run.sh
+    ├── db/          migration/ (Flyway) : V3__iam.sql (comptes, révocations), V4__iam_stateless.sql (iam sans état :
+    │                plus de codes ni de jetons stockés, compteurs partagés), V5__iam_multi_tenant.sql (tenant_id,
+    │                identifiant unique par tenant, sécurité au niveau des lignes) ; test/run.sh
     └── docs/        iam.md
 ```
 
@@ -56,6 +60,7 @@ Responsables d'après la répartition du dossier (§10.1 : stéganographie et co
 | `core` | jar | Code commun aux deux WAR, embarqué dans leur `WEB-INF/lib` : filtre `@NoStore`, et le socle de sécurité (jetons PASETO, authentification, RBAC/ABAC, erreurs RFC 9457, journal sûr, événements d'audit). Voir « Socle de sécurité ». |
 | `api` | war (`api-1.0.war`) | Tout le code développé : les cinq anciens modules devenus packages, `dicom` et `stego`, et l'API REST `/api`. |
 | `iam` | war (`iam-1.0.war`) | Fournisseur d'identité **sans état** : OAuth 2.1 + PKCE `S256`, Argon2id (politique NIST appliquée par le serveur), TOTP, émission des jetons PASETO `v4.public`, codes et jetons de rafraîchissement PASETO `v4.local`, aucune session HTTP, `jwks.json`, rotation des clés ([`iam/docs/iam.md`](iam/docs/iam.md)). |
+| `db` | jar (`db-migrate.jar`, hors des WAR) | Outil d'exploitation, pas un module applicatif : migrations Flyway des bases (`validate`, `migrate`, `info` ; `clean` refusé), lancé par `scripts/lib/db.sh` au déploiement, en CI et dans les tests SQL. Embarque seulement `flyway-core`, `flyway-database-postgresql` et le pilote PostgreSQL (dans `target/lib`), aux versions du POM parent : il figure dans le SBOM et dans la revue des dépendances. |
 
 ### Règle : ce qui est partagé par iam et api va dans core
 
@@ -195,7 +200,8 @@ uniques des codes et jetons de rafraîchissement, familles —, comptes, compteu
 une seule liste de révocation, lue par le bean de core avec le rôle `revocation_reader` dans api comme dans iam.
 Accès aux données par des dépôts Jakarta Data (Hibernate ORM 7.4.13.Final de WildFly 42, `hibernate-processor` de la
 même version) : voir `iam/docs/iam.md`, « Accès aux données : Jakarta Data ». Mots de passe :
-aléatoires en dev, `MEDIMAGE_DB_API_PASSWORD` et `MEDIMAGE_DB_IAM_PASSWORD` en prod, gardés dans `$MIT_BASE/iam`.
+aléatoires en dev, gardés dans `$MIT_BASE/iam` ; en prod, tirés sur le serveur par `scripts/prod/bootstrap-postgres.sh`
+et gardés dans le magasin d'identifiants Elytron `medimage-db` (`scripts/wildfly/iam-datasources-prod.cli`).
 `install-wildfly.sh` applique ces scripts, crée le magasin de clés (dev : dans le job CD, jamais commité) et
 `deploy.sh` sonde `https://iam.<domaine>/health`, `/.well-known/jwks.json` et
 `/.well-known/oauth-authorization-server`.
@@ -231,7 +237,7 @@ indépendants : une erreur de l'un est arrêtée par l'autre.
 | Niveau | Mécanisme | Où |
 |---|---|---|
 | 1. Application | Hibernate `@TenantId` sur chaque entité (colonne `tenant_id`, `updatable = false`) : filtre ajouté à toute lecture, valeur posée à toute écriture ; la session est ouverte avec le tenant de l'opération (`DataSessions.inTransaction(tenant, …)`) | `core.data.DataSessions`, entités d'iam et `RevokedToken` |
-| 2. Base | Sécurité au niveau des lignes `ENABLE` + `FORCE` (le propriétaire y est soumis) : `tenant_id = medimage_current_tenant()`, en lecture (`USING`) et en écriture (`WITH CHECK`). `DataSessions` pose `set_config('medimage.tenant_id', <uuid>, true)` au début de chaque transaction ; réglage absent : aucune ligne (échec fermé). Aucun rôle d'application n'a `BYPASSRLS` | `api/db/002_audit_log_multi_tenant.sql`, `iam/db/003_iam_multi_tenant.sql` |
+| 2. Base | Sécurité au niveau des lignes `ENABLE` + `FORCE` (le propriétaire y est soumis) : `tenant_id = medimage_current_tenant()`, en lecture (`USING`) et en écriture (`WITH CHECK`). `DataSessions` pose `set_config('medimage.tenant_id', <uuid>, true)` au début de chaque transaction ; réglage absent : aucune ligne (échec fermé). Aucun rôle d'application n'a `BYPASSRLS` | `api/db/migration/V2__audit_log_multi_tenant.sql`, `iam/db/migration/V5__iam_multi_tenant.sql` |
 
 **D'où vient le tenant.** Côté api : **uniquement** du `tid` du jeton d'accès vérifié (`MedImagePrincipal.tid()`).
 Côté iam : du tenant choisi à la connexion (paramètre `tenant` de `/oauth/authorize`), puis du `tid` du code, du
@@ -265,8 +271,8 @@ rétention : `audit_purge_through(tenant, seq)`.
 **Révocations.** Clé `(tenant_id, jti)` de `revoked_token` : une révocation, un usage unique ou une famille révoquée
 dans un tenant est sans effet dans un autre. `AccessTokenVerifier.ofTenants` lit la liste dans le tenant du `tid`.
 
-**Migration.** `api/db/002_audit_log_multi_tenant.sql` puis `iam/db/003_iam_multi_tenant.sql`, une fois chacun, en
-superutilisateur. Les lignes existantes reçoivent le tenant par défaut (le « tid par défaut » de la phase 2 devient ce
+**Migration.** `api/db/migration/V2__audit_log_multi_tenant.sql` puis `iam/db/migration/V5__iam_multi_tenant.sql`,
+appliquées par Flyway au déploiement (« Base de données » de `docs/mise-en-production.md`). Les lignes existantes reçoivent le tenant par défaut (le « tid par défaut » de la phase 2 devient ce
 vrai tenant, l'exploitant le renomme) ; les jetons portant `tid = default` sont refusés après la mise à jour
 (reconnexion). Création d'un tenant : `scripts/iam/create-account.sh --create-tenant <nom> …`
 ([`iam/docs/iam.md`](iam/docs/iam.md), « Multi-tenant »).
