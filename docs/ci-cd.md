@@ -44,20 +44,22 @@ flowchart LR
 | Dépendances vulnérables | `dependency-review` (PR, échec dès la gravité `high`) ; Dependabot chaque semaine | oui (PR) |
 | Nomenclature logicielle | `sbom` (CycloneDX 2.9.3, épinglé dans le `pluginManagement` de `middleware/pom.xml`, agrégée, artefact `sbom-cyclonedx`) | oui |
 | Intégrité des dépendances Maven | `middleware/.mvn/maven.config` : `--strict-checksums`, un artefact dont le condensat ne correspond pas fait échouer le build (tous les jobs Maven) | oui |
-| Scripts shell propres | `shellcheck` (tous les `scripts/**/*.sh`) | oui |
+| Scripts shell propres | `shellcheck` (tous les `*.sh` de `scripts/` et de `middleware/`) | oui |
+| Migrations de base immuables : une migration publiée sur `main` ne change plus, n'est ni supprimée ni renommée ; noms `V<n>__<description>.sql`, versions uniques, nouvelle version au-dessus de la dernière publiée | `migrations-immuables` (« migrations immuables ») : `scripts/ci/check-migrations-immutable.sh` contre `main` (pull request) ou le commit d'avant le push (`main`) | oui ; à ajouter aux checks requis |
 | Workflows GitHub Actions valides | `actionlint` (binaire officiel `rhysd/actionlint` 1.7.12, somme SHA-256 épinglée dans `ci.yml` ; analyse aussi les blocs `run:` avec ShellCheck) | oui |
 | Scripts de base fournis intacts | `fournis` (`scripts/check-fournis.sh`, sommes SHA-256 de `scripts/wildfly/fournis/`) | oui |
 | Banc de robustesse (SEC-D04) : JPEG Q75 en 8 et 12 bits, redimensionnement 75 %, attribution, PSNR, faux positifs | `attack-bench` (`AttackBench`, artefact `banc-attaques`, rapport dans le résumé) | oui : vrai destinataire accusé dans toutes les copies de chaque scénario, faux positifs ≤ 1 %, PSNR ≥ 40 dB ; bits F < 95 % : avertissement seulement |
 | Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées, cache `actions/cache` indexé par la SHA-256 de `docs/CORPUS.md`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui : téléchargement, tests, critères 1 à 6 du banc (critère 6 bloquant depuis le prompt 12) |
 | Schéma PostgreSQL du journal d'audit (SEC09) : ajout seul, garde-fou `DELETE`, droits, vecteurs de hash communs avec `AuditChain.java` | `audit-schema` : service `postgres:18`, `middleware/api/db/test/run.sh` | oui (le job échoue) ; pas encore un check requis |
-| Fournisseur d'identité iam (SEC01, SEC02) : schéma (droits de iam_app, iam_admin et revocation_reader, CHECK, purge, unicité du login), puis dépôts Jakarta Data réels (compteurs de ralentissement partagés, anti-rejeu TOTP, usage unique des codes et jetons de rafraîchissement par la liste de révocation, révocation des familles, purge, interchangeabilité de deux instances d'iam, liste de révocation de core, audit chaîné) | `iam-postgres` (« iam (PostgreSQL) ») : service `postgres:18` et `middleware/iam/db/test/run.sh`, puis `mvn -pl iam -am test -Dgroups=postgres` (Testcontainers, conteneur `postgres:18`) ; un test sauté fait échouer le job | oui ; à ajouter aux checks requis |
+| Fournisseur d'identité iam (SEC01, SEC02) : schéma (droits de iam_app, iam_admin et revocation_reader, CHECK, purge, unicité du login), puis dépôts Jakarta Data réels (compteurs de ralentissement partagés, anti-rejeu TOTP, usage unique des codes et jetons de rafraîchissement par la liste de révocation, révocation des familles, purge, interchangeabilité de deux instances d'iam, liste de révocation de core, audit chaîné) | `iam-postgres` (« iam (PostgreSQL) ») : service `postgres:18` et `middleware/iam/db/test/run.sh` (schéma appliqué par l'outil de migration `db-migrate.jar`), puis l'outil sur une base vide (`scripts/ci/flyway-empty-db.sh` : `validate`, `migrate`, second `migrate` sans effet, `info`, `clean` refusé), la fenêtre de migration (`scripts/ci/db-window-test.sh` : propriétaire sans connexion ni appartenance au repos, fenêtre refermée après une migration en échec ou interrompue), puis `mvn -pl iam -am test -Dgroups=postgres` (Testcontainers, conteneur `postgres:18`, schéma appliqué par l'API Flyway avec le propriétaire des migrations ; droits des comptes : aucun DDL, RLS non désactivable, aucun `BYPASSRLS`) ; un test sauté fait échouer le job | oui ; à ajouter aux checks requis |
 | Déploiement reproductible de WildFly 42 (hôtes virtuels, TLS 1.3, limites) | `cd.yml` › `deploy-dev` : `install-wildfly.sh dev` | oui |
 | Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json ; iam sur son hôte `iam.<domaine>` : `/health`, `/.well-known/jwks.json` avec une clé Ed25519 `k4.pid` et sans partie privée, métadonnées RFC 8414 ; hôtes distincts : chemins d'iam en 404 sur `api.<domaine>` et inversement) | `deploy-dev` : `install-wildfly.sh dev` (secrets et magasin de clés d'iam générés dans le job, jamais commités ; module `org.postgresql` vérifié), puis `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
 | Objectif SRE : p95 < 2 s (SEC-R02), aucune requête suspendue > 10 s | `deploy-dev` : `LoadBench` (500 + 200 requêtes à 20 en parallèle, rafale de 200), tas du serveur avant et après | oui |
 | Scan dynamique | `deploy-dev` : ZAP baseline sur api et www (`.zap/rules.tsv`) | règles `FAIL` seulement |
 | Journaux en cas d'échec | `deploy-dev` : artefact `journaux-wildfly` | — |
 | Mise en production contrôlée | `deploy-prod` : environnement `prod` avec relecteurs obligatoires (branche `main`), mêmes WAR que dev (sommes SHA-256), SSH ouvert juste à temps dans le NSG Azure, clé d'hôte vérifiée, version dans `/opt/medimage/releases/<sha>/` | oui |
-| Test de fumée de prod (serveur et internet) | `deploy.sh prod` sur le serveur, puis `scripts/prod/smoke-public.sh` depuis le runner : santé, jeu de clés d'iam, HSTS exact, TLS 1.3, TLS 1.2 refusé, chaîne, SAN, expiration > 14 jours, CAA, DNSSEC | oui ; échec → retour arrière automatique (`scripts/prod/rollback.sh`), job en échec |
+| Migrations de prod avant la bascule | `scripts/prod/activate.sh` : outil de migration livré avec la version (`db-migrate.jar`, sommes SHA-256 vérifiées avec les WAR, java du serveur) `validate` puis `migrate` avec le propriétaire des migrations, `info`, dans la fenêtre de migration (`sudo medimage-db-window open`, puis `close` dans tous les cas, minuteur de 15 min), puis `iam-migrate-keys.sh` ; échec → fenêtre refermée, arrêt avant la bascule, version active et base inchangées | oui |
+| Test de fumée de prod (serveur et internet) | `deploy.sh prod` sur le serveur, puis `scripts/prod/smoke-public.sh` depuis le runner : santé, jeu de clés d'iam, HSTS exact, TLS 1.3, TLS 1.2 refusé, chaîne, SAN, expiration > 14 jours, CAA, DNSSEC ; base : PostgreSQL actif et local, `info` de l'outil de migration sans migration en attente ni en échec (serveur), appel d'iam qui lit la base → 400 `access_denied`, jamais 500 ni 503 (serveur et internet) | oui ; échec → retour arrière automatique (`scripts/prod/rollback.sh`, code seulement), job en échec |
 | Mise à jour de WildFly sans perte de configuration | `scripts/update-wildfly.sh` (manuel ou tâche planifiée sur le serveur) | — |
 
 Commandes locales équivalentes :
@@ -350,16 +352,54 @@ récent remplace le précédent en attente. `deploy-dev` a son propre groupe : u
 
 **Livraison par version.** Les WAR ne sont pas reconstruits : `deploy-dev` publie ceux qu'il a testés (artefact
 `wars`, avec `wars.sha256`) ; `deploy-prod` vérifie leurs sommes sur le runner puis sur le serveur. Chaque version va
-dans `/opt/medimage/releases/<sha>/` (scripts et WAR) ; `scripts/prod/activate.sh` fait pointer `previous` vers la
-version active, bascule `current` (lien remplacé de façon atomique), lance `deploy.sh prod`, puis ne garde que les 3
-versions les plus récentes (jamais `current` ni `previous`).
+dans `/opt/medimage/releases/<sha>/` (scripts, WAR, migrations `middleware/{api,iam}/db/migration/` et
+configuration `middleware/db/`, du même commit, sommes `migrations.sha256` vérifiées sur le serveur) ;
+`scripts/prod/activate.sh` applique d'abord les migrations (voir « Migrations de base ») et la migration du magasin de
+clés d'iam, puis fait pointer `previous` vers la version active, bascule `current` (lien remplacé de façon atomique),
+lance `deploy.sh prod`, puis ne garde que les 3 versions les plus récentes (jamais `current` ni `previous`).
 
 **Retour arrière automatique.** Si le test de fumée échoue, sur le serveur (`deploy.sh prod`) ou depuis le runner
 (`smoke-public.sh`), le job lance `scripts/prod/rollback.sh <sha>` : `current` revient à `previous`, la version
 précédente est redéployée avec ses propres scripts et WAR, son test de fumée est relancé (serveur, puis runner), et la
 version en échec reste dans `releases/` avec un fichier `FAILED`. Le job finit **en échec** dans tous les cas : le
 déploiement raté reste visible. Sans version précédente (premier déploiement), ou si la version précédente échoue aussi,
-`rollback.sh` s'arrête en erreur : intervention manuelle.
+`rollback.sh` s'arrête en erreur : intervention manuelle. Le retour arrière ne touche que le code : la base garde les
+migrations appliquées (règle « étendre, utiliser, retirer », `docs/mise-en-production.md`). Une migration en échec,
+elle, arrête `activate.sh` avant la bascule : `rollback.sh` constate alors que rien n'a été basculé.
+
+### Migrations de base (Flyway)
+
+Une base `medimage`, deux dossiers de migrations (`middleware/api/db/migration/` : `V1`, `V2` ;
+`middleware/iam/db/migration/` : `V3` à `V5`), une configuration commune `middleware/db/flyway.conf` (`cleanDisabled`,
+`validateMigrationNaming`, `outOfOrder=false`, `baselineOnMigrate=false`, `group=true`, une table d'historique
+`flyway_schema_history`).
+
+**Un seul chemin de migration** : l'outil `db-migrate` (module Maven `middleware/db`, classe
+`tn.medimagetrust.db.DbMigrate`), construit par Maven comme les WAR. Il embarque seulement `flyway-core`,
+`flyway-database-postgresql` et le pilote PostgreSQL, aux versions épinglées de `middleware/pom.xml` (Flyway 13.13.0,
+pilote 42.7.15), les mêmes que les tests : il figure donc dans le SBOM CycloneDX et dans la revue des dépendances. Trois
+commandes : `validate` (`--pending-ok` avant une migration), `migrate` (`--target <n>` pour les tests SQL), `info` ;
+`clean` (et toute autre commande) est refusée avant toute connexion, code 2, et la configuration doit contenir
+`cleanDisabled=true`. Adresse, compte et mot de passe : un fichier `flyway.url`, `flyway.user`, `flyway.password`
+lisible par son seul propriétaire (prod : `/etc/medimage/flyway-medimage.conf` ; CI : fichier temporaire 600), jamais en
+argument ni dans l'environnement. Les tests Java prennent la même configuration par `DbMigrate.configuration` (même
+lecture de `flyway.conf`). Ni archive Flyway téléchargée sur le serveur, ni image Docker de Flyway.
+
+| Où | Comment l'outil est obtenu |
+|---|---|
+| CI (`audit-schema`, `iam-postgres`) | `mvn -B -o -pl db -DskipTests package` (cache Maven préchargé), puis `java -jar middleware/db/target/db-migrate.jar` par `scripts/lib/db.sh` |
+| Prod | construit par `deploy-dev` avec les WAR, sommes SHA-256 dans `wars.sha256`, livré dans `releases/<sha>/middleware/db/target/` (`db-migrate.jar`, `lib/`), lancé par le java du serveur (JDK 25) |
+| Poste | `mvn -B -f middleware/pom.xml -pl db package`, puis les scripts comme en CI |
+
+| Où | Quoi |
+|---|---|
+| `migrations-immuables` (CI) | `check-migrations-immutable.sh` : chaque `V*.sql` de la référence existe à l'identique (même objet git) ; noms, versions uniques, nouvelle version au-dessus de la dernière publiée |
+| `build` (CI) | `DbMigrateTest` : `clean` refusé (toute casse, toute position) avant toute lecture, commandes hors liste refusées, arguments, configuration refusée (clean permis, clé d'environnement, doublon), fichier de connexion (clés, droits POSIX, ligne jamais recopiée) |
+| `audit-schema`, `iam-postgres` (CI) | `db/test/run.sh` : `migrate --target <n>` puis le test SQL de chaque version |
+| `iam-postgres` (CI) | `flyway-empty-db.sh` : `validate`, `migrate` (5 migrations), second `migrate` (0, version inchangée), `validate`, `info`, `clean` refusé (code 2, tables intactes) |
+| `iam-postgres` (CI, Java) | `DbMigrateToolTest` (l'outil sur une base à jour : `migrate` sans effet, historique et schéma identiques ; `clean` refusé ; `validate` et `info`), `FlywayMigrationsTest` (ordre, idempotence, `clean` refusé, migration modifiée refusée), `DatabaseRolesTest` (aucun DDL, RLS, `BYPASSRLS`) ; schéma de tous les tests PostgreSQL appliqué avec la configuration de l'outil, par le propriétaire des migrations |
+| `iam-postgres` (CI) | `db-window-test.sh` : repos (connexion refusée, aucune appartenance, audit intouchable), fenêtre refermée après réussite, échec et `SIGTERM` |
+| `deploy-prod` (serveur) | `activate.sh` : fenêtre ouverte, `validate` (migrations en attente admises), `migrate`, `info`, fenêtre refermée, avant la bascule ; `deploy.sh prod` : `info` sans attente ni échec, par `medimage_admin` (`migration_reader`) |
 
 **Résumé du job** (`GITHUB_STEP_SUMMARY`) : version livrée, URL, résultat de la bascule, du test de fumée public
 (tableau contrôle par contrôle), du retour arrière éventuel et de la fermeture SSH.
@@ -372,6 +412,7 @@ déploiement raté reste visible. Sans version précédente (premier déploiemen
 | HSTS présent (api, www) | HSTS **exactement** `max-age=31536000;includeSubDomains` (valeur `hsts.value` de `prod.properties`) sur api, iam, domaine nu, www et admin |
 | `dig CAA` contient `letsencrypt.org` | CAA : au moins une étiquette `issue`, et **toutes** les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` (résolveur 1.1.1.1) |
 | `openssl s_client -status` : `OCSP Response Status: successful` | chaîne vérifiée contre le magasin système (`-verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; DNSSEC validé (drapeau `ad` de 1.1.1.1 pour le domaine, api, iam, www, admin) |
+| — | base : PostgreSQL actif et à l'écoute de l'interface locale seulement, `info` de l'outil de migration sans migration en attente ni en échec (serveur) ; `POST /oauth/authorize` admissible avec un tenant inconnu → 400 `access_denied` (serveur et runner) : la base a répondu ; 503 = base injoignable ou mot de passe refusé |
 | — | depuis le runner : santé (`api.<domaine>`, `iam.<domaine>`), jeu de clés d'iam (Ed25519, `k4.pid`, sans `d`), métadonnées RFC 8414 (émetteur `https://iam.<domaine>`), hôtes distincts (404 croisés), redirection HTTP vers HTTPS, TLS 1.3 négocié avec chaîne et nom vérifiés (api et iam, code de sortie de `s_client -tls1_3 -verify_return_error -verify_hostname`), TLS 1.2 refusé (openssl et curl) |
 
 Les autres contrôles de `deploy.sh` (poignée de main TLS 1.3, santé, jeu de clés, en-têtes, redirection, TLS 1.2

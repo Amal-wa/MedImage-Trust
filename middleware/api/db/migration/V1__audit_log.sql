@@ -3,8 +3,10 @@
 -- Package Java associé : tn.medimagetrust.audit (AuditStore, AuditPurgeStore)
 -- PostgreSQL >= 14 (sha256() natif). Voir middleware/api/docs/audit-schema.md.
 --
--- À exécuter UNE FOIS, en superutilisateur, à l'installation :
---   psql -v ON_ERROR_STOP=1 -f 001_audit_log.sql medimage
+-- Migration Flyway (configuration commune : middleware/db/flyway.conf), appliquée par le
+-- déploiement avec le rôle propriétaire des migrations (scripts/prod/activate.sh), jamais
+-- à la main. Transaction : celle de Flyway (group=true : toutes les migrations d'un
+-- déploiement ensemble). Une migration publiée sur main ne change plus jamais.
 -- La table et les fonctions sont ensuite transférées au rôle "audit_owner", créé
 -- sans connexion (NOLOGIN) : aucun compte ne se connecte en propriétaire.
 --
@@ -12,7 +14,8 @@
 --   1. Droits : app_role n'a que INSERT et SELECT. Ni UPDATE, ni DELETE, ni TRUNCATE.
 --   2. Triggers : UPDATE et TRUNCATE sont refusés à tout rôle ; DELETE n'est accepté
 --      que depuis audit_purge_through() (drapeau de transaction ET current_user =
---      propriétaire de la fonction). Limite : un superutilisateur peut prendre le
+--      propriétaire de la fonction). Limite : un superutilisateur, ou le rôle des
+--      migrations (membre de audit_owner pour lui transférer les objets), peut prendre le
 --      rôle audit_owner ou désactiver les triggers ; seule la garantie 4 le détecte.
 --   3. Chaîne vérifiée par la base : un INSERT n'est accepté que si seq = tête + 1,
 --      prev_hash = condensat de la tête, et entry_hash recalculé = entry_hash fourni
@@ -21,8 +24,6 @@
 --   4. Hors base : ancrage quotidien signé Ed25519 (AnchorService) : détecte une
 --      réécriture complète de la chaîne par quelqu'un qui contrôle la base.
 -- =============================================================================
-
-BEGIN;
 
 -- ---------------------------------------------------------------------------
 -- Rôles (sans mot de passe ni connexion : les comptes de connexion sont créés
@@ -226,5 +227,3 @@ ALTER FUNCTION audit_log_check_insert()    OWNER TO audit_owner;
 ALTER FUNCTION audit_log_forbid()          OWNER TO audit_owner;
 ALTER FUNCTION audit_log_guard_delete()    OWNER TO audit_owner;
 ALTER FUNCTION audit_purge_through(BIGINT) OWNER TO audit_owner;
-
-COMMIT;

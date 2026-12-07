@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.util.UUID;
 
 /**
- * Ligne du registre des tenants (table {@code tenant}, {@code api/db/002_audit_log_multi_tenant.sql}) : identifiant
+ * Ligne du registre des tenants (table {@code tenant}, {@code api/db/migration/V2__audit_log_multi_tenant.sql}) : identifiant
  * opaque, nom, statut. Pas de colonne de tenant ni de sécurité au niveau des lignes : le registre ne contient rien
  * d'un établissement. {@code legacy_default}, {@code legacy_chain} et {@code created_at} ne sont pas lus (valeurs par
  * défaut posées par la base ; l'outil d'administration n'a pas le droit de les écrire).

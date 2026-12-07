@@ -1,12 +1,16 @@
 package tn.medimagetrust.iam.it;
 
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Assumptions;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 import tn.medimagetrust.common.token.Base64Url;
+import tn.medimagetrust.db.DbMigrate;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,7 +20,12 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Base PostgreSQL 18 pour les tests d'intégration JDBC (groupe {@code postgres}, job « iam (PostgreSQL) »).
@@ -28,13 +37,35 @@ import java.util.Locale;
  *   <li>sinon, les tests sont <b>sautés avec un message</b> (jamais réussis en silence).</li>
  * </ul>
  *
- * <p>Chaque classe de test a sa base neuve ({@code api/db/001_audit_log.sql}, {@code iam/db/001_iam.sql},
- * {@code iam/db/002_iam_stateless.sql}, {@code api/db/002_audit_log_multi_tenant.sql} puis
- * {@code iam/db/003_iam_multi_tenant.sql} : registre des tenants, colonnes {@code tenant_id}, sécurité au niveau des
- * lignes) et ses
- * comptes de connexion, membres des rôles du schéma, avec des mots de passe tirés à l'exécution.</p>
+ * <p>Chaque classe de test a sa base neuve, préparée <b>comme en production</b>
+ * ({@code scripts/prod/bootstrap-postgres.sh}) : rôles de {@code middleware/db/roles.conf}, base possédée par un
+ * propriétaire des migrations sans attribut particulier ({@code NOSUPERUSER}, sans {@code CREATEROLE}), droits de
+ * {@code PUBLIC} retirés sur la base et le schéma. Le schéma est ensuite appliqué <b>par Flyway</b>, avec ce
+ * propriétaire et la configuration de l'outil de migration ({@link DbMigrate#configuration(Path)} : mêmes dossiers,
+ * même {@code middleware/db/flyway.conf}, même lecture que la CI et le déploiement) : aucun fichier SQL n'est lu à la
+ * main. Les comptes de connexion de test ont les appartenances des comptes de production ({@code connexion} de
+ * {@code roles.conf}) et des mots de passe tirés à l'exécution. Le propriétaire des migrations garde ici sa connexion
+ * et ses rôles propriétaires, comme pendant la fenêtre de migration de production ; l'état de repos (sans connexion,
+ * sans appartenance) est vérifié par {@code scripts/ci/db-window-test.sh}.</p>
  */
 public final class PostgresSupport implements AutoCloseable {
+
+    /** Racine du dépôt : surefire travaille dans le module iam. */
+    static final Path ROOT = Path.of("..", "..");
+    /** Configuration Flyway commune (tests, CI, prod). */
+    static final Path FLYWAY_CONF = ROOT.resolve(DbMigrate.CONF);
+    /** Liste des rôles commune (tests, prod). */
+    static final Path ROLES_CONF = Path.of("..", "db", "roles.conf");
+    /** Dossiers des migrations : une seule base, numéros de version uniques sur les deux dossiers. */
+    static final List<Path> MIGRATIONS = DbMigrate.MIGRATION_DIRS.stream().map(ROOT::resolve).toList();
+
+    /** Rôle de test → compte de production dont il prend les appartenances ({@code aucun} : aucune). */
+    private static final Map<String, String> PRODUCTION_LOGIN = Map.of(
+            "iam", "medimage_iam", "api", "medimage_api", "admin", "medimage_admin");
+    private static final String[] TEST_ROLES = {"iam", "api", "admin", "aucun"};
+
+    /** Attributs des comptes de connexion, comme en production. */
+    private static final String LOGIN_ATTRIBUTES = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION";
 
     private static PostgreSQLContainer<?> container;
 
@@ -44,6 +75,7 @@ public final class PostgresSupport implements AutoCloseable {
     private final String database;
     private final String suffix;
     private final String rolePassword;
+    private final MigrateResult migration;
 
     private PostgresSupport(String adminUrl, String adminUser, String adminPassword) throws SQLException {
         this.adminUrl = adminUrl;
@@ -55,46 +87,91 @@ public final class PostgresSupport implements AutoCloseable {
         this.rolePassword = Base64Url.encode(r);
         byte[] s = new byte[6];
         random.nextBytes(s);
-        this.suffix = java.util.HexFormat.of().formatHex(s);
+        this.suffix = HexFormat.of().formatHex(s);
         this.database = "medimage_it_" + suffix;
+        Roles roles = Roles.load(ROLES_CONF);
+        String owner = owner();
         try (Connection c = DriverManager.getConnection(adminUrl, adminUser, adminPassword);
              Statement st = c.createStatement()) {
-            st.execute(serverQuoted(c, "CREATE DATABASE %I", database));
+            createRole(c, owner, rolePassword);
+            st.execute(serverQuoted(c, "CREATE DATABASE %I OWNER %I", database, owner));
         }
-        try (Connection c = DriverManager.getConnection(urlFor(database), adminUser, adminPassword);
-             Statement st = c.createStatement()) {
-            st.execute(read(Path.of("..", "api", "db", "001_audit_log.sql")));
-            st.execute(read(Path.of("db", "001_iam.sql")));
-            st.execute(read(Path.of("db", "002_iam_stateless.sql")));
-            st.execute(read(Path.of("..", "api", "db", "002_audit_log_multi_tenant.sql")));
-            st.execute(read(Path.of("db", "003_iam_multi_tenant.sql")));
-            String[] prefixes = {"iam", "api", "admin", "aucun"};
-            String[][] memberOf = {{"iam_app", "app_role"}, {"revocation_reader"}, {"iam_admin"}, {}};
-            for (int i = 0; i < prefixes.length; i++) {
-                String name = prefixes[i] + "_it_" + suffix;
-                createRole(c, name, rolePassword);
-                for (String member : memberOf[i]) {
-                    grantRole(c, member, name);
-                }
+        try (Connection c = DriverManager.getConnection(urlFor(database), adminUser, adminPassword)) {
+            prepareDatabase(c, roles, owner);
+        }
+        this.migration = flyway(urlFor(database), owner, rolePassword).migrate();
+    }
+
+    /**
+     * Préparation de la base, dans l'ordre de {@code bootstrap-postgres.sh} : droits de {@code PUBLIC} retirés, rôles
+     * NOLOGIN des migrations (créés s'ils manquent, droit sur le schéma, appartenance du propriétaire), comptes de
+     * connexion de test, droit {@code CONNECT}.
+     */
+    private void prepareDatabase(Connection c, Roles roles, String owner) throws SQLException {
+        quoted(c, "REVOKE ALL ON DATABASE %I FROM PUBLIC", database);
+        try (Statement st = c.createStatement()) {
+            st.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC");
+        }
+        quoted(c, "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC", owner);
+        quoted(c, "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC", owner);
+        for (Roles.Group g : roles.groups()) {
+            quoted(c, "DO $q$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %L) THEN "
+                    + "CREATE ROLE %I NOLOGIN; END IF; END $q$", g.name(), g.name());
+            quoted(c, g.create() ? "GRANT USAGE, CREATE ON SCHEMA public TO %I" : "GRANT USAGE ON SCHEMA public TO %I",
+                    g.name());
+            if (g.ownerMember()) {
+                quoted(c, "GRANT %I TO %I", g.name(), owner);
+            }
+        }
+        quoted(c, "GRANT CONNECT ON DATABASE %I TO %I", database, owner);
+        for (String prefix : TEST_ROLES) {
+            String name = user(prefix);
+            createRole(c, name, rolePassword);
+            quoted(c, "GRANT CONNECT ON DATABASE %I TO %I", database, name);
+            String production = PRODUCTION_LOGIN.get(prefix);
+            for (String member : production == null ? List.<String>of() : roles.memberships(production)) {
+                quoted(c, "GRANT %I TO %I", member, name);
             }
         }
     }
 
     /**
-     * Commande dont l'identifiant est cité par le serveur ({@code format} avec {@code %I}) : modèle constant et
-     * identifiant passent en paramètres liés, aucun identifiant n'entre dans le texte SQL côté client.
+     * Flyway sur la base {@code url} avec le compte {@code user} : configuration de l'outil de migration
+     * ({@link DbMigrate#configuration(Path)} : dossiers {@link #MIGRATIONS}, {@link #FLYWAY_CONF}), la même qu'en CI
+     * et en prod.
+     */
+    static Flyway flyway(String url, String user, String password) {
+        return DbMigrate.configuration(ROOT).dataSource(url, user, password).load();
+    }
+
+    /** Clés {@code flyway.*} de {@link #FLYWAY_CONF}, lues par l'outil de migration. */
+    static Map<String, String> flywayConf() {
+        return DbMigrate.readConf(FLYWAY_CONF);
+    }
+
+    /**
+     * Commande dont les identifiants sont cités par le serveur ({@code format} avec {@code %I}) : modèle constant et
+     * identifiants passent en paramètres liés, aucun identifiant n'entre dans le texte SQL côté client.
      * Sert aux commandes interdites dans un bloc {@code DO} ({@code CREATE DATABASE}, {@code DROP DATABASE}).
      */
-    private static String serverQuoted(Connection c, String template, String identifier) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT format(?::text, ?::text)")) {
+    private static String serverQuoted(Connection c, String template, String... identifiers) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT format(?::text, VARIADIC ?::text[])")) {
             ps.setString(1, template);
-            ps.setString(2, identifier);
+            ps.setArray(2, c.createArrayOf("text", identifiers));
             try (java.sql.ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw new SQLException("format() sans résultat");
                 }
                 return rs.getString(1);
             }
+        }
+    }
+
+    /** Exécute une commande d'un modèle constant, identifiants cités par le serveur ({@link #serverQuoted}). */
+    private static void quoted(Connection c, String template, String... identifiers) throws SQLException {
+        String sql = serverQuoted(c, template, identifiers);
+        try (Statement st = c.createStatement()) {
+            st.execute(sql);
         }
     }
 
@@ -110,23 +187,9 @@ public final class PostgresSupport implements AutoCloseable {
             ps.execute();
         }
         try (Statement st = c.createStatement()) {
-            st.execute("DO $$ BEGIN EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', "
+            st.execute("DO $$ BEGIN EXECUTE format('CREATE ROLE %I " + LOGIN_ATTRIBUTES + " PASSWORD %L', "
                     + "current_setting('medimage_it.role'), current_setting('medimage_it.secret')); END $$");
             st.execute("SELECT set_config('medimage_it.secret', '', false)");
-        }
-    }
-
-    /** {@code GRANT membre TO rôle}, mêmes règles que {@link #createRole}. */
-    private static void grantRole(Connection c, String member, String role) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT set_config('medimage_it.member', ?, false), set_config('medimage_it.role', ?, false)")) {
-            ps.setString(1, member);
-            ps.setString(2, role);
-            ps.execute();
-        }
-        try (Statement st = c.createStatement()) {
-            st.execute("DO $$ BEGIN EXECUTE format('GRANT %I TO %I', current_setting('medimage_it.member'), "
-                    + "current_setting('medimage_it.role')); END $$");
         }
     }
 
@@ -161,19 +224,11 @@ public final class PostgresSupport implements AutoCloseable {
         return adminUrl.substring(0, slash + 1) + db + (q < 0 ? "" : adminUrl.substring(q));
     }
 
-    private static String read(Path p) {
-        try {
-            return Files.readString(p, StandardCharsets.UTF_8);
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
     /** Source de données d'un rôle de test : {@code iam}, {@code api}, {@code admin} ou {@code aucun}. */
     public PGSimpleDataSource dataSource(String role) {
         PGSimpleDataSource ds = new PGSimpleDataSource();
         ds.setURL(urlFor(database));
-        ds.setUser(role.toLowerCase(Locale.ROOT) + "_it_" + suffix);
+        ds.setUser(user(role));
         ds.setPassword(rolePassword);
         return ds;
     }
@@ -194,9 +249,19 @@ public final class PostgresSupport implements AutoCloseable {
         return role.toLowerCase(Locale.ROOT) + "_it_" + suffix;
     }
 
-    /** Mot de passe des comptes de test, tiré à l'exécution. */
+    /** Propriétaire des migrations de la base de test (rôle {@code medimage_owner} en production). */
+    public String owner() {
+        return "owner_it_" + suffix;
+    }
+
+    /** Mot de passe des comptes de test (propriétaire compris), tiré à l'exécution. */
     public String password() {
         return rolePassword;
+    }
+
+    /** Résultat de la migration Flyway qui a créé le schéma. */
+    public MigrateResult migration() {
+        return migration;
     }
 
     /** Tenant par défaut créé par la migration (celui des données de la phase 2). */
@@ -218,9 +283,74 @@ public final class PostgresSupport implements AutoCloseable {
         try (Connection c = DriverManager.getConnection(adminUrl, adminUser, adminPassword);
              Statement st = c.createStatement()) {
             st.execute(serverQuoted(c, "DROP DATABASE IF EXISTS %I WITH (FORCE)", database));
-            for (String role : new String[] {"iam", "api", "admin", "aucun"}) {
-                st.execute(serverQuoted(c, "DROP ROLE IF EXISTS %I", role + "_it_" + suffix));
+            for (String role : TEST_ROLES) {
+                st.execute(serverQuoted(c, "DROP ROLE IF EXISTS %I", user(role)));
             }
+            st.execute(serverQuoted(c, "DROP ROLE IF EXISTS %I", owner()));
+        }
+    }
+
+    /**
+     * Rôles de {@code middleware/db/roles.conf} : groupes NOLOGIN des migrations, appartenances des comptes de
+     * connexion. Même lecture que {@code scripts/prod/bootstrap-postgres.sh}.
+     */
+    record Roles(List<Group> groups, Map<String, List<String>> logins) {
+
+        /** Groupe NOLOGIN : droit {@code CREATE} sur le schéma en plus de {@code USAGE}, membre du propriétaire. */
+        record Group(String name, boolean create, boolean ownerMember) {
+        }
+
+        private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z_][a-z0-9_]{0,62}");
+
+        static Roles load(Path file) {
+            List<String> lines;
+            try {
+                lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw new IllegalStateException("liste des rôles illisible : " + file, e);
+            }
+            List<Group> groups = new ArrayList<>();
+            Map<String, List<String>> logins = new LinkedHashMap<>();
+            for (String raw : lines) {
+                String line = raw.strip();
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                String[] f = line.split("\\s+");
+                if (f.length == 4 && f[0].equals("groupe") && name(f[1])
+                        && (f[2].equals("USAGE") || f[2].equals("USAGE,CREATE"))
+                        && (f[3].equals("oui") || f[3].equals("non"))) {
+                    groups.add(new Group(f[1], f[2].equals("USAGE,CREATE"), f[3].equals("oui")));
+                } else if (f.length == 3 && f[0].equals("connexion") && name(f[1])) {
+                    List<String> members = List.of(f[2].split(","));
+                    if (!members.stream().allMatch(Roles::name)) {
+                        throw new IllegalStateException("ligne invalide dans " + file + " : " + line);
+                    }
+                    logins.put(f[1], members);
+                } else {
+                    throw new IllegalStateException("ligne invalide dans " + file + " : " + line);
+                }
+            }
+            for (List<String> members : logins.values()) {
+                for (String m : members) {
+                    if (groups.stream().noneMatch(g -> g.name().equals(m))) {
+                        throw new IllegalStateException("groupe inconnu dans " + file + " : " + m);
+                    }
+                }
+            }
+            return new Roles(List.copyOf(groups), Map.copyOf(logins));
+        }
+
+        private static boolean name(String s) {
+            return NAME.matcher(s).matches();
+        }
+
+        List<String> memberships(String login) {
+            List<String> m = logins.get(login);
+            if (m == null) {
+                throw new IllegalStateException("compte absent de roles.conf : " + login);
+            }
+            return m;
         }
     }
 }

@@ -10,9 +10,9 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * Jeton d'accès révoqué (table {@code revoked_token} de {@code iam/db/001_iam.sql}) : {@code jti}, gardé jusqu'à son
+ * Jeton d'accès révoqué (table {@code revoked_token} de {@code iam/db/migration/V3__iam.sql}) : {@code jti}, gardé jusqu'à son
  * expiration. Écrit par iam (rôle {@code iam_app}), lu par api (rôle {@code revocation_reader}, lecture seule).
- * Clé {@code (tenant_id, jti)} ({@code iam/db/003_iam_multi_tenant.sql}) : {@code tenant_id} est le discriminant
+ * Clé {@code (tenant_id, jti)} ({@code iam/db/migration/V5__iam_multi_tenant.sql}) : {@code tenant_id} est le discriminant
  * Hibernate ({@link TenantId}), rempli et filtré d'après le tenant de la session, et la Row-Level Security
  * PostgreSQL impose le même tenant à la base.
  */

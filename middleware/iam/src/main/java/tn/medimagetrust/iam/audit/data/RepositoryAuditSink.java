@@ -13,10 +13,10 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * Destination d'audit d'iam : la table {@code audit_log} existante ({@code api/db/001_audit_log.sql}), par le dépôt
+ * Destination d'audit d'iam : la table {@code audit_log} existante ({@code api/db/migration/V1__audit_log.sql}), par le dépôt
  * Jakarta Data {@link AuditRepository}.
  *
- * <p><b>Une chaîne par tenant</b> ({@code api/db/002_audit_log_multi_tenant.sql}). L'événement est écrit dans la
+ * <p><b>Une chaîne par tenant</b> ({@code api/db/migration/V2__audit_log_multi_tenant.sql}). L'événement est écrit dans la
  * chaîne de son tenant ({@link AuditEvent#tenant()}), dans une transaction ouverte dans ce tenant : verrou consultatif
  * {@code pg_advisory_xact_lock(hashtext('medimage.audit_log:<tenant>'))} (le même que celui du déclencheur
  * d'insertion, ce qui sérialise les écrivains d'api et d'iam d'un même tenant), lecture de la tête du tenant, calcul

@@ -9,7 +9,7 @@ import org.hibernate.annotations.TenantId;
 import java.util.UUID;
 
 /**
- * Ligne de la table {@code audit_log} ({@code api/db/001_audit_log.sql}, puis {@code 002} : une chaîne par tenant),
+ * Ligne de la table {@code audit_log} ({@code api/db/migration/V1__audit_log.sql}, puis {@code 002} : une chaîne par tenant),
  * écrite par iam avec le format commun
  * {@code common.audit.AuditChainFormat}. Le déclencheur d'insertion recalcule le hash et refuse toute entrée qui
  * diffère ; aucune mise à jour ni suppression (droits SELECT et INSERT seulement).

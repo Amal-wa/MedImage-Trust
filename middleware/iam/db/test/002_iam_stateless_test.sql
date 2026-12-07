@@ -1,5 +1,5 @@
--- Tests de 002_iam_stateless.sql (iam sans état). À lancer par db/test/run.sh, après 001_iam.sql, son test, puis
--- 002_iam_stateless.sql, sur une base JETABLE, en superutilisateur.
+-- Tests de V4__iam_stateless.sql (iam sans état). À lancer par db/test/run.sh, après V3__iam.sql, son test, puis
+-- V4__iam_stateless.sql, sur une base JETABLE, en superutilisateur.
 -- Chaque cas négatif prouve qu'une opération interdite est refusée, et pour la bonne raison (SQLState attendu).
 -- Aucune valeur réaliste : les condensats de test sont des SHA-256 de chaînes sans signification.
 \set ON_ERROR_STOP on

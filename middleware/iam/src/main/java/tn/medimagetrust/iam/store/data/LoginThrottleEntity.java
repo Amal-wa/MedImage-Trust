@@ -10,7 +10,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * Ligne de la table {@code login_throttle} ({@code iam/db/002_iam_stateless.sql}) : compteur de ralentissement par
+ * Ligne de la table {@code login_throttle} ({@code iam/db/migration/V4__iam_stateless.sql}) : compteur de ralentissement par
  * adresse IP ou par identifiant de connexion inconnu, partagé par toutes les instances d'iam. La clé est le SHA-256 de
  * la portée et de la valeur : ni adresse ni identifiant n'est écrit en clair. Les lignes inactives sont purgées
  * ({@code iam_purge_expired}).

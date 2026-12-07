@@ -7,3 +7,5 @@
 # sha256sum --check lit les noms de fichiers ligne par ligne : un CR final les rendrait introuvables.
 *.sha256        text eol=lf
 scripts/wildfly/fournis/**  text eol=lf
+# Configuration Flyway et liste des rôles : lues par bash sur le serveur, ligne par ligne.
+middleware/db/*.conf  text eol=lf

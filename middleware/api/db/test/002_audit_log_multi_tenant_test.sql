@@ -1,4 +1,4 @@
--- Tests de 002_audit_log_multi_tenant.sql, appliqué après 001_audit_log.sql et son test (qui laisse les lignes
+-- Tests de V2__audit_log_multi_tenant.sql, appliqué après V1__audit_log.sql et son test (qui laisse les lignes
 -- seq 2 à 4 de la chaîne historique). Base JETABLE, superutilisateur ; lancé par db/test/run.sh.
 -- Chaque cas négatif prouve qu'une attaque est refusée ; le script s'arrête au premier écart.
 \set ON_ERROR_STOP on

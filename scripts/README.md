@@ -35,9 +35,17 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `wildfly/iam-rotate-key.sh <magasin> [--init]` | rotation des clés d'iam (signature Ed25519 et clé symétrique `v4.local` des codes et jetons de rafraîchissement) : publiées tout de suite, actives dans 10 min (tous les 30 jours, dossier v2.6 §8.2) ; travaille sur une copie du magasin, inscrit l'événement `KEY_ROTATION` dans l'audit d'iam (`IAM_JDBC_URL`, `IAM_DB_USER`, `IAM_DB_PASSWORD_FILE`, `PG_JDBC_JAR`), puis remplace le magasin ; tout échec le laisse inchangé. `--init` : premier magasin, sans audit |
 | `wildfly/iam-migrate-keys.sh <magasin>` | migration **idempotente** d'un magasin de clés d'iam antérieur à iam sans état : ajoute seulement la clé symétrique `mit-local-…` et la clé HMAC `mit-throttle-hmac` qui manquent (clés de signature et du TOTP inchangées), un `KEY_ROTATION` par clé ajoutée, renommage atomique ; magasin complet : rien, sans base. Appelée par `install-wildfly.sh` et `deploy.sh` (fonction `migrate_iam_keys`) avant le test de fumée ; audit impossible : magasin inchangé, arrêt |
 | `iam/create-account.sh` | création d'un compte iam (premier administrateur) : mots de passe saisis au clavier, TOTP obligatoire à la première connexion |
+| `wildfly/iam-datasources-prod.cli` | prod : sources `MedImageDS` et `MedImageIamDS` sur localhost, mots de passe lus dans le magasin d'identifiants Elytron `medimage-db` (`credential-reference`), validation des connexions, tailles des pools de `prod.properties` |
+| `prod/bootstrap-postgres.sh [--renew-password <compte>]` | prod, en root, une fois puis à chaque changement : PostgreSQL 18 (PGDG), écoute locale, `pg_hba` en `scram-sha-256`, rôles de `middleware/db/roles.conf`, fenêtre de migration (`/usr/local/sbin/medimage-db-window`, règle sudo de `deploy` limitée à `open` et `close`, propriétaire des migrations `NOLOGIN` au repos), mots de passe générés sur le serveur (magasin d'identifiants, `/etc/medimage`), sources de données, sauvegarde quotidienne ; idempotent |
+| `prod/db-window.sh open\|close` | installé en `/usr/local/sbin/medimage-db-window` par `bootstrap-postgres.sh` ; lancé par `activate.sh` (sudo) : ouvre la fenêtre de migration (minuteur de fermeture de 15 min) ou la ferme ; journal `journalctl -t medimage-db-window` |
+| `prod/create-first-admin.sh` | prod, en deploy, dans un terminal : premier tenant et premier administrateur (`CreateAccount --create-tenant`) |
+| `lib/db.sh` | migrations des bases par l'outil `db-migrate` (module Maven `middleware/db`, livré avec chaque version, lancé par le java du serveur ou du runner) : `validate`, `migrate`, `info`, aucune commande `clean` ; configuration `middleware/db/flyway.conf`, connexion par fichier (600), jamais en argument |
+| `ci/check-migrations-immutable.sh <référence>` | CI : migrations publiées inchangées, noms, versions uniques et croissantes |
+| `ci/flyway-empty-db.sh <base>` | CI : outil de migration sur une base vide (validate, migrate, second migrate sans effet, validate, info, clean refusé) ; outil construit d'abord (`mvn -pl db package`) |
+| `ci/db-window-test.sh <base>` | CI : fenêtre de migration (`db-window.sh` en mode test) : propriétaire sans connexion ni appartenance au repos, aucun pouvoir sur la chaîne d'audit, fenêtre refermée après réussite, échec et interruption, `info` par `migration_reader` |
 | `dev/iam-keys.sh`, `dev/iam-keys.ps1` | magasin de clés d'iam de **développement** dans `.dev/iam/` (ignoré par git, vérifié avant d'écrire) |
 | `wildfly/dev.properties`, `prod.properties` | toutes les propriétés des `.cli` ; en prod, `@MIT_DOMAIN@` est remplacé à l'exécution |
-| `wildfly/versions.properties` | version de WildFly épinglée (42.0.0.Final) et sa somme SHA-256 |
+| `wildfly/versions.properties` | versions épinglées et sommes SHA-256 : WildFly (42.0.0.Final), pilote PostgreSQL, PostgreSQL (version majeure) ; Flyway n'y figure plus : sa version est celle du POM (outil de migration) |
 | `lib/common.sh` | fonctions communes (journal, jboss-cli, démarrage, configuration, téléchargement vérifié, passage au service systemd en prod) |
 | `lib/prod-checks.sh` | contrôles de prod communs au serveur et au runner : chaîne, SAN, expiration, CAA, DNSSEC |
 | `prod/bootstrap-server.sh` | préparation d'un serveur Ubuntu 24.04 neuf (root, une fois, idempotent) : voir [`docs/mise-en-production.md`](../docs/mise-en-production.md) |
@@ -71,11 +79,13 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
 3. ajoute à `bin/standalone.conf` : `-Djboss.http.port=80` et `-Djboss.https.port=443` (plus d'agrafage OCSP : fin
    d'OCSP chez Let's Encrypt, voir `docs/ci-cd.md`) ;
 4. prépare iam dans `$MIT_BASE/iam` (700, fichiers 600, hors dépôt) : mot de passe du magasin de clés, mots de passe
-   des comptes de base (aléatoires en dev ; `MEDIMAGE_DB_API_PASSWORD` et `MEDIMAGE_DB_IAM_PASSWORD` en prod), `iam.env`
+   des comptes de base (aléatoires en dev ; aucun en prod : `prod/bootstrap-postgres.sh` les met dans le magasin
+   d'identifiants Elytron), `iam.env`
    lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
    `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ;
 5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin), `hsts.cli`,
-   `add-api.cli` (hôte des applications), `api-properties.cli`, `iam-datasources.cli`, `iam-keys.cli`,
+   `add-api.cli` (hôte des applications), `api-properties.cli`, `iam-datasources.cli` (prod :
+   `iam-datasources-prod.cli`), `iam-keys.cli`,
    `iam-properties.cli`, et recharge ;
 6. prod : arrête l'instance lancée par `nohup` et confie WildFly au service systemd `medimage-wildfly` (créé par
    `prod/bootstrap-server.sh`), qui le redémarre après un redémarrage de la machine.

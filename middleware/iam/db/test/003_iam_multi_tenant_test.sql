@@ -1,5 +1,5 @@
--- Tests de 003_iam_multi_tenant.sql. À lancer par db/test/run.sh, après api/db/001 et 002, 001_iam.sql, 002 et
--- leurs tests, puis 003_iam_multi_tenant.sql, sur une base JETABLE, en superutilisateur.
+-- Tests de V5__iam_multi_tenant.sql. À lancer par db/test/run.sh, après V1 et V2 (api), V3, V4 et leurs tests,
+-- puis V5__iam_multi_tenant.sql (Flyway), sur une base JETABLE, en superutilisateur.
 -- Chaque cas négatif prouve qu'une opération interdite est refusée, et pour la bonne raison (SQLState attendu).
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;

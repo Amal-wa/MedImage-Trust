@@ -154,7 +154,7 @@ jobs:
           # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
           show-download-progress: true
       - uses: ./.github/actions/maven-cache
-      - name: Nomenclature agrégée des trois modules
+      - name: Nomenclature agrégée des modules (outil de migration compris)
         # Version du plugin épinglée dans le pluginManagement de middleware/pom.xml (2.9.3). En ligne : ce goal refuse
         # le mode hors ligne (« Goal requires online mode ») ; le préchargement l'a déjà exécuté, rien n'est téléchargé.
         run: mvn -B -f middleware/pom.xml cyclonedx:makeAggregateBom
@@ -176,7 +176,7 @@ jobs:
         # ShellCheck est préinstallé sur ubuntu-latest ; -x suit les « source », -P SCRIPTDIR les résout depuis le script.
         run: |
           shellcheck --version
-          find scripts -name '*.sh' -print0 | xargs -0 shellcheck -x -P SCRIPTDIR
+          find scripts middleware -name '*.sh' -not -path '*/target/*' -print0 | xargs -0 shellcheck -x -P SCRIPTDIR
 
   actionlint:
     name: actionlint
@@ -201,10 +201,32 @@ jobs:
       - name: Analyse des workflows (avec ShellCheck sur les blocs run)
         run: '"$RUNNER_TEMP/actionlint" -color'
 
+  migrations-immuables:
+    # Une migration publiée sur main ne change plus jamais (docs/mise-en-production.md, « Base de données ») :
+    # chaque V*.sql de main doit exister à l'identique dans la révision contrôlée ; noms V<n>__<description>.sql,
+    # versions uniques, nouvelle migration au-dessus de la dernière publiée.
+    name: migrations immuables
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Aucune migration publiée modifiée ni supprimée
+        env:
+          # Pull request : main ; push sur main : le commit d'avant le push.
+          BASE_REF: ${{ github.event_name == 'push' && github.event.before || 'origin/main' }}
+        run: |
+          if [[ "$BASE_REF" =~ ^0+$ ]]; then BASE_REF=origin/main; fi
+          bash scripts/ci/check-migrations-immutable.sh "$BASE_REF"
+
   audit-schema:
-    # Schéma PostgreSQL du journal d'audit (middleware/api/db) : triggers d'ajout seul, garde-fou DELETE, droits,
-    # vecteurs de hash communs avec AuditChain.java. Nouveau job, pas encore un check requis (docs/ci-cd.md).
+    # Schéma PostgreSQL du journal d'audit (middleware/api/db) : migrations appliquées par l'outil de migration du
+    # dépôt (db-migrate.jar, construit par Maven, le même que le déploiement), triggers d'ajout seul, garde-fou DELETE,
+    # droits, vecteurs de hash communs avec AuditChain.java. Nouveau job, pas encore un check requis (docs/ci-cd.md).
     name: schéma du journal d'audit (PostgreSQL 18)
+    needs: maven-cache
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -227,20 +249,32 @@ jobs:
       PGUSER: postgres
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Outil de migration (db-migrate.jar, le même que le déploiement)
+        # Construit par Maven, hors ligne (-o) ; ses tests unitaires tournent dans le job build.
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
       - name: Versions du client psql et du serveur
         run: |
           psql --version
           psql -At -d postgres -c 'SHOW server_version'
-      - name: Schéma et tests SQL (db/test/run.sh)
+      - name: Schéma (outil de migration) et tests SQL (db/test/run.sh)
         # run.sh s'arrête à la première erreur (ON_ERROR_STOP) ; la dernière ligne attendue est vérifiée en plus.
         run: |
           bash middleware/api/db/test/run.sh | tee "$RUNNER_TEMP/audit-schema.log"
           grep -q 'TOUS LES TESTS DU SCHEMA AUDIT_LOG SONT PASSES' "$RUNNER_TEMP/audit-schema.log"
 
   iam-postgres:
-    # Fournisseur d'identité (prompt 13) : tests SQL du schéma d'iam (middleware/iam/db, service postgres:18), puis
-    # tests des dépôts Jakarta Data, de l'interchangeabilité de deux instances d'iam et validation du schéma, groupe
-    # « postgres » (Testcontainers, postgres:18).
+    # Fournisseur d'identité (prompt 13) : tests SQL du schéma d'iam (middleware/iam/db, service postgres:18), outil de
+    # migration sur une base vide (validate, migrate, second migrate sans effet, clean refusé), puis tests des dépôts Jakarta Data, de
+    # l'interchangeabilité de deux instances d'iam, des droits des comptes (aucun DDL, RLS), des migrations et
+    # validation du schéma, groupe « postgres » (Testcontainers, postgres:18, schéma appliqué par l'API Flyway).
     name: iam (PostgreSQL)
     needs: maven-cache
     runs-on: ubuntu-latest
@@ -273,10 +307,19 @@ jobs:
           # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
           show-download-progress: true
       - uses: ./.github/actions/maven-cache
-      - name: Schéma et tests SQL d'iam (db/test/run.sh)
+      - name: Outil de migration (db-migrate.jar, le même que le déploiement)
+        # Construit par Maven, hors ligne (-o) ; ses tests unitaires tournent dans le job build.
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Schéma et tests SQL d'iam (db/test/run.sh, migrations appliquées par l'outil de migration)
         run: |
           bash middleware/iam/db/test/run.sh | tee "$RUNNER_TEMP/iam-schema.log"
           grep -q 'TOUS LES TESTS DU SCHEMA IAM SONT PASSES' "$RUNNER_TEMP/iam-schema.log"
+      - name: Outil de migration sur une base vide (validate, migrate, second migrate sans effet, clean refusé)
+        # db-migrate.jar et configuration commune middleware/db/flyway.conf : les mêmes que le serveur de prod.
+        run: bash scripts/ci/flyway-empty-db.sh medimage_flyway_ci
+      - name: Fenêtre de migration (constat 62, propriétaire sans connexion au repos, fenêtre refermée après échec)
+        # scripts/prod/db-window.sh en mode test (sans root ni systemd) et db_migrate_in_window, ceux du déploiement.
+        run: bash scripts/ci/db-window-test.sh medimage_window_ci
       - name: Tests des dépôts Jakarta Data sur PostgreSQL 18 (Testcontainers, groupe postgres)
         run: mvn -B -o -f middleware/pom.xml -pl iam -am test -Dgroups=postgres -Dsurefire.failIfNoSpecifiedTests=false
       - name: Tests PostgreSQL réellement exécutés (aucun test sauté)

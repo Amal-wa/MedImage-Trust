@@ -11,10 +11,14 @@
   <name>MedImage-Trust :: middleware (parent)</name>
 
   <!--
-    Trois modules seulement (décision d'architecture) :
+    Trois modules applicatifs seulement (décision d'architecture) :
     core (jar, commun aux deux WAR), api (war, tout le code développé), iam (war, authentification à venir).
+    Plus un outil d'exploitation, hors des WAR : db (jar db-migrate, migrations Flyway des bases ; flyway-core,
+    flyway-database-postgresql et pilote PostgreSQL seulement). Construit ici pour figurer dans le SBOM et dans la
+    revue des dépendances, avec les versions épinglées plus bas, les mêmes que les tests.
   -->
   <modules>
+    <module>db</module>
     <module>core</module>
     <module>api</module>
     <module>iam</module>
@@ -39,7 +43,8 @@
     <parsson.version>1.1.9</parsson.version>
     <!--
       Tests d'intégration JDBC d'iam (groupe « postgres », job « iam (PostgreSQL) ») : Testcontainers et pilote
-      PostgreSQL, portée test seulement. En production, le pilote est le module WildFly de la source de données.
+      PostgreSQL, portée test par défaut. En production, le pilote est le module WildFly de la source de données ;
+      l'outil de migration (module db) l'embarque en portée runtime, à la même version.
       Versions publiées sur Maven Central au 01/12/2026 (1.21.4 : dernière de la ligne 1.x ; 42.7.15).
     -->
     <testcontainers.version>1.21.4</testcontainers.version>
@@ -53,6 +58,12 @@
       égales à celle de WildFly : à changer ensemble avec scripts/wildfly/versions.properties.
     -->
     <hibernate.version>7.4.13.Final</hibernate.version>
+    <!--
+      Flyway Community : outil de migration (module db, jar db-migrate : déploiement, CI, tests SQL) et tests d'iam
+      (même configuration middleware/db/flyway.conf, lue par l'outil). Une seule version pour tous ces usages.
+      Dernière version publiée sur Maven Central au 06/12/2026 (maven-metadata.xml : release 13.13.0, 19/11/2026).
+    -->
+    <flyway.version>13.13.0</flyway.version>
   </properties>
 
   <!--
@@ -99,6 +110,13 @@
         <groupId>tn.medimage</groupId>
         <artifactId>medimage-core</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <!-- Outil de migration : configuration Flyway des tests d'iam (PostgresSupport), portée test seulement. -->
+      <dependency>
+        <groupId>tn.medimage</groupId>
+        <artifactId>medimage-db-migrate</artifactId>
+        <version>${project.version}</version>
+        <scope>test</scope>
       </dependency>
       <dependency>
         <groupId>org.bouncycastle</groupId>
@@ -157,6 +175,18 @@
         <groupId>org.postgresql</groupId>
         <artifactId>postgresql</artifactId>
         <version>${postgresql.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.flywaydb</groupId>
+        <artifactId>flyway-core</artifactId>
+        <version>${flyway.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.flywaydb</groupId>
+        <artifactId>flyway-database-postgresql</artifactId>
+        <version>${flyway.version}</version>
         <scope>test</scope>
       </dependency>
     </dependencies>

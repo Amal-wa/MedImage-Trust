@@ -1,6 +1,6 @@
 # Schéma PostgreSQL du journal d'audit (prompt 14)
 
-Fichier : [`../db/001_audit_log.sql`](../db/001_audit_log.sql) — tests : [`../db/test/`](../db/test/)
+Fichier : [`../db/migration/V1__audit_log.sql`](../db/migration/V1__audit_log.sql) — tests : [`../db/test/`](../db/test/)
 (`db/test/run.sh`, base jetable). Exigences : SEC07, SEC09, SEC-R04. Complète [`audit.md`](audit.md).
 
 ## Idée
@@ -31,8 +31,8 @@ et un `DELETE` direct est refusé même drapeau posé (testé : tête, journal e
 
 ## Multi-tenant : une chaîne par tenant
 
-Fichier : [`../db/002_audit_log_multi_tenant.sql`](../db/002_audit_log_multi_tenant.sql), après `001`, une fois, en
-superutilisateur ; tests : `db/test/002_audit_log_multi_tenant_test.sql` et
+Fichier : [`../db/migration/V2__audit_log_multi_tenant.sql`](../db/migration/V2__audit_log_multi_tenant.sql), après `V1`,
+appliquée par Flyway avec le compte propriétaire des migrations (`docs/mise-en-production.md`, « Base de données ») ; tests : `db/test/002_audit_log_multi_tenant_test.sql` et
 [`../db/test/audit_hash_vectors_tenants.tsv`](../db/test/audit_hash_vectors_tenants.tsv) (deux tenants, même vecteur
 pour Java et SQL).
 
@@ -56,10 +56,15 @@ pour Java et SQL).
 | `audit_maint_role` | `SELECT` + `EXECUTE audit_purge_through` (aucun `DELETE`) | service d'audit mensuel (`AuditPurgeStore`) |
 | `audit_owner` (`NOLOGIN`) | propriétaire de `audit_log` et des fonctions ; `current_user` dans `audit_purge_through()` (`SECURITY DEFINER`) | personne ne s'y connecte |
 
-Les rôles sont créés `NOLOGIN` sans mot de passe : les comptes de connexion sont créés à l'installation
-(`CREATE USER ... IN ROLE app_role`), jamais dans le dépôt. Le script s'exécute en superutilisateur ; aucun compte de
-connexion ne doit être membre de `audit_owner` (un membre pourrait faire `SET ROLE audit_owner` et purger hors
-fonction).
+Les rôles sont créés `NOLOGIN` sans mot de passe. Les comptes de connexion et leurs groupes sont listés dans
+`middleware/db/roles.conf` et créés sur le serveur par `scripts/prod/bootstrap-postgres.sh` ; leurs mots de passe ne
+sont jamais dans le dépôt. Aucun compte de l'application n'est membre de `audit_owner` (un membre pourrait faire
+`SET ROLE audit_owner` et purger hors fonction). `medimage_owner`, le compte de Flyway, n'en est membre que
+**pendant la fenêtre de migration** du déploiement (`scripts/prod/db-window.sh`, installé en
+`/usr/local/sbin/medimage-db-window`) : au repos, il est `NOLOGIN` et membre d'aucun rôle, et le schéma `public`
+appartient à `platform_owner`, pas à lui. Pendant la fenêtre (quelques secondes, 15 min au plus), il garde ses droits
+sur la chaîne d'audit : risque restant, journalisé (journal système, DDL), que l'ancrage de la chaîne (prompt 14)
+détectera. Voir `docs/revue-coherence.md`, constat 62.
 
 ## Pour l'implémentation Java (prompt 14)
 

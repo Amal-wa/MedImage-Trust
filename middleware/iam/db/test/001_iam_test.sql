@@ -1,4 +1,4 @@
--- Tests du schéma 001_iam.sql. À lancer sur une base JETABLE, en superutilisateur, par db/test/run.sh.
+-- Tests du schéma V3__iam.sql. À lancer sur une base JETABLE, en superutilisateur, par db/test/run.sh.
 -- Chaque cas négatif prouve qu'une opération interdite est refusée, et pour la bonne raison (SQLState attendu).
 -- Aucune valeur réaliste : condensats et chiffrés de test sont des octets fixes sans signification.
 \set ON_ERROR_STOP on

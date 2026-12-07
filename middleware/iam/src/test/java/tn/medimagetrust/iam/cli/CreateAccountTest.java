@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.data.IamPersistence;
@@ -23,6 +24,11 @@ import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.CharBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.List;
@@ -31,6 +37,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -40,8 +47,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Outil de création de compte ({@code scripts/iam/create-account.sh}) : choix du tenant. {@code --tenant} inconnu ou
  * suspendu : compte non créé ; {@code --create-tenant} : tenant actif créé, compte dedans ; aucun compte dans le
- * tenant plateforme. Les mots de passe saisis au clavier ne sont pas en jeu : {@link CreateAccount#create} reçoit le
- * PHC déjà calculé.
+ * tenant plateforme ; nom de tenant déjà pris : rien n'est créé. Les mots de passe saisis au clavier ne sont pas en
+ * jeu : {@link CreateAccount#create} reçoit le PHC déjà calculé. Sans terminal interactif, l'outil refuse de démarrer
+ * ; le mot de passe de la base vient d'un fichier lisible par son seul propriétaire, ou du clavier.
  */
 @DisplayName("CreateAccount : tenant existant et actif, ou créé ; jamais la plateforme")
 class CreateAccountTest {
@@ -155,9 +163,68 @@ class CreateAccountTest {
     }
 
     @Test
+    @DisplayName("--create-tenant d'un nom déjà pris : refus propre, aucun tenant ni compte créé")
+    void existingTenantNameRefused() {
+        CreateAccount.Created first = create(store, options("--create-tenant", "hopital-h4")).orElseThrow();
+        output.getBuffer().setLength(0);
+        assertTrue(create(store, options("--create-tenant", "hopital-h4")).isEmpty());
+        assertEquals("Tenant déjà existant : hopital-h4. Rien n'est créé.", output.toString().strip());
+        assertEquals(Optional.of(new IamStore.TenantInfo(first.tenant(), "hopital-h4", true)),
+                store.findTenantByName("hopital-h4"));
+        assertEquals(first.id(), store.findAccountByLogin(first.tenant(), LOGIN).orElseThrow().id(),
+                "le compte du premier tenant reste le seul");
+    }
+
+    @Test
+    @DisplayName("Sans terminal interactif (console absente ou entrée redirigée) : refus avant toute lecture")
+    void terminalRequired() {
+        assertThrows(IllegalStateException.class, () -> CreateAccount.requireTerminal(null));
+        // Sous Maven, l'entrée et la sortie du test sont redirigées : console absente, ou présente sans terminal.
+        assertThrows(IllegalStateException.class, () -> CreateAccount.requireTerminal(System.console()));
+    }
+
+    @Test
+    @DisplayName("--db-password-file : chemin lu par les options, jamais vide ; sans l'option, saisie au clavier")
+    void dbPasswordFileOption() {
+        assertEquals(Optional.empty(), options("--create-tenant", "h5").dbPasswordFile());
+        assertEquals(Optional.of(Path.of("/etc/medimage/db-admin.pass")),
+                options("--create-tenant", "h5", "--db-password-file", "/etc/medimage/db-admin.pass").dbPasswordFile());
+        assertTrue(CreateAccount.options(args("--create-tenant", "h5", "--db-password-file", " ")).isEmpty());
+        assertTrue(CreateAccount.options(args("--create-tenant", "h5", "--db-password-file")).isEmpty(),
+                "option sans valeur : usage");
+    }
+
+    @Test
+    @DisplayName("Fichier du mot de passe de la base : première ligne ; vide, absent ou ouvert au groupe : refus "
+            + "sans le mot de passe dans le message")
+    void dbPasswordFile(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("db.pass");
+        String secret = "s3cret-" + UUID.randomUUID();
+        Files.writeString(file, secret + "\nligne ignorée\n", StandardCharsets.UTF_8);
+        boolean posix = Files.getFileAttributeView(file, PosixFileAttributeView.class) != null;
+        if (posix) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        }
+        assertArrayEquals(secret.toCharArray(), CreateAccount.readDbPasswordFile(file));
+
+        if (posix) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r-----"));
+            IllegalStateException open = assertThrows(IllegalStateException.class,
+                    () -> CreateAccount.readDbPasswordFile(file));
+            assertFalse(open.getMessage().contains(secret));
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw----r--"));
+            assertThrows(IllegalStateException.class, () -> CreateAccount.readDbPasswordFile(file));
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        }
+        Files.writeString(file, "  \n", StandardCharsets.UTF_8);
+        assertThrows(IllegalStateException.class, () -> CreateAccount.readDbPasswordFile(file));
+        assertThrows(IllegalStateException.class, () -> CreateAccount.readDbPasswordFile(dir.resolve("absent")));
+    }
+
+    @Test
     @Tag("postgres")
     @DisplayName("PostgreSQL 18, rôle iam_admin : --create-tenant écrit le registre ; la plateforme, présente et "
-            + "active dans le registre, est refusée ; tenant suspendu refusé")
+            + "active dans le registre, est refusée ; tenant suspendu refusé ; nom déjà pris refusé")
     void onPostgres() throws Exception {
         try (PostgresSupport db = PostgresSupport.open();
              EntityManagerFactory emf = IamPersistence.open(db.jdbcUrl(), db.user("admin"), db.password(), Map.of())) {
@@ -182,6 +249,16 @@ class CreateAccountTest {
             }
             assertTrue(create(admin, options("--tenant", suspended.toString())).isEmpty());
             assertTrue(create(admin, options("--tenant", UUID.randomUUID().toString())).isEmpty());
+
+            // Nom déjà pris : refus propre (lecture du registre par iam_admin), aucun tenant ajouté.
+            assertEquals(Optional.of(new IamStore.TenantInfo(c.tenant(), "hopital-pg", true)),
+                    admin.findTenantByName("hopital-pg"));
+            assertTrue(create(admin, options("--create-tenant", "hopital-pg")).isEmpty());
+            try (java.sql.Connection sql = db.admin(); java.sql.Statement st = sql.createStatement();
+                 java.sql.ResultSet rs = st.executeQuery("SELECT count(*) FROM tenant WHERE name = 'hopital-pg'")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getLong(1));
+            }
         }
     }
 }

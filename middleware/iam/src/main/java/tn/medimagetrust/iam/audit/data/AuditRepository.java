@@ -17,7 +17,7 @@ public interface AuditRepository {
 
     /**
      * Préfixe de la clé du verrou consultatif, suivi du tenant : la même clé que celle du déclencheur
-     * {@code audit_log_check_insert} ({@code api/db/002_audit_log_multi_tenant.sql}), une chaîne par tenant.
+     * {@code audit_log_check_insert} ({@code api/db/migration/V2__audit_log_multi_tenant.sql}), une chaîne par tenant.
      */
     String CHAIN_LOCK_KEY = "medimage.audit_log:";
 

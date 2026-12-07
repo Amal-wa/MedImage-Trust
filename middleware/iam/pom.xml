@@ -73,6 +73,24 @@
       <artifactId>postgresql</artifactId>
       <scope>test</scope>
     </dependency>
+    <!--
+      Schéma des tests PostgreSQL : migrations Flyway (middleware/*/db/migration), configuration middleware/db/flyway.conf
+      lue par l'outil de migration (module db, DbMigrate.configuration), le même que le déploiement et la CI.
+    -->
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
