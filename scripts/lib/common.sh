@@ -84,17 +84,37 @@ jboss_cli() {
     "${home}/bin/jboss-cli.sh" --connect --controller="${MIT_CONTROLLER}" "$@"
 }
 
-# Attend que l'instance $1 soit dans l'état « running » (délai $2 secondes, 180 par défaut).
-wait_running() {
-    local home="$1" timeout="${2:-180}" waited=0
-    while (( waited < timeout )); do
-        if jboss_cli "$home" --command=":read-attribute(name=server-state)" 2>/dev/null | grep -q '"running"'; then
-            return 0
+# Attente partagée après tout démarrage, redémarrage ou rechargement de WildFly (install-wildfly.sh, update-wildfly.sh,
+# deploy.sh, scripts/prod/bootstrap-postgres.sh) : la console de gestion doit répondre et
+# « :read-attribute(name=server-state) » renvoyer « running ». Délai $1 secondes ; la suite ($2...) est la commande
+# jboss-cli déjà connectée de l'appelant (jboss_cli <home>, ou cli de bootstrap-postgres.sh), à qui « --command=... »
+# est ajouté. Sortie lue en texte (jamais comme du JSON) ; une sortie vide (console pas encore ouverte, connexion
+# refusée) n'est qu'un « pas encore ». Dépassement : arrêt avec le dernier état vu.
+wildfly_wait_ready() {
+    local timeout="$1" waited=0 out state="aucune réponse de la console ${MIT_CONTROLLER}"
+    shift
+    [[ "$timeout" =~ ^[0-9]+$ ]] || die "wildfly_wait_ready : délai invalide « $timeout »"
+    while :; do
+        out="$("$@" --command=":read-attribute(name=server-state)" 2>/dev/null || true)"
+        if [[ -n "$out" ]]; then
+            if grep -q '"result" => "running"' <<<"$out"; then
+                (( waited == 0 )) || log "WildFly prêt (server-state running) après ${waited} s"
+                return 0
+            fi
+            state="$(sed -n 's/.*"result" => "\([^"]*\)".*/\1/p' <<<"$out" | head -n 1)"
+            state="server-state ${state:-illisible}"
+        fi
+        if (( waited >= timeout )); then
+            die "WildFly n'est pas prêt après ${timeout} s (dernier état : ${state}) ; voir journalctl -u ${MIT_SERVICE} ou ${MIT_LOG_DIR}/console.log"
         fi
         sleep 3
         waited=$(( waited + 3 ))
     done
-    die "WildFly ($home) n'est pas « running » après ${timeout} s"
+}
+
+# Attend que l'instance $1 soit prête (délai $2 secondes, 180 par défaut) : wildfly_wait_ready.
+wait_running() {
+    wildfly_wait_ready "${2:-180}" jboss_cli "$1"
 }
 
 # Démarre l'instance $1 en arrière-plan ; l'adresse publique vient de MIT_BIND (127.0.0.1 en dev, 0.0.0.0 en prod).

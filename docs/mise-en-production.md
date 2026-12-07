@@ -69,18 +69,41 @@ La clé publique (`.pub`) sert à l'étape 3. La clé privée ira dans le secret
 
 ## 3. Préparation du serveur : `bootstrap-server.sh`
 
-Avant tout, côté Azure : dans le NSG de la VM, supprimer la règle SSH ouverte à `Any` créée avec la VM, et ouvrir
-TCP 80 et 443 depuis `Internet`. Pour l'administration, une règle SSH limitée à l'adresse du poste :
+Avant tout, côté Azure, dans le NSG de la VM : **aucune règle SSH permanente**. Le port 22 n'est ouvert que le temps
+d'une session d'administration, par la règle juste-à-temps `admin-ssh-jit` limitée à l'adresse du poste (la même que
+dans « Base de données », « Accès SSH de l'administratrice »), puis refermé ; le job `deploy-prod` ouvre et referme sa
+propre règle. Seuls TCP 80 et 443 restent ouverts depuis `Internet`.
+
+Une fois, à la préparation : supprimer la règle SSH ouverte à `Any` créée avec la VM, toute ancienne règle permanente
+`admin-ssh`, et ouvrir 80 et 443 :
 
 ```powershell
 $rg = "<rg>"; $nsg = "<nom du NSG>"
-$myIp = (Invoke-RestMethod https://api.ipify.org)
-az network nsg rule list -g $rg --nsg-name $nsg -o table      # repérer la règle SSH ouverte à tous
-az network nsg rule delete -g $rg --nsg-name $nsg -n SSH       # nom donné par le portail (CLI : default-allow-ssh)
-az network nsg rule create -g $rg --nsg-name $nsg -n admin-ssh --priority 300 --direction Inbound --access Allow `
-  --protocol Tcp --source-address-prefixes "$myIp/32" --destination-port-ranges 22
+az network nsg rule list -g $rg --nsg-name $nsg -o table      # repérer les règles SSH (port 22)
+az network nsg rule delete -g $rg --nsg-name $nsg -n SSH --only-show-errors                 # nom donné par le portail
+az network nsg rule delete -g $rg --nsg-name $nsg -n default-allow-ssh --only-show-errors   # nom donné par la CLI
+az network nsg rule delete -g $rg --nsg-name $nsg -n admin-ssh --only-show-errors           # ancienne règle permanente
 az network nsg rule create -g $rg --nsg-name $nsg -n https --priority 320 --direction Inbound --access Allow `
   --protocol Tcp --source-address-prefixes Internet --destination-port-ranges 80 443
+az network nsg rule list -g $rg --nsg-name $nsg `
+  --query "[?destinationPortRange=='22' || contains(destinationPortRanges, '22')].name" -o tsv   # attendu : vide
+```
+
+(`az network nsg rule delete` sur une règle absente ne fait rien.) Puis, pour cette session et chacune des suivantes,
+ouvrir l'accès juste-à-temps depuis le poste :
+
+```powershell
+$myIp = (Invoke-RestMethod https://api.ipify.org)
+az network nsg rule create -g $rg --nsg-name $nsg -n admin-ssh-jit --priority 305 --direction Inbound --access Allow `
+  --protocol Tcp --source-address-prefixes "$myIp/32" --destination-port-ranges 22 --only-show-errors
+```
+
+À la fin de la session (même en cas d'erreur), refermer et vérifier :
+
+```powershell
+az network nsg rule delete -g $rg --nsg-name $nsg -n admin-ssh-jit --only-show-errors
+az network nsg rule list -g $rg --nsg-name $nsg `
+  --query "[?destinationPortRange=='22' || contains(destinationPortRanges, '22')].name" -o tsv   # attendu : vide
 ```
 
 Le compte `<admin>` doit déjà se connecter par clé (le script refuse de continuer sinon, pour éviter de perdre
@@ -238,8 +261,11 @@ ssh <admin>@<IP>
 
 ```powershell
 az network nsg rule delete -g $rg --nsg-name $nsg -n admin-ssh-jit --only-show-errors
-az network nsg rule list -g $rg --nsg-name $nsg --query "[?destinationPortRange=='22'].name" -o tsv   # attendu : vide
+az network nsg rule list -g $rg --nsg-name $nsg `
+  --query "[?destinationPortRange=='22' || contains(destinationPortRanges, '22')].name" -o tsv   # attendu : vide
 ```
+
+Aucune règle SSH permanente (`admin-ssh`, `SSH`, `default-allow-ssh`) : voir la section 3.
 
 ### Étape 1 : `bootstrap-postgres.sh` (serveur, root)
 
