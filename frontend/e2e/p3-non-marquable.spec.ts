@@ -1,0 +1,34 @@
+import { expect, test } from '@playwright/test'
+import { dicom, login, nav } from './fixtures'
+
+/** P3 : image non marquable (CU02, CU03, CU04). SEC-D08, SEC-M04. */
+test('P3 non marquable : statut tel quel, émission clinique avertie, export de recherche désactivé', async ({ page }) => {
+  await login(page, 'clinicien')
+  await nav(page, 'Import')
+  await page.getByLabel('Fichier DICOM à importer').setInputFiles(dicom('SYNTHETIQUE non-marquable'))
+  await page.getByRole('button', { name: 'Importer', exact: true }).click()
+  await expect(page.getByTestId('etat-image')).toHaveText('Non marquable')
+
+  await nav(page, 'Images et RONI')
+  await page.getByRole('row', { name: /Import synthétique/ }).getByRole('link', { name: 'RONI' }).click()
+  await expect(page.getByTestId('non-marquable')).toBeVisible()
+  await expect(page.getByRole('button', { name: /forcer|valider|marquer/i })).toHaveCount(0)
+
+  await nav(page, 'Images et RONI')
+  await page.getByRole('row', { name: /Import synthétique/ }).getByRole('link', { name: 'Émettre' }).click()
+  await page.getByLabel('Destinataire (spécialiste)').selectOption({ index: 1 })
+  await expect(page.getByTestId('avertissement-degrade')).toBeVisible()
+  const submit = page.getByRole('button', { name: 'Émettre en mode dégradé' })
+  await expect(submit).toBeDisabled()
+  await page.getByLabel(/Je confirme l’émission en mode dégradé/).check()
+  await submit.click()
+  await expect(page.getByTestId('emission-result')).toContainText('mode dégradé')
+
+  await nav(page, 'Export de recherche')
+  const imported = page.getByLabel('Image').locator('option', { hasText: 'Import synthétique' })
+  await page.getByLabel('Image').selectOption((await imported.getAttribute('value')) ?? '')
+  await page.getByLabel('Laboratoire').selectOption({ index: 1 })
+  await page.getByLabel('Protocole').selectOption({ index: 1 })
+  await expect(page.getByTestId('export-desactive')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Exporter vers le laboratoire' })).toBeDisabled()
+})

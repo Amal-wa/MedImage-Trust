@@ -1,0 +1,214 @@
+# MedImage-Trust — PWA (frontend)
+
+Application monopage installable (PWA) de MedImage-Trust, conforme au dossier de spécification v2.6
+(`docs/MedImage-Trust_v2.6_complet.pdf` : §7.4, §3.1 F01–F14, §5 P1–P5, §6.5, §6.6, annexes C, E et G).
+Le contrat d'API a été écrit en premier, dans [`openapi/medimage.yaml`](openapi/medimage.yaml) (F01–F14, CU01–CU18) ;
+l'application est développée et testée contre des mocks MSW qui suivent ce contrat.
+
+Données : **exclusivement synthétiques** (SEC-P02). Aucun fichier DICOM ni image réelle dans ce dossier ; les
+aperçus des mocks sont des PNG calculés (`src/mocks/images.ts`).
+
+## Commandes
+
+| Commande | Effet |
+|---|---|
+| `npm ci` | installe les versions exactes du `package-lock.json` |
+| `npm run dev:mock` | serveur de développement avec API (MSW) et iam simulés : http://localhost:5174 |
+| `npm run dev` | serveur de développement contre les vrais hôtes (`*.medimage.localhost`) |
+| `npm run lint` | ESLint, zéro avertissement toléré |
+| `npm run typecheck` | TypeScript (application, tests, configuration) |
+| `npm run test` | tests unitaires et de composants (Vitest + Testing Library, MSW en Node) |
+| `npm run build` | typage puis build de production (`dist/`, service worker compris, sans mocks) |
+| `npm run build:mock` | build de démonstration (`dist-mock/`, mocks compris, sans service worker applicatif) |
+| `npm run test:e2e` | les deux builds, puis Playwright (P1–P5 sur les mocks ; service worker sur la production) |
+| `npm run security:cli` | régénère les fichiers jboss-cli des en-têtes (`security/`) depuis `security/headers.ts` |
+| `npm run traceability` | `python ../tests/check_traceability.py` |
+
+Première exécution des e2e : `npx playwright install chromium`.
+
+### Comptes de démonstration (mode mock uniquement)
+
+Mot de passe `Synthetique-2026!`, TOTP `123456` (code de secours `SECOURS-0001`) :
+
+| Identifiant | Établissement | Rôle |
+|---|---|---|
+| `clinicien` | Hôpital H1 (synthétique) | clinicien |
+| `specialiste` | Hôpital H2 (synthétique) | spécialiste |
+| `chercheur` | Laboratoire L1 (synthétique) | chercheur |
+| `securite` | Hôpital H1 (synthétique) | responsable sécurité |
+| `admin` | Hôpital H1 (synthétique) | administrateur |
+
+Suffixe `+ancien` (ex. `clinicien+ancien`) : session dont l'authentification date de 10 min, pour voir la
+ré-authentification. Les scénarios de fichier sont choisis par un marqueur ASCII en tête du fichier importé :
+`sature` (429 + Retry-After), `erreur` (500), `non-marquable`, `altere` (SHA-256 serveur différent), `falsifie`,
+`revoquee`, `fuite`, `recadree`, `sans-jeton` (voir l'en-tête de `src/mocks/apiHandlers.ts`).
+
+## Architecture
+
+```
+src/
+  api/        client HTTP (Bearer, no-store, 401 sans boucle), erreurs RFC 9457, upload (taille, SHA-256, 120 s)
+  auth/       PKCE, SHA3-224, jeton en mémoire, rafraîchissement par cookie, ré-authentification, déconnexion
+  screens/    un écran par cas d'utilisation (voir le tableau SEC → écran → test)
+  ui/         Notice (opération, résultat, erreur, avertissement), aperçus, sélection de fichier, libellés
+  sw/         politique du service worker (précache de l'app shell seul, réseau seul pour /api et les images)
+  mocks/      MSW (API) et iam simulé, données synthétiques — jamais dans le build de production
+mock-server/  iam simulé côté serveur Vite (navigation de formulaire et cookie HttpOnly réels)
+security/     en-têtes HTTP (source TypeScript) et fichiers jboss-cli pour Undertow
+openapi/      contrat d'API
+tests/unit/   Vitest            e2e/   Playwright
+```
+
+### Sécurité côté navigateur
+
+- **Connexion** : OAuth 2.1, code + PKCE S256 vers iam, puis mot de passe + TOTP (ou code de secours). Le mot de
+  passe est envoyé sous la forme `hex(SHA3-224(UTF-8(NFKC(mot de passe))))` (@noble/hashes), longueur 12–128
+  contrôlée avant ; il n'est jamais journalisé, stocké ni placé dans une URL (corps de formulaire POST).
+- **Jeton** PASETO v4.public (5 min) en mémoire du module `auth/tokenStore.ts` seulement : ni localStorage, ni
+  sessionStorage, ni IndexedDB, ni Cache Storage. Rafraîchissement 60 s avant l'expiration par le cookie HttpOnly
+  (`fetch` avec `credentials: 'include'`), une seule requête à la fois, sans nouvel essai. `__Secure-Fgp` n'est
+  jamais lu (il est HttpOnly).
+- **401** : retour à l'écran de connexion, sans tentative de rafraîchissement. Seul le 401
+  `urn:medimage:problem:reauthentication-required` ouvre la fenêtre de ré-authentification.
+- **Ré-authentification** (RFC 9470) avant une action critique si la dernière authentification date de plus de
+  5 min : émission (CU03), export de recherche (CU04), extraction du lien (CU05), analyse (CU08), administration
+  (CU09), clés (CU17). L'action est rejouée une seule fois.
+- **Déconnexion** : `POST /oauth/revoke` à iam, purge de la mémoire, des URL `blob:` et des caches hors précache,
+  retour à la connexion.
+- **Service worker** (Workbox `generateSW`) : précache HTML, JS, CSS et manifeste ; `/api`, toute autre origine
+  (api, iam) et toute image en `NetworkOnly` avec `cache: 'no-store'` ; rien n'est disponible hors ligne.
+- **Affichage** : valeurs DICOM et erreurs rendues comme texte par React ; ESLint interdit
+  `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `srcDoc`, `eval` et
+  les stockages du navigateur. `index.html` ne contient aucun script ni style inline.
+- **Fichiers** : refus au-delà de 83 886 080 octets avant toute lecture ; SHA-256 par `crypto.subtle`, envoyé dans
+  `Repr-Digest`, comparé au SHA-256 renvoyé par le serveur et affiché ; délai d'envoi de 120 s ; 429/503 :
+  délai `Retry-After` affiché.
+- **Erreurs** : `application/problem+json` lu, seuls le type et l'identifiant de corrélation sont gardés ; message
+  générique affiché, jamais le titre, le détail, une trace, un chemin, un nom de patient ou un attribut DICOM. 403
+  et 404 sont traités à l'identique.
+- **En-têtes** (`security/headers.ts`, appliqués aussi par `vite preview`) : CSP `default-src 'self'`, sans
+  `unsafe-inline` ni `unsafe-eval`, `connect-src` et `form-action` limités aux hôtes api et iam,
+  `frame-ancestors 'none'`, `object-src 'none'` ; `X-Content-Type-Options: nosniff` ;
+  `Referrer-Policy: no-referrer` ; `Permissions-Policy` ; `Cross-Origin-Opener-Policy: same-origin`.
+  `security/www-headers.dev.cli` et `security/www-headers.prod.cli` (`@MIT_DOMAIN@`) les ajoutent à l'hôte www
+  d'Undertow ; un test vérifie qu'ils sont à jour.
+
+### Écrans selon le rôle (annexe G)
+
+| Écran | Rôles |
+|---|---|
+| Import, images et RONI | clinicien, spécialiste |
+| Émission clinique, export de recherche, extraction du lien | clinicien |
+| Boîte de réception et consultation | spécialiste, chercheur |
+| Vérification | spécialiste, responsable sécurité |
+| Analyse de copie, alertes, journal, clés | responsable sécurité |
+| Administration | administrateur |
+
+L'administrateur n'a aucun écran d'images, de clés ni de journal. Une route interdite au rôle affiche la même
+page qu'une route inexistante. L'affichage n'est qu'un confort : l'autorisation reste vérifiée par le serveur.
+
+## Décisions
+
+1. Mot de passe envoyé haché (`hex(SHA3-224(NFKC))`), voir l'écart E2.
+2. Liste des établissements : fichier de configuration du build `src/config/etablissements.json`.
+3. Pas de ré-authentification pour la décision RONI (non listée comme critique).
+4. Export de recherche et extraction proposés à tout clinicien : le serveur refuse par un 404 identique.
+5. Une seule PWA (hôte www), écran d'administration compris (écart E6).
+6. Hôtes api et iam déduits de l'hôte de la page (`www.` → `api.`, `iam.`), surchargeables par `VITE_API_ORIGIN`
+   et `VITE_IAM_ORIGIN` (`self` = origine de la page, utilisé par les mocks).
+7. Types TypeScript du contrat écrits à la main (`src/api/types.ts`) : openapi-typescript exige TypeScript 5.
+   Un test vérifie que chaque chemin appelé par la PWA et chaque chemin simulé existe dans le contrat.
+8. Vérification de la signature PASETO : non faite dans le navigateur ; les revendications ne servent qu'à
+   l'affichage (rôles, `auth_time`, expiration). Le serveur vérifie le jeton à chaque appel.
+9. TOTP à l'enrôlement, création de mot de passe et ALTCHA hors de cette branche.
+
+## Écarts avec le contrat, la spécification ou le middleware
+
+Ces écarts demandent une modification de `middleware/` ou de `scripts/`, non faite ici (dossiers non modifiés).
+
+| # | Écart | Conséquence / action proposée |
+|---|---|---|
+| E1 | iam répond au `POST /oauth/authorize` par un 303 : `fetch` ne peut pas le suivre (requête redirigée avec `Origin: null`, refus CORS). La connexion est donc une **navigation de formulaire** et le vérificateur PKCE et le `state` transitent par `sessionStorage` (clé `mit.pkce`, lus une fois puis effacés, 10 min au plus). C'est la seule exception à « aucun stockage », autorisée par ESLint dans `src/auth/pkceTransit.ts` seulement ; ni mot de passe ni jeton n'y passent. | Acceptable (le vérificateur seul ne permet rien sans le code) ; à défaut, iam devrait accepter un appel `fetch` répondant en JSON. |
+| E2 | iam attend aujourd'hui le mot de passe en clair ; la PWA envoie `hex(SHA3-224(NFKC))`. | iam doit hacher la valeur reçue (Argon2id sur le condensat) et le script de création de comptes doit faire de même. |
+| E3 | Erreurs de `/oauth/authorize` en JSON `{"error":…}` : affichées brutes par le navigateur après une navigation. | iam devrait rediriger vers la `redirect_uri` avec `?error=…&state=…` (le mock le fait ; la PWA lit `error`). |
+| E4 | CORS de l'hôte api (`scripts/wildfly/default-host.cli`) : `Access-Control-Allow-Headers` sans `repr-digest` ; `Access-Control-Expose-Headers` sans `retry-after`, `x-correlation-id`, `www-authenticate`. | Ajouter ces en-têtes ; sans eux l'upload échoue et le délai Retry-After n'est pas lisible (l'identifiant de corrélation reste lu dans le corps). |
+| E5 | Le type `urn:medimage:problem:reauthentication-required` est attendu dans le corps du 401 de ré-authentification. | À implémenter côté api (noté dans le contrat). |
+| E6 | §7.1 prévoit un hôte admin distinct ; l'administration est ici un écran de la PWA www. | Un second build ciblé pourra être produit si l'hôte admin est retenu. |
+| E7 | Qualification des alertes (CU10) omise : alertes en lecture seule. | À ajouter au contrat si elle est confirmée. |
+| E8 | Endpoints métier ajoutés par le contrat, sans équivalent explicite dans la spécification : `GET /destinataires?flux`, `GET /protocoles`, `GET /images/{id}/apercu`, `GET /images/{id}/roni-masque`, `POST /images/{id}/decision-roni`, `GET /reception/{id}/apercu`, `GET /reception/{id}/copie`, `POST /journal/verification`, `GET|PUT /admin/parametres`, `POST /cles/{kid}/renouvellement`, `POST /cles/{kid}/revocation`. Aucun n'existe encore dans `middleware/api`. | À valider avec l'équipe middleware. |
+| E9 | Les fichiers `security/*.cli` n'ont pas été exécutés sur un WildFly réel. | À rejouer avec jboss-cli avant la mise en production. |
+| E10 | Icône du manifeste en SVG seulement (pas de PNG 192/512). | Certaines plates-formes n'installent pas la PWA sans PNG : à fournir. |
+| E11 | Le cookie de rafraîchissement du mock s'appelle `mit-refresh-mock` et n'est pas `Secure` (http://localhost) ; le vrai est `__Host-mit-refresh`. | Sans effet en production. |
+| E12 | La spécification place le contrôle de traçabilité dans `scripts/` ; il est dans `tests/check_traceability.py` (scripts/ non modifiable). | Le job CI `traceabilite` l'exécute. |
+
+## Exigences SEC → écran → test
+
+Liste complète des 51 exigences : [`../tests/traceability.csv`](../tests/traceability.csv). Exigences liées à
+l'interface :
+
+| Exigence | Écran | Tests (fichiers) |
+|---|---|---|
+| SEC02 | Connexion, ré-authentification, déconnexion | `T-SEC02` : `tests/unit/auth.test.ts`, `emission.test.tsx`, `e2e/storage.spec.ts`, `e2e/p5-reidentification.spec.ts` |
+| SEC03 | Navigation selon le rôle, erreurs 403/404 | `T-SEC03` : `roles.test.tsx`, `errors.test.tsx`, `extraction.test.tsx` |
+| SEC04 | Service worker, stockage, aperçus | `T-SEC04` : `security-headers.test.ts`, `inbox.test.tsx`, `e2e/storage.spec.ts`, `e2e/service-worker.spec.ts` |
+| SEC07 | Messages d'erreur (corrélation) | `T-SEC07` : `errors.test.tsx` |
+| SEC08 | Import, Retry-After | `T-SEC08` : `upload.test.ts`, `errors.test.tsx`, `emission.test.tsx`, `e2e/csp.spec.ts` |
+| SEC10 | Administration ; alertes et journal en lecture | `T-SEC10` : `roles.test.tsx`, `readonly.test.tsx` |
+| SEC-D02 | Images (libellés DICOM en texte) | `T-SEC-D02` : `xss.test.tsx`, `e2e/csp.spec.ts` |
+| SEC-D04 | Analyse de copie | `T-SEC-D04` : `analysis.test.tsx`, `e2e/p4-fuite.spec.ts` |
+| SEC-D06 | Export de recherche | `T-SEC-D06` : `export.test.tsx` |
+| SEC-D08 | RONI, émission dégradée, export | `T-SEC-D08` : `roni.test.tsx`, `emission.test.tsx`, `export.test.tsx`, `e2e/p3-non-marquable.spec.ts` |
+| SEC-F02 | Import (limite de taille) | `T-SEC-F02` : `upload.test.ts` |
+| SEC-F03 | Import, vérification, analyse (SHA-256) | `T-SEC-F03` : `upload.test.ts`, `e2e/p1-transmission-clinique.spec.ts` |
+| SEC-F05 | Réception et consultation | `T-SEC-F05` : `inbox.test.tsx`, `contract.test.ts` |
+| SEC-W01 | Toute la PWA (CSP, en-têtes, texte) | `T-SEC-W01` : `security-headers.test.ts`, `xss.test.tsx`, `e2e/csp.spec.ts` |
+| SEC-P01 | Messages d'erreur | `T-SEC-P01` : `errors.test.tsx`, `synthetic.test.ts` |
+| SEC-P02 | Mocks et démonstration | `T-SEC-P02` : `synthetic.test.ts` |
+| SEC-K04 | Clés (publiques seulement) | `T-SEC-K04` : `keys.test.tsx` |
+| SEC-K05 | Clés ; vérification | `T-SEC-K05` : `keys.test.tsx`, `verification.test.tsx`, `roles.test.tsx` |
+| SEC-M02 | Validation RONI | `T-SEC-M02` : `roni.test.tsx` |
+| SEC-M04 | Validation RONI (non marquable) | `T-SEC-M04` : `roni.test.tsx` |
+| SEC-M05 | Export de recherche (attestation) | `T-SEC-M05` : `export.test.tsx`, `e2e/p2-export-recherche.spec.ts` |
+| SEC-R01 | Messages d'indisponibilité | `T-SEC-R01` : `errors.test.tsx` |
+
+Parcours de la spécification (§5), en e2e sur les mocks : P1 `e2e/p1-transmission-clinique.spec.ts`,
+P2 `e2e/p2-export-recherche.spec.ts`, P3 `e2e/p3-non-marquable.spec.ts`, P4 `e2e/p4-fuite.spec.ts`,
+P5 `e2e/p5-reidentification.spec.ts`.
+
+## Dépendances
+
+Versions exactes (`.npmrc` : `save-exact=true`), verrouillées par `package-lock.json`.
+
+| Paquet | Version | Licence | Usage |
+|---|---|---|---|
+| @noble/hashes | 2.5.0 | MIT | exécution (SHA3-224) |
+| react | 19.3.1 | MIT | exécution |
+| react-dom | 19.3.1 | MIT | exécution |
+| react-router | 8.5.3 | MIT | exécution |
+| @eslint/js | 9.39.5 | MIT | développement |
+| @playwright/test | 1.65.2 | Apache-2.0 | développement |
+| @testing-library/dom | 10.4.2 | MIT | développement |
+| @testing-library/jest-dom | 8.0.0 | MIT | développement |
+| @testing-library/react | 16.3.3 | MIT | développement |
+| @testing-library/user-event | 14.6.14 | MIT | développement |
+| @types/node | 26.6.11 | MIT | développement |
+| @types/react | 19.3.3 | MIT | développement |
+| @types/react-dom | 19.3.0 | MIT | développement |
+| @vitejs/plugin-react | 6.3.1 | MIT | développement |
+| eslint | 9.39.5 | MIT | développement |
+| eslint-plugin-jsx-a11y | 6.10.2 | MIT | développement |
+| eslint-plugin-react | 7.37.5 | MIT | développement |
+| eslint-plugin-react-hooks | 7.1.1 | MIT | développement |
+| globals | 17.15.0 | MIT | développement |
+| jsdom | 31.0.1 | MIT | développement |
+| msw | 3.0.10 | MIT | développement (mocks) |
+| typescript | 6.0.3 | Apache-2.0 | développement |
+| typescript-eslint | 8.75.0 | MIT | développement |
+| vite | 8.4.2 | MIT | développement |
+| vite-plugin-pwa | 2.0.0 | MIT | développement (génère le service worker) |
+| vitest | 5.1.2 | MIT | développement |
+| workbox-build | 7.4.1 | MIT | développement (le runtime Workbox, MIT, est inclus dans `sw.js`) |
+
+Notes : ESLint reste en 9 (eslint-plugin-react et jsx-a11y ne prennent pas encore ESLint 10) ; TypeScript en 6.0
+(typescript-eslint exige < 6.1). jsdom 31 demande Node ≥ 24.15 (la CI utilise Node 24 à jour). `npm audit` n'a
+pas pu être exécuté (registre injoignable depuis le poste de développement) : à lancer en CI ou à la relecture.

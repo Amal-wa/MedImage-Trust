@@ -1,0 +1,1178 @@
+openapi: 3.1.0
+info:
+  title: MedImage-Trust — API métier (hôte api)
+  version: 0.1.0
+  summary: Contrat écrit côté PWA avant l'implémentation des endpoints métier (branche feat/pwa).
+  description: |
+    Contrat dérivé du dossier de spécification v2.6 : table F01 à F14 (§3.1 de la Partie A), cas d'utilisation
+    CU01 à CU18 (Partie B §3), matrice d'autorisation (annexe G), exigences SEC (Partie B §6).
+
+    Règles communes à toutes les opérations :
+    - authentification : `Authorization: Bearer <jeton PASETO v4.public>` et cookie `__Secure-Fgp` (posé par iam,
+      envoyé par le navigateur : la PWA appelle avec `credentials: 'include'`) — SEC02 ;
+    - autorisation côté serveur par (rôle, établissement, ressource, opération) selon l'annexe G ; toute combinaison
+      absente répond par un **404 identique** à celui d'une ressource inexistante (SEC03) ; la PWA traite 403 et 404
+      de la même façon ;
+    - réponses : `Cache-Control: no-store` sur toutes les réponses, images comprises (SEC04) ;
+    - erreurs : `application/problem+json` (RFC 9457) avec `correlationId`, sans trace, chemin, attribut DICOM ni
+      donnée de santé (SEC07, SEC-P01) ;
+    - saturation : 429 ou 503 avec `Retry-After` en secondes (SEC08) ;
+    - ré-authentification : une opération critique répond 401 avec
+      `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age=300` si `auth_time` date de plus
+      de 5 min (SEC02, RFC 9470) ; elles sont marquées `x-reauth: true`. Le corps problem+json porte alors
+      `type: urn:medimage:problem:reauthentication-required` : c'est ce type que la PWA lit, car `WWW-Authenticate`
+      n'est pas exposé par CORS aujourd'hui ; tout autre 401 renvoie à l'écran de connexion, sans rafraîchissement ;
+    - traitements d'image asynchrones avec suivi d'état (SEC-R02) : 202 + `Location`, puis GET de la ressource.
+
+    Exigences d'en-têtes CORS (hôte api) attendues par la PWA, absentes aujourd'hui de scripts/wildfly/default-host.cli
+    (écart signalé dans frontend/README.md) : `Access-Control-Allow-Headers` doit contenir `repr-digest` ;
+    `Access-Control-Expose-Headers` doit contenir `retry-after` et `x-correlation-id`.
+
+    Points d'iam utilisés par la PWA (implémentés dans middleware/iam, rappelés ici pour mémoire, hôte iam) :
+    `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri),
+    `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token par cookie `__Host-mit-refresh`),
+    `POST /oauth/revoke`, `POST /reauth`. Le champ `password` porte `hex(SHA3-224(UTF-8(NFKC(mot de passe))))`
+    calculé par la PWA (SEC02) : écart avec iam, qui attend aujourd'hui le mot de passe en clair.
+servers:
+  - url: https://api.medimage.localhost/api
+    description: développement (scripts/wildfly/dev.properties)
+  - url: https://api.{domaine}/api
+    variables:
+      domaine:
+        default: medimage.localhost
+security:
+  - bearer: []
+tags:
+  - name: santé
+  - name: images
+    description: CU02 import, CU16 validation de la RONI (F03, F04)
+  - name: émission
+    description: CU03 émission clinique et mode dégradé, CU04 export de recherche (F09, F10)
+  - name: réception
+    description: CU15 consultation d'une copie reçue (F11)
+  - name: vérification
+    description: CU06 (F07)
+  - name: extraction
+    description: CU05 (F06)
+  - name: analyse
+    description: CU08 (F08)
+  - name: audit
+    description: CU10 alertes et journal, lecture seule (F12)
+  - name: administration
+    description: CU09 comptes, rôles, paramètres (F14)
+  - name: clés
+    description: CU17 registre des clés publiques (F13)
+
+paths:
+  /health:
+    get:
+      tags: [santé]
+      operationId: sante
+      security: []
+      summary: État du service (SEC-R01 ; message d'indisponibilité dans la PWA)
+      responses:
+        '200':
+          description: service disponible
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [UP] }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /images:
+    get:
+      tags: [images]
+      operationId: listerImages
+      summary: Images archivées de l'établissement de l'utilisateur
+      x-roles: [clinicien, specialiste]
+      responses:
+        '200':
+          description: liste (éventuellement vide)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Image' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+    post:
+      tags: [images]
+      operationId: importerImage
+      summary: Importer et archiver un fichier DICOM (CU02, F03)
+      description: |
+        Corps : le fichier DICOM brut. La PWA refuse avant envoi tout fichier de plus de 83 886 080 octets sans le
+        lire (SEC-F02, SEC08), calcule le SHA-256 avec crypto.subtle et l'envoie dans `Repr-Digest` (RFC 9530) ; le
+        serveur le recalcule, rejette tout écart et renvoie son propre SHA-256 que la PWA affiche pour confirmation
+        (SEC-F03). Délai d'envoi côté PWA : 120 s.
+      x-roles: [clinicien, specialiste]
+      parameters:
+        - $ref: '#/components/parameters/ReprDigest'
+      requestBody:
+        required: true
+        content:
+          application/dicom:
+            schema: { type: string, format: binary, maxLength: 83886080 }
+      responses:
+        '201':
+          description: original archivé ; analyse de la RONI en cours ou terminée
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Image' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '415': { $ref: '#/components/responses/Probleme' }
+        '422':
+          description: |
+            Fichier rejeté : profil non pris en charge (SEC-F01), limites dépassées (SEC-F02), SHA-256 différent
+            (SEC-F03), contenu suspect (SEC-D02). Le corps reste générique (aucune valeur du fichier).
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /images/{imageId}:
+    parameters: [{ $ref: '#/components/parameters/ImageId' }]
+    get:
+      tags: [images]
+      operationId: lireImage
+      x-roles: [clinicien, specialiste]
+      responses:
+        '200':
+          description: état de l'image et proposition de RONI
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Image' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /images/{imageId}/apercu:
+    parameters: [{ $ref: '#/components/parameters/ImageId' }]
+    get:
+      tags: [images]
+      operationId: apercuImage
+      summary: Aperçu 8 bits fenêtré rendu par le serveur (non diagnostique), pour la validation de la RONI
+      x-roles: [clinicien, specialiste]
+      responses:
+        '200':
+          description: PNG, Cache-Control no-store (SEC04)
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /images/{imageId}/roni-masque:
+    parameters: [{ $ref: '#/components/parameters/ImageId' }]
+    get:
+      tags: [images]
+      operationId: masqueRoni
+      summary: Masque de la RONI proposée, PNG RGBA aux dimensions de l'aperçu (superposé par la PWA)
+      x-roles: [clinicien, specialiste]
+      responses:
+        '200':
+          description: PNG, Cache-Control no-store
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /images/{imageId}/decision-roni:
+    parameters: [{ $ref: '#/components/parameters/ImageId' }]
+    post:
+      tags: [images]
+      operationId: deciderRoni
+      summary: Valider ou refuser la RONI proposée (CU16, SEC-M02) ; le refus exige un motif
+      description: |
+        Aucune valeur ne permet de forcer le statut « non marquable » (RM05, SEC-D08, SEC-M04) : le serveur calcule
+        le statut ; l'utilisateur ne peut que refuser une proposition, ce qui produit le même statut.
+      x-roles: [clinicien, specialiste]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DecisionRoni' }
+      responses:
+        '200':
+          description: décision enregistrée (validant, date, version de profil)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Image' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
+
+  /destinataires:
+    get:
+      tags: [émission]
+      operationId: listerDestinataires
+      summary: Destinataires autorisés pour un flux
+      x-roles: [clinicien]
+      parameters:
+        - name: flux
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Flux' }
+      responses:
+        '200':
+          description: liste
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Destinataire' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /protocoles:
+    get:
+      tags: [émission]
+      operationId: listerProtocoles
+      summary: Protocoles de recherche autorisés
+      x-roles: [clinicien]
+      responses:
+        '200':
+          description: liste
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Protocole' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /emissions:
+    post:
+      tags: [émission]
+      operationId: emettreClinique
+      summary: Émettre une copie en flux clinique (CU03, F09)
+      description: |
+        Image non marquable : la copie non modifiée n'est émise (mode dégradé, RM05, SEC-D08) que si
+        `modeDegradeAccepte` vaut true ; sinon 409. Avertissement, journalisation et alerte côté serveur.
+      x-roles: [clinicien]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DemandeEmission' }
+      responses:
+        '202':
+          description: émission acceptée, traitement asynchrone
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Emission' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /emissions/{emissionId}:
+    parameters: [{ $ref: '#/components/parameters/EmissionId' }]
+    get:
+      tags: [émission]
+      operationId: lireEmission
+      summary: Suivi d'une émission clinique ou d'un export de recherche (émetteur)
+      x-roles: [clinicien]
+      responses:
+        '200':
+          description: état
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Emission' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /exports-recherche:
+    post:
+      tags: [émission]
+      operationId: exporterRecherche
+      summary: Préparer un export de recherche (CU04, F10)
+      description: |
+        L'attestation « aucun identifiant incrusté » est obligatoire (RM08, SEC-M05) : sans elle, 422. Image non
+        marquable : refus (RM05, SEC-D08). Clinicien « habilité » : contrôle côté serveur (attribut absent du jeton).
+      x-roles: [clinicien]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DemandeExport' }
+      responses:
+        '202':
+          description: export accepté, traitement asynchrone (suivi par GET /emissions/{emissionId})
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Emission' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /reception:
+    get:
+      tags: [réception]
+      operationId: listerReception
+      summary: Copies adressées à l'utilisateur (boîte de réception, CU15)
+      x-roles: [specialiste, chercheur]
+      responses:
+        '200':
+          description: liste (éventuellement vide)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CopieRecue' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /reception/{emissionId}:
+    parameters: [{ $ref: '#/components/parameters/EmissionId' }]
+    get:
+      tags: [réception]
+      operationId: lireCopieRecue
+      x-roles: [specialiste, chercheur]
+      responses:
+        '200':
+          description: copie reçue
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CopieRecue' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /reception/{emissionId}/apercu:
+    parameters: [{ $ref: '#/components/parameters/EmissionId' }]
+    get:
+      tags: [réception]
+      operationId: apercuCopie
+      summary: Aperçu non diagnostique de la copie, rendu par le serveur (F11)
+      x-roles: [specialiste, chercheur]
+      responses:
+        '200':
+          description: PNG, Cache-Control no-store (SEC04)
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /reception/{emissionId}/copie:
+    parameters: [{ $ref: '#/components/parameters/EmissionId' }]
+    get:
+      tags: [réception]
+      operationId: telechargerCopie
+      summary: Copie DICOM régénérée et marquée ; jamais l'original (RM06, SEC-F05)
+      x-roles: [specialiste, chercheur]
+      responses:
+        '200':
+          description: fichier DICOM, Content-Disposition attachment, Cache-Control no-store
+          content:
+            application/dicom:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /verifications:
+    post:
+      tags: [vérification]
+      operationId: verifier
+      summary: Vérifier la ROI et la provenance d'une copie (CU06, §8.4 de la Partie A)
+      x-roles: [specialiste, responsable_securite]
+      parameters:
+        - $ref: '#/components/parameters/ReprDigest'
+      requestBody:
+        required: true
+        content:
+          application/dicom:
+            schema: { type: string, format: binary, maxLength: 83886080 }
+      responses:
+        '202':
+          description: vérification en cours
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Verification' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /verifications/{traitementId}:
+    parameters: [{ $ref: '#/components/parameters/TraitementId' }]
+    get:
+      tags: [vérification]
+      operationId: lireVerification
+      x-roles: [specialiste, responsable_securite]
+      responses:
+        '200':
+          description: verdict et motif tirés d'une liste fermée (V7)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Verification' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /extractions-lien:
+    post:
+      tags: [extraction]
+      operationId: extraireLien
+      summary: Extraire le lien patient d'une copie (CU05, réidentification autorisée)
+      description: |
+        Retourne une référence de dossier opaque (jamais nom, date de naissance ni identifiant national). Sans droit
+        ou sans clé : 404 identique, rien n'est restitué (CUS05). La PWA n'affiche la référence que comme texte et
+        l'efface en quittant l'écran.
+      x-roles: [clinicien]
+      x-reauth: true
+      parameters:
+        - $ref: '#/components/parameters/ReprDigest'
+      requestBody:
+        required: true
+        content:
+          application/dicom:
+            schema: { type: string, format: binary, maxLength: 83886080 }
+      responses:
+        '200':
+          description: référence restituée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LienPatient' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /analyses:
+    post:
+      tags: [analyse]
+      operationId: analyser
+      summary: Analyser une copie suspecte (CU08, F08)
+      x-roles: [responsable_securite]
+      x-reauth: true
+      parameters:
+        - $ref: '#/components/parameters/ReprDigest'
+      requestBody:
+        required: true
+        content:
+          application/dicom:
+            schema: { type: string, format: binary, maxLength: 83886080 }
+      responses:
+        '202':
+          description: analyse en cours (journalisée)
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analyse' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /analyses/{traitementId}:
+    parameters: [{ $ref: '#/components/parameters/TraitementId' }]
+    get:
+      tags: [analyse]
+      operationId: lireAnalyse
+      x-roles: [responsable_securite]
+      responses:
+        '200':
+          description: rapport d'attribution ; liste d'accusés éventuellement vide (RM09, SEC-D04)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analyse' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /alertes:
+    get:
+      tags: [audit]
+      operationId: listerAlertes
+      summary: Alertes A1 à A7 (SEC07), lecture seule
+      x-roles: [responsable_securite]
+      parameters:
+        - name: regle
+          in: query
+          schema: { $ref: '#/components/schemas/RegleAlerte' }
+        - $ref: '#/components/parameters/Depuis'
+        - $ref: '#/components/parameters/Jusqua'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200':
+          description: page d'alertes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, page, total]
+                properties:
+                  elements:
+                    type: array
+                    items: { $ref: '#/components/schemas/Alerte' }
+                  page: { type: integer, minimum: 0 }
+                  total: { type: integer, minimum: 0 }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /journal:
+    get:
+      tags: [audit]
+      operationId: lireJournal
+      summary: Journal d'audit chaîné (SEC09), lecture seule ; aucune donnée de santé (SEC07)
+      x-roles: [responsable_securite]
+      parameters:
+        - name: type
+          in: query
+          schema: { type: string, pattern: '^[A-Z_]{1,40}$' }
+        - $ref: '#/components/parameters/Depuis'
+        - $ref: '#/components/parameters/Jusqua'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200':
+          description: page d'événements
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, page, total]
+                properties:
+                  elements:
+                    type: array
+                    items: { $ref: '#/components/schemas/EvenementAudit' }
+                  page: { type: integer, minimum: 0 }
+                  total: { type: integer, minimum: 0 }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /journal/verification:
+    post:
+      tags: [audit]
+      operationId: verifierChaine
+      summary: Vérification de la chaîne du journal à la demande (SEC09) ; ne modifie aucune entrée
+      x-roles: [responsable_securite]
+      responses:
+        '200':
+          description: résultat
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valide, verifieeLe]
+                properties:
+                  valide: { type: boolean }
+                  verifieeLe: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
+
+  /admin/comptes:
+    get:
+      tags: [administration]
+      operationId: listerComptes
+      x-roles: [administrateur]
+      responses:
+        '200':
+          description: comptes de l'établissement
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Compte' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+    post:
+      tags: [administration]
+      operationId: creerCompte
+      summary: Créer un compte (CU09) ; mot de passe initial et enrôlement TOTP hors PWA (outil create-account)
+      x-roles: [administrateur]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouveauCompte' }
+      responses:
+        '201':
+          description: compte créé, changement de privilège notifié au responsable sécurité (SEC10)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Compte' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: cumul administrateur + responsable sécurité refusé (SEC10), ou identifiant déjà pris
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+
+  /admin/comptes/{compteId}:
+    parameters:
+      - name: compteId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    patch:
+      tags: [administration]
+      operationId: modifierCompte
+      x-roles: [administrateur]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModificationCompte' }
+      responses:
+        '200':
+          description: modification appliquée, journalisée et notifiée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Compte' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
+
+  /admin/parametres:
+    get:
+      tags: [administration]
+      operationId: listerParametres
+      x-roles: [administrateur]
+      responses:
+        '200':
+          description: paramètres techniques modifiables
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Parametre' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /admin/parametres/{cle}:
+    parameters:
+      - name: cle
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[a-z0-9._-]{1,64}$' }
+    put:
+      tags: [administration]
+      operationId: modifierParametre
+      x-roles: [administrateur]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [valeur]
+              properties:
+                valeur: { type: string, maxLength: 256 }
+      responses:
+        '200':
+          description: paramètre modifié
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Parametre' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /cles:
+    get:
+      tags: [clés]
+      operationId: listerCles
+      summary: Registre des clés publiques (SEC-K05) ; aucune clé privée ni secrète n'est jamais retournée (SEC-K04)
+      x-roles: [responsable_securite]
+      responses:
+        '200':
+          description: registre
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ClePublique' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+    post:
+      tags: [clés]
+      operationId: enregistrerCle
+      summary: Enregistrer une clé publique d'établissement (remise hors ligne, empreinte comparée)
+      x-roles: [responsable_securite]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouvelleCle' }
+      responses:
+        '201':
+          description: clé enregistrée, journalisée et notifiée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClePublique' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
+
+  /cles/{kid}/renouvellement:
+    parameters: [{ $ref: '#/components/parameters/Kid' }]
+    post:
+      tags: [clés]
+      operationId: renouvelerCle
+      summary: Nouveau kid ; l'ancien reste vérifiable mais n'est plus utilisable à l'émission (§8.6)
+      x-roles: [responsable_securite]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouvelleCle' }
+      responses:
+        '201':
+          description: nouvelle clé enregistrée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClePublique' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
+
+  /cles/{kid}/revocation:
+    parameters: [{ $ref: '#/components/parameters/Kid' }]
+    post:
+      tags: [clés]
+      operationId: revoquerCle
+      summary: Révocation datée (les preuves postérieures à la date sont refusées)
+      x-roles: [responsable_securite]
+      x-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revoqueeLe, motif]
+              properties:
+                revoqueeLe: { type: string, format: date-time }
+                motif: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200':
+          description: clé révoquée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClePublique' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: PASETO v4.public (5 min), lié au cookie __Secure-Fgp
+  headers:
+    Location:
+      description: URI de la ressource de suivi
+      schema: { type: string }
+    RetryAfter:
+      description: délai en secondes avant un nouvel essai (exposé par CORS)
+      schema: { type: integer, minimum: 1 }
+  parameters:
+    ReprDigest:
+      name: Repr-Digest
+      in: header
+      required: true
+      description: 'SHA-256 du fichier calculé par la PWA (RFC 9530) : sha-256=:<base64>: (SEC-F03)'
+      schema: { type: string, pattern: '^sha-256=:[A-Za-z0-9+/]{43}=:$' }
+    ImageId:
+      name: imageId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    EmissionId:
+      name: emissionId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    TraitementId:
+      name: traitementId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    Kid:
+      name: kid
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+    Depuis:
+      name: depuis
+      in: query
+      schema: { type: string, format: date-time }
+    Jusqua:
+      name: jusqua
+      in: query
+      schema: { type: string, format: date-time }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+  responses:
+    Probleme:
+      description: erreur générique RFC 9457
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
+    Introuvable:
+      description: ressource inexistante OU interdite — réponse identique (SEC03)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
+    NonAuthentifie:
+      description: jeton absent, expiré, révoqué ou sans cookie d'empreinte ; la PWA revient à la connexion
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
+    NonAuthentifieOuReauth:
+      description: |
+        Soit non authentifié (retour à la connexion), soit authentification trop ancienne :
+        `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age=300` (RFC 9470), la PWA demande
+        une ré-authentification puis rejoue l'opération une fois.
+      headers:
+        WWW-Authenticate:
+          schema: { type: string }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
+    Sature:
+      description: trop de requêtes (SEC08)
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
+    Indisponible:
+      description: file pleine ou composant indisponible (SEC08, SEC-R01)
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
+  schemas:
+    Uuid:
+      type: string
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    Sha256Hex:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    Probleme:
+      description: middleware/core Problem (type about:blank ou urn:medimage:problem:…)
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, pattern: '^(about:blank|urn:medimage:problem:[a-z0-9-]{1,64})$' }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        instance: { type: string }
+        correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+    Role:
+      type: string
+      enum: [clinicien, specialiste, chercheur, responsable_securite, administrateur]
+    Flux:
+      type: string
+      enum: [clinique, recherche]
+    Modalite:
+      type: string
+      enum: [CR, DX, CT, MR]
+    EtatImage:
+      type: string
+      enum: [analyse_en_cours, roni_proposee, marquable, non_marquable]
+    MotifNonMarquable:
+      description: liste fermée (§6.3 de la Partie A, SEC-M04)
+      type: string
+      enum:
+        - profil_non_pris_en_charge
+        - annotation_incrustee
+        - overlay_present
+        - capacite_insuffisante
+        - roi_insuffisante
+        - roni_refusee
+        - controle_copie_echec
+    Image:
+      type: object
+      required: [id, etat, modalite, lignes, colonnes, importeeLe, sha256]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        etat: { $ref: '#/components/schemas/EtatImage' }
+        motifNonMarquable: { $ref: '#/components/schemas/MotifNonMarquable' }
+        modalite: { $ref: '#/components/schemas/Modalite' }
+        lignes: { type: integer, minimum: 1, maximum: 8192 }
+        colonnes: { type: integer, minimum: 1, maximum: 8192 }
+        libelle:
+          type: string
+          maxLength: 64
+          description: description d'examen issue du fichier (non fiable) ; affichée comme texte seulement (SEC-W01)
+        importeeLe: { type: string, format: date-time }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+        roni:
+          type: object
+          required: [blocs, blocsRequis, versionProfil]
+          properties:
+            blocs: { type: integer, minimum: 0, description: blocs 8 × 8 de la RONI proposée }
+            blocsRequis: { type: integer, const: 290 }
+            versionProfil: { type: string, maxLength: 16 }
+    DecisionRoni:
+      oneOf:
+        - type: object
+          required: [decision]
+          additionalProperties: false
+          properties:
+            decision: { const: valider }
+        - type: object
+          required: [decision, motif]
+          additionalProperties: false
+          properties:
+            decision: { const: refuser }
+            motif: { type: string, minLength: 3, maxLength: 500 }
+    Destinataire:
+      type: object
+      required: [id, libelle, etablissement, flux]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        libelle: { type: string, maxLength: 128 }
+        etablissement: { type: string, maxLength: 128 }
+        flux: { $ref: '#/components/schemas/Flux' }
+    Protocole:
+      type: object
+      required: [id, libelle, laboratoireId, jetonAutorise]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        libelle: { type: string, maxLength: 128 }
+        laboratoireId: { $ref: '#/components/schemas/Uuid' }
+        jetonAutorise: { type: boolean, description: le jeton S n'est inséré que si le protocole l'autorise (RM02) }
+    DemandeEmission:
+      type: object
+      required: [imageId, destinataireId, modeDegradeAccepte]
+      additionalProperties: false
+      properties:
+        imageId: { $ref: '#/components/schemas/Uuid' }
+        destinataireId: { $ref: '#/components/schemas/Uuid' }
+        modeDegradeAccepte: { type: boolean }
+    DemandeExport:
+      type: object
+      required: [imageId, laboratoireId, protocoleId, attestationAucunIdentifiantIncruste]
+      additionalProperties: false
+      properties:
+        imageId: { $ref: '#/components/schemas/Uuid' }
+        laboratoireId: { $ref: '#/components/schemas/Uuid' }
+        protocoleId: { $ref: '#/components/schemas/Uuid' }
+        attestationAucunIdentifiantIncruste: { const: true }
+    EtatEmission:
+      type: string
+      enum: [en_cours, emise, emise_degradee, annulee, refusee]
+    MotifEmission:
+      type: string
+      enum:
+        - image_non_marquable
+        - marquage_echec
+        - controle_copie_echec
+        - protocole_non_autorise
+        - identifiant_residuel
+        - attestation_absente
+        - original_altere
+    Emission:
+      type: object
+      required: [id, imageId, destinataireId, flux, etat, creeeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        imageId: { $ref: '#/components/schemas/Uuid' }
+        destinataireId: { $ref: '#/components/schemas/Uuid' }
+        flux: { $ref: '#/components/schemas/Flux' }
+        etat: { $ref: '#/components/schemas/EtatEmission' }
+        motif: { $ref: '#/components/schemas/MotifEmission' }
+        creeeLe: { type: string, format: date-time }
+    CopieRecue:
+      type: object
+      required: [id, flux, emetteur, recueLe, modalite]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        flux: { $ref: '#/components/schemas/Flux' }
+        emetteur: { type: string, maxLength: 128, description: établissement émetteur }
+        recueLe: { type: string, format: date-time }
+        modalite: { $ref: '#/components/schemas/Modalite' }
+        libelle: { type: string, maxLength: 64, description: texte non fiable, affiché comme texte (SEC-W01) }
+        degradee: { type: boolean, description: copie non marquée émise en mode dégradé }
+    EtatTraitement:
+      type: string
+      enum: [en_cours, termine, echec]
+    MotifVerification:
+      description: liste fermée (V7, §8.4 de la Partie A)
+      type: string
+      enum:
+        - preuve_valide
+        - preuve_absente
+        - format_invalide
+        - version_inconnue
+        - cle_inconnue
+        - cle_expiree
+        - cle_revoquee
+        - signature_invalide
+        - masque_modifie
+        - roi_modifiee
+        - partition_s_modifiee
+        - profil_non_pris_en_charge
+    Verification:
+      type: object
+      required: [id, etat]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        etat: { $ref: '#/components/schemas/EtatTraitement' }
+        verdict: { type: string, enum: [conforme, non_conforme] }
+        motif: { $ref: '#/components/schemas/MotifVerification' }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+    LienPatient:
+      type: object
+      required: [reference, sha256]
+      properties:
+        reference: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$', description: référence de dossier opaque }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+    Accuse:
+      type: object
+      required: [destinataireId, libelle, score, confiance]
+      properties:
+        destinataireId: { $ref: '#/components/schemas/Uuid' }
+        libelle: { type: string, maxLength: 128 }
+        score: { type: number }
+        confiance: { type: string, enum: [elevee, moyenne, faible] }
+    Analyse:
+      type: object
+      required: [id, etat]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        etat: { $ref: '#/components/schemas/EtatTraitement' }
+        resultat:
+          type: string
+          enum: [attribue, incertain, impossible]
+          description: aucun destinataire n'est désigné sans franchissement du seuil (RM09)
+        seuil: { type: number }
+        accuses:
+          type: array
+          items: { $ref: '#/components/schemas/Accuse' }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+    RegleAlerte:
+      type: string
+      enum: [A1, A2, A3, A4, A5, A6, A7]
+    Alerte:
+      type: object
+      required: [id, regle, horodatage, gravite]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        regle: { $ref: '#/components/schemas/RegleAlerte' }
+        horodatage: { type: string, format: date-time }
+        gravite: { type: string, enum: [haute, moyenne, basse] }
+        acteur: { type: string, maxLength: 64, description: identifiant pseudonyme }
+        correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+    EvenementAudit:
+      type: object
+      required: [id, horodatage, type, resultat]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        horodatage: { type: string, format: date-time }
+        type: { type: string, pattern: '^[A-Z_]{1,40}$' }
+        acteur: { type: string, maxLength: 64 }
+        ressource: { type: string, maxLength: 64, description: identifiant opaque }
+        resultat: { type: string, enum: [succes, refus, echec] }
+        correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+    Compte:
+      type: object
+      required: [id, identifiant, roles, actif]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        identifiant: { type: string, pattern: '^[a-z0-9._-]{3,64}$' }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/Role' }
+        etab: { type: string, maxLength: 32 }
+        actif: { type: boolean }
+    NouveauCompte:
+      type: object
+      required: [identifiant, roles]
+      additionalProperties: false
+      properties:
+        identifiant: { type: string, pattern: '^[a-z0-9._-]{3,64}$' }
+        roles:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/Role' }
+        etab: { type: string, maxLength: 32 }
+    ModificationCompte:
+      type: object
+      additionalProperties: false
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/Role' }
+        actif: { type: boolean }
+    Parametre:
+      type: object
+      required: [cle, valeur]
+      properties:
+        cle: { type: string, pattern: '^[a-z0-9._-]{1,64}$' }
+        valeur: { type: string, maxLength: 256 }
+        description: { type: string, maxLength: 256 }
+    UsageCle:
+      type: string
+      enum: [signature_w, ancrage_journal]
+    ClePublique:
+      type: object
+      required: [kid, etablissement, usage, clePublique, valideDu, statut]
+      properties:
+        kid: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+        etablissement: { type: string, maxLength: 128 }
+        usage: { $ref: '#/components/schemas/UsageCle' }
+        clePublique: { type: string, pattern: '^[A-Za-z0-9_-]{43}$', description: clé Ed25519 brute, base64url (32 octets) }
+        valideDu: { type: string, format: date-time }
+        valideAu: { type: string, format: date-time }
+        statut: { type: string, enum: [active, expiree, revoquee, remplacee] }
+        revoqueeLe: { type: string, format: date-time }
+    NouvelleCle:
+      type: object
+      required: [kid, etablissement, usage, clePublique, valideDu]
+      additionalProperties: false
+      properties:
+        kid: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+        etablissement: { type: string, maxLength: 128 }
+        usage: { $ref: '#/components/schemas/UsageCle' }
+        clePublique: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+        valideDu: { type: string, format: date-time }
+        valideAu: { type: string, format: date-time }
