@@ -1,0 +1,186 @@
+// Types du contrat openapi/medimage.yaml (écrits à la main ; tests/unit/contract.test.ts vérifie que chaque chemin
+// appelé par la PWA existe dans le contrat).
+
+export type Role = 'clinicien' | 'specialiste' | 'chercheur' | 'responsable_securite' | 'administrateur'
+export const ROLES: readonly Role[] = ['clinicien', 'specialiste', 'chercheur', 'responsable_securite', 'administrateur']
+
+export type Flux = 'clinique' | 'recherche'
+export type Modalite = 'CR' | 'DX' | 'CT' | 'MR'
+export type EtatImage = 'analyse_en_cours' | 'roni_proposee' | 'marquable' | 'non_marquable'
+
+export type MotifNonMarquable =
+  | 'profil_non_pris_en_charge'
+  | 'annotation_incrustee'
+  | 'overlay_present'
+  | 'capacite_insuffisante'
+  | 'roi_insuffisante'
+  | 'roni_refusee'
+  | 'controle_copie_echec'
+
+export interface Image {
+  id: string
+  etat: EtatImage
+  motifNonMarquable?: MotifNonMarquable
+  modalite: Modalite
+  lignes: number
+  colonnes: number
+  /** Texte non fiable issu du fichier : affiché comme texte seulement (SEC-W01). */
+  libelle?: string
+  importeeLe: string
+  sha256: string
+  roni?: { blocs: number; blocsRequis: number; versionProfil: string }
+}
+
+export type DecisionRoni = { decision: 'valider' } | { decision: 'refuser'; motif: string }
+
+export interface Destinataire {
+  id: string
+  libelle: string
+  etablissement: string
+  flux: Flux
+}
+
+export interface Protocole {
+  id: string
+  libelle: string
+  laboratoireId: string
+  jetonAutorise: boolean
+}
+
+export type EtatEmission = 'en_cours' | 'emise' | 'emise_degradee' | 'annulee' | 'refusee'
+export type MotifEmission =
+  | 'image_non_marquable'
+  | 'marquage_echec'
+  | 'controle_copie_echec'
+  | 'protocole_non_autorise'
+  | 'identifiant_residuel'
+  | 'attestation_absente'
+  | 'original_altere'
+
+export interface Emission {
+  id: string
+  imageId: string
+  destinataireId: string
+  flux: Flux
+  etat: EtatEmission
+  motif?: MotifEmission
+  creeeLe: string
+}
+
+export interface CopieRecue {
+  id: string
+  flux: Flux
+  emetteur: string
+  recueLe: string
+  modalite: Modalite
+  libelle?: string
+  degradee?: boolean
+}
+
+export type EtatTraitement = 'en_cours' | 'termine' | 'echec'
+
+export type MotifVerification =
+  | 'preuve_valide'
+  | 'preuve_absente'
+  | 'format_invalide'
+  | 'version_inconnue'
+  | 'cle_inconnue'
+  | 'cle_expiree'
+  | 'cle_revoquee'
+  | 'signature_invalide'
+  | 'masque_modifie'
+  | 'roi_modifiee'
+  | 'partition_s_modifiee'
+  | 'profil_non_pris_en_charge'
+
+export interface Verification {
+  id: string
+  etat: EtatTraitement
+  verdict?: 'conforme' | 'non_conforme'
+  motif?: string
+  sha256?: string
+}
+
+export interface LienPatient {
+  reference: string
+  sha256: string
+}
+
+export interface Accuse {
+  destinataireId: string
+  libelle: string
+  score: number
+  confiance: 'elevee' | 'moyenne' | 'faible'
+}
+
+export interface Analyse {
+  id: string
+  etat: EtatTraitement
+  resultat?: 'attribue' | 'incertain' | 'impossible'
+  seuil?: number
+  accuses?: Accuse[]
+  sha256?: string
+}
+
+export type RegleAlerte = 'A1' | 'A2' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7'
+
+export interface Alerte {
+  id: string
+  regle: RegleAlerte
+  horodatage: string
+  gravite: 'haute' | 'moyenne' | 'basse'
+  acteur?: string
+  correlationId?: string
+}
+
+export interface EvenementAudit {
+  id: string
+  horodatage: string
+  type: string
+  acteur?: string
+  ressource?: string
+  resultat: 'succes' | 'refus' | 'echec'
+  correlationId?: string
+}
+
+export interface Page<T> {
+  elements: T[]
+  page: number
+  total: number
+}
+
+export interface Compte {
+  id: string
+  identifiant: string
+  roles: Role[]
+  etab?: string
+  actif: boolean
+}
+
+export interface Parametre {
+  cle: string
+  valeur: string
+  description?: string
+}
+
+export type UsageCle = 'signature_w' | 'ancrage_journal'
+
+export interface ClePublique {
+  kid: string
+  etablissement: string
+  usage: UsageCle
+  clePublique: string
+  valideDu: string
+  valideAu?: string
+  statut: 'active' | 'expiree' | 'revoquee' | 'remplacee'
+  revoqueeLe?: string
+}
+
+export interface NouvelleCle {
+  kid: string
+  etablissement: string
+  usage: UsageCle
+  clePublique: string
+  valideDu: string
+  valideAu?: string
+}

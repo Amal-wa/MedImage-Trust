@@ -1,0 +1,29 @@
+# GÉNÉRÉ par scripts-dev/generate-headers-cli.ts depuis security/headers.ts (gabarit : @MIT_DOMAIN@ à remplacer comme dans scripts/wildfly/prod.properties) : ne pas modifier à la main.
+# En-têtes de sécurité de la PWA sur l'hôte www (default-host) : SEC-W01.
+# CSP stricte (default-src 'self', sans script inline), frame-ancestors 'none', Referrer-Policy: no-referrer.
+# X-Content-Type-Options: nosniff est déjà posé par scripts/wildfly/default-host.cli (filtre content-type-options).
+# À appliquer après default-host.cli (jboss-cli.sh --connect --file=...). Idempotent : un filtre existant est laissé.
+if (outcome != success) of /subsystem=undertow/configuration=filter/response-header=pwa-content-security-policy:read-resource
+    batch
+    /subsystem=undertow/configuration=filter/response-header=pwa-content-security-policy:add(header-name=Content-Security-Policy,header-value="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://api.@MIT_DOMAIN@ https://iam.@MIT_DOMAIN@; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' https://iam.@MIT_DOMAIN@; frame-ancestors 'none'")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=pwa-content-security-policy:add(predicate="true")
+    run-batch
+end-if
+if (outcome != success) of /subsystem=undertow/configuration=filter/response-header=pwa-referrer-policy:read-resource
+    batch
+    /subsystem=undertow/configuration=filter/response-header=pwa-referrer-policy:add(header-name=Referrer-Policy,header-value="no-referrer")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=pwa-referrer-policy:add(predicate="true")
+    run-batch
+end-if
+if (outcome != success) of /subsystem=undertow/configuration=filter/response-header=pwa-permissions-policy:read-resource
+    batch
+    /subsystem=undertow/configuration=filter/response-header=pwa-permissions-policy:add(header-name=Permissions-Policy,header-value="camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=pwa-permissions-policy:add(predicate="true")
+    run-batch
+end-if
+if (outcome != success) of /subsystem=undertow/configuration=filter/response-header=pwa-cross-origin-opener-policy:read-resource
+    batch
+    /subsystem=undertow/configuration=filter/response-header=pwa-cross-origin-opener-policy:add(header-name=Cross-Origin-Opener-Policy,header-value="same-origin")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=pwa-cross-origin-opener-policy:add(predicate="true")
+    run-batch
+end-if

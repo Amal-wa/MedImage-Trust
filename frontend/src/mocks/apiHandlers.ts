@@ -1,0 +1,665 @@
+import { http, HttpResponse } from 'msw'
+import type {
+  Alerte,
+  Analyse,
+  ClePublique,
+  Compte,
+  CopieRecue,
+  Destinataire,
+  Emission,
+  EvenementAudit,
+  Image,
+  Parametre,
+  Protocole,
+  Role,
+  Verification,
+} from '../api/types'
+import { readClaims, type Claims } from '../auth/claims'
+import { PREVIEW_PNG_BASE64, RONI_MASK_PNG_BASE64 } from './images'
+
+/**
+ * Mocks MSW de l'API métier (hôte api), conformes à openapi/medimage.yaml. Données synthétiques uniquement
+ * (SEC-P02). Les rôles suivent l'annexe G ; toute combinaison absente répond par le même 404 qu'une ressource
+ * inexistante (SEC03). Les opérations x-reauth exigent auth_time de moins de 5 min (SEC02, RFC 9470).
+ *
+ * Comportements déclenchés par le nom du fichier envoyé (tests de bout en bout) :
+ *  - « non-marquable » à l'import : image non marquable (capacité insuffisante) ;
+ *  - « sature » : 429 avec Retry-After: 7 (SEC08) ;
+ *  - « altere » : le serveur renvoie un SHA-256 différent (SEC-F03) ;
+ *  - « erreur » : 500 générique avec identifiant de corrélation (SEC07) ;
+ *  - vérification « falsifie » / « revoquee » : non conforme ; analyse « fuite » : attribuée, « recadree » : incertaine ;
+ *  - extraction « sans-jeton » : 404 (rien n'est restitué).
+ */
+const REAUTH_MAX_AGE_MS = 5 * 60 * 1000
+
+const NO_STORE = { 'Cache-Control': 'no-store' }
+
+let seq = 0
+function uuid(): string {
+  seq++
+  return `00000000-0000-4000-8000-${seq.toString(16).padStart(12, '0')}`
+}
+
+function correlation(): string {
+  return `corr-${Math.random().toString(16).slice(2, 10)}`
+}
+
+export function problem(status: number, type = 'about:blank', extra: Record<string, string> = {}) {
+  const correlationId = correlation()
+  const titles: Record<number, string> = {
+    400: 'Bad Request',
+    401: 'Unauthorized',
+    404: 'Not Found',
+    409: 'Conflict',
+    413: 'Content Too Large',
+    422: 'Unprocessable Content',
+    429: 'Too Many Requests',
+    500: 'Internal Server Error',
+    503: 'Service Unavailable',
+  }
+  return HttpResponse.json(
+    { type, title: titles[status] ?? 'Error', status, correlationId },
+    {
+      status,
+      headers: { ...NO_STORE, 'Content-Type': 'application/problem+json', 'X-Correlation-ID': correlationId, ...extra },
+    },
+  )
+}
+
+/** 404 identique pour « inexistant » et « interdit » (SEC03). */
+const notFound = () => problem(404)
+
+function ok<T>(body: T, status = 200, headers: Record<string, string> = {}) {
+  return HttpResponse.json(body as never, { status, headers: { ...NO_STORE, ...headers } })
+}
+
+function png(b64: string) {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new HttpResponse(bytes, { status: 200, headers: { ...NO_STORE, 'Content-Type': 'image/png' } })
+}
+
+// --------------------------------------------------------------------------------------------- données
+
+interface Db {
+  images: Image[]
+  analyseRestante: Map<string, number>
+  emissions: Map<string, Emission & { cible: 'emise' | 'emise_degradee' }>
+  verifications: Map<string, Verification>
+  analyses: Map<string, Analyse>
+  comptes: Compte[]
+  parametres: Parametre[]
+  cles: ClePublique[]
+}
+
+const SYN_SHA = 'a'.repeat(64)
+export const IDS = {
+  imgRoni: '10000000-0000-4000-8000-000000000001',
+  imgNonMarquable: '10000000-0000-4000-8000-000000000002',
+  imgXss: '10000000-0000-4000-8000-000000000003',
+  imgMarquable: '10000000-0000-4000-8000-000000000004',
+  destSpec: '20000000-0000-4000-8000-000000000001',
+  destLabo: '20000000-0000-4000-8000-000000000002',
+  protoAvecJeton: '30000000-0000-4000-8000-000000000001',
+  protoSansJeton: '30000000-0000-4000-8000-000000000002',
+  copieClinique: '40000000-0000-4000-8000-000000000001',
+  copieRecherche: '40000000-0000-4000-8000-000000000002',
+  compteClin: '50000000-0000-4000-8000-000000000001',
+} as const
+
+export const XSS_LABEL = '<script>alert(1)</script>'
+
+function freshDb(): Db {
+  return {
+    images: [
+      {
+        id: IDS.imgRoni,
+        etat: 'roni_proposee',
+        modalite: 'CT',
+        lignes: 512,
+        colonnes: 512,
+        libelle: 'Scanner thoracique synthétique',
+        importeeLe: '2026-12-01T09:00:00Z',
+        sha256: SYN_SHA,
+        roni: { blocs: 1210, blocsRequis: 290, versionProfil: 'v2' },
+      },
+      {
+        id: IDS.imgNonMarquable,
+        etat: 'non_marquable',
+        motifNonMarquable: 'capacite_insuffisante',
+        modalite: 'MR',
+        lignes: 256,
+        colonnes: 256,
+        libelle: 'IRM synthétique 256 × 256',
+        importeeLe: '2026-12-01T09:05:00Z',
+        sha256: SYN_SHA,
+        roni: { blocs: 140, blocsRequis: 290, versionProfil: 'v2' },
+      },
+      {
+        id: IDS.imgXss,
+        etat: 'marquable',
+        modalite: 'CR',
+        lignes: 1024,
+        colonnes: 1024,
+        libelle: XSS_LABEL,
+        importeeLe: '2026-12-01T09:10:00Z',
+        sha256: SYN_SHA,
+      },
+      {
+        id: IDS.imgMarquable,
+        etat: 'marquable',
+        modalite: 'DX',
+        lignes: 2048,
+        colonnes: 2048,
+        libelle: 'Radiographie synthétique validée',
+        importeeLe: '2026-12-01T09:15:00Z',
+        sha256: SYN_SHA,
+        roni: { blocs: 5400, blocsRequis: 290, versionProfil: 'v2' },
+      },
+    ],
+    analyseRestante: new Map(),
+    emissions: new Map(),
+    verifications: new Map(),
+    analyses: new Map(),
+    comptes: [
+      { id: IDS.compteClin, identifiant: 'clinicien', roles: ['clinicien'], etab: 'H1', actif: true },
+      { id: uuid(), identifiant: 'securite', roles: ['responsable_securite'], etab: 'H1', actif: true },
+      { id: uuid(), identifiant: 'admin', roles: ['administrateur'], etab: 'H1', actif: true },
+    ],
+    parametres: [
+      { cle: 'session.inactivite.minutes', valeur: '15', description: 'Inactivité avant fermeture du rafraîchissement' },
+      { cle: 'alerte.a1.seuil', valeur: '5', description: 'Échecs de connexion en 5 min' },
+    ],
+    cles: [
+      {
+        kid: 'h1-sig-1',
+        etablissement: 'Hôpital H1 (synthétique)',
+        usage: 'signature_w',
+        clePublique: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
+        valideDu: '2026-01-01T00:00:00Z',
+        statut: 'active',
+      },
+      {
+        kid: 'h2-sig-1',
+        etablissement: 'Hôpital H2 (synthétique)',
+        usage: 'signature_w',
+        clePublique: 'PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw',
+        valideDu: '2026-01-01T00:00:00Z',
+        statut: 'revoquee',
+        revoqueeLe: '2026-06-01T00:00:00Z',
+      },
+    ],
+  }
+}
+
+let db = freshDb()
+
+export function resetMockDb(): void {
+  db = freshDb()
+}
+
+const DESTINATAIRES: Destinataire[] = [
+  { id: IDS.destSpec, libelle: 'Spécialiste B (synthétique)', etablissement: 'Hôpital H2', flux: 'clinique' },
+  { id: IDS.destLabo, libelle: 'Laboratoire L1 (synthétique)', etablissement: 'Laboratoire L1', flux: 'recherche' },
+]
+
+const PROTOCOLES: Protocole[] = [
+  { id: IDS.protoAvecJeton, libelle: 'Protocole synthétique P-01 (jeton autorisé)', laboratoireId: IDS.destLabo, jetonAutorise: true },
+  { id: IDS.protoSansJeton, libelle: 'Protocole synthétique P-02 (sans jeton)', laboratoireId: IDS.destLabo, jetonAutorise: false },
+]
+
+const RECUES: (CopieRecue & { pour: Role })[] = [
+  {
+    id: IDS.copieClinique,
+    flux: 'clinique',
+    emetteur: 'Hôpital H1 (synthétique)',
+    recueLe: '2026-12-02T10:00:00Z',
+    modalite: 'CT',
+    libelle: 'Scanner thoracique synthétique',
+    pour: 'specialiste',
+  },
+  {
+    id: IDS.copieRecherche,
+    flux: 'recherche',
+    emetteur: 'Hôpital H1 (synthétique)',
+    recueLe: '2026-12-02T11:00:00Z',
+    modalite: 'DX',
+    libelle: 'Radiographie synthétique (pseudonymisée)',
+    pour: 'chercheur',
+  },
+]
+
+const ALERTES: Alerte[] = [
+  { id: uuid(), regle: 'A4', horodatage: '2026-12-03T08:00:00Z', gravite: 'moyenne', acteur: 'psd-clin-h1', correlationId: 'corr-a4' },
+  { id: uuid(), regle: 'A1', horodatage: '2026-12-03T07:00:00Z', gravite: 'haute', acteur: 'psd-inconnu', correlationId: 'corr-a1' },
+]
+
+const JOURNAL: EvenementAudit[] = [
+  { id: uuid(), horodatage: '2026-12-03T08:00:00Z', type: 'EMISSION_DEGRADEE', acteur: 'psd-clin-h1', ressource: IDS.imgNonMarquable, resultat: 'succes', correlationId: 'corr-j1' },
+  { id: uuid(), horodatage: '2026-12-03T07:59:00Z', type: 'LOGIN_FAILURE', acteur: 'psd-inconnu', resultat: 'refus', correlationId: 'corr-j2' },
+]
+
+// ------------------------------------------------------------------------------------- authentification
+
+export interface ApiMockOptions {
+  now?: () => number
+  /** Jeton encore valide côté iam (révocation) ; par défaut : tout jeton bien formé et non expiré. */
+  isLive?: (bearer: string) => boolean
+}
+
+type Guard = { claims: Claims } | { response: Response }
+
+function guard(request: Request, roles: readonly Role[], opts: ApiMockOptions, reauth = false): Guard {
+  const now = opts.now?.() ?? Date.now()
+  const m = /^Bearer ([A-Za-z0-9._-]{1,4096})$/.exec(request.headers.get('Authorization') ?? '')
+  if (!m?.[1]) return { response: problem(401) }
+  let claims: Claims
+  try {
+    claims = readClaims(m[1])
+  } catch {
+    return { response: problem(401) }
+  }
+  if (claims.exp <= now || (opts.isLive && !opts.isLive(m[1]))) return { response: problem(401) }
+  if (!claims.roles.some((r) => roles.includes(r))) return { response: notFound() }
+  if (reauth && (claims.authTime === undefined || now - claims.authTime > REAUTH_MAX_AGE_MS)) {
+    return {
+      response: problem(401, 'urn:medimage:problem:reauthentication-required', {
+        'WWW-Authenticate': 'Bearer error="insufficient_user_authentication", max_age=300',
+      }),
+    }
+  }
+  return { claims }
+}
+
+const CLIN: Role[] = ['clinicien']
+const IMPORTEURS: Role[] = ['clinicien', 'specialiste']
+const RECEVEURS: Role[] = ['specialiste', 'chercheur']
+const VERIFICATEURS: Role[] = ['specialiste', 'responsable_securite']
+const RS: Role[] = ['responsable_securite']
+const ADMIN: Role[] = ['administrateur']
+
+// --------------------------------------------------------------------------------------------- fichiers
+
+async function readDicom(request: Request): Promise<{ sha: string; name: string } | Response> {
+  const header = request.headers.get('Repr-Digest') ?? ''
+  const m = /^sha-256=:([A-Za-z0-9+/]{43}=):$/.exec(header)
+  if (!m) return problem(400)
+  if (request.headers.get('Content-Type') !== 'application/dicom') return problem(415)
+  const buf = await request.arrayBuffer()
+  if (buf.byteLength > 83_886_080) return problem(413)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buf))
+  let bin = ''
+  for (const b of digest) bin += String.fromCharCode(b)
+  if (btoa(bin) !== m[1]) return problem(422) // SEC-F03 : écart de SHA-256
+  const sha = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')
+  // Le nom du fichier n'est pas transmis par la PWA : les scénarios lisent un marqueur ASCII en tête du contenu.
+  const name = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(buf.byteLength, 64)))
+  return { sha, name }
+}
+
+function flip(hex: string): string {
+  return (hex[0] === '0' ? '1' : '0') + hex.slice(1)
+}
+
+// --------------------------------------------------------------------------------------------- handlers
+
+export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) {
+  const u = (p: string) => `${apiOrigin}/api${p}`
+  return [
+    http.get(u('/health'), () => ok({ status: 'UP' })),
+
+    http.get(u('/images'), ({ request }) => {
+      const g = guard(request, IMPORTEURS, opts)
+      return 'response' in g ? g.response : ok(db.images)
+    }),
+
+    http.post(u('/images'), async ({ request }) => {
+      const g = guard(request, IMPORTEURS, opts)
+      if ('response' in g) return g.response
+      const f = await readDicom(request)
+      if (f instanceof Response) return f
+      if (f.name.includes('sature')) return problem(429, 'about:blank', { 'Retry-After': '7' })
+      if (f.name.includes('erreur')) return problem(500)
+      const nonMarquable = f.name.includes('non-marquable')
+      const img: Image = {
+        id: uuid(),
+        etat: 'analyse_en_cours',
+        modalite: 'CT',
+        lignes: nonMarquable ? 256 : 512,
+        colonnes: nonMarquable ? 256 : 512,
+        libelle: 'Import synthétique',
+        importeeLe: new Date().toISOString(),
+        sha256: f.name.includes('altere') ? flip(f.sha) : f.sha,
+        roni: { blocs: nonMarquable ? 140 : 1210, blocsRequis: 290, versionProfil: 'v2' },
+      }
+      db.images.unshift(img)
+      db.analyseRestante.set(img.id, 1)
+      if (nonMarquable) {
+        db.analyseRestante.delete(img.id)
+        img.etat = 'non_marquable'
+        img.motifNonMarquable = 'capacite_insuffisante'
+      }
+      return ok(img, 201, { Location: `/api/images/${img.id}` })
+    }),
+
+    http.get(u('/images/:id'), ({ request, params }) => {
+      const g = guard(request, IMPORTEURS, opts)
+      if ('response' in g) return g.response
+      const img = db.images.find((i) => i.id === params.id)
+      if (!img) return notFound()
+      const left = db.analyseRestante.get(img.id)
+      if (left !== undefined) {
+        if (left <= 0) {
+          db.analyseRestante.delete(img.id)
+          img.etat = 'roni_proposee'
+        } else db.analyseRestante.set(img.id, left - 1)
+      }
+      return ok(img)
+    }),
+
+    http.get(u('/images/:id/apercu'), ({ request, params }) => {
+      const g = guard(request, IMPORTEURS, opts)
+      if ('response' in g) return g.response
+      return db.images.some((i) => i.id === params.id) ? png(PREVIEW_PNG_BASE64) : notFound()
+    }),
+
+    http.get(u('/images/:id/roni-masque'), ({ request, params }) => {
+      const g = guard(request, IMPORTEURS, opts)
+      if ('response' in g) return g.response
+      return db.images.some((i) => i.id === params.id) ? png(RONI_MASK_PNG_BASE64) : notFound()
+    }),
+
+    http.post(u('/images/:id/decision-roni'), async ({ request, params }) => {
+      const g = guard(request, IMPORTEURS, opts)
+      if ('response' in g) return g.response
+      const img = db.images.find((i) => i.id === params.id)
+      if (!img) return notFound()
+      const body = (await request.json()) as { decision?: string; motif?: string }
+      if (img.etat !== 'roni_proposee') return problem(409)
+      if (body.decision === 'valider') {
+        img.etat = 'marquable'
+      } else if (body.decision === 'refuser' && typeof body.motif === 'string' && body.motif.trim().length >= 3) {
+        img.etat = 'non_marquable'
+        img.motifNonMarquable = 'roni_refusee'
+      } else {
+        return problem(400)
+      }
+      return ok(img)
+    }),
+
+    http.get(u('/destinataires'), ({ request }) => {
+      const g = guard(request, CLIN, opts)
+      if ('response' in g) return g.response
+      const flux = new URL(request.url).searchParams.get('flux')
+      return ok(DESTINATAIRES.filter((d) => d.flux === flux))
+    }),
+
+    http.get(u('/protocoles'), ({ request }) => {
+      const g = guard(request, CLIN, opts)
+      return 'response' in g ? g.response : ok(PROTOCOLES)
+    }),
+
+    http.post(u('/emissions'), async ({ request }) => {
+      const g = guard(request, CLIN, opts, true)
+      if ('response' in g) return g.response
+      const b = (await request.json()) as { imageId?: string; destinataireId?: string; modeDegradeAccepte?: boolean }
+      const img = db.images.find((i) => i.id === b.imageId)
+      const dest = DESTINATAIRES.find((d) => d.id === b.destinataireId && d.flux === 'clinique')
+      if (!img || !dest) return notFound()
+      if (img.etat === 'roni_proposee' || img.etat === 'analyse_en_cours') return problem(409)
+      const degraded = img.etat === 'non_marquable'
+      if (degraded && b.modeDegradeAccepte !== true) return problem(409)
+      const e = {
+        id: uuid(),
+        imageId: img.id,
+        destinataireId: dest.id,
+        flux: 'clinique' as const,
+        etat: 'en_cours' as const,
+        creeeLe: new Date().toISOString(),
+        cible: degraded ? ('emise_degradee' as const) : ('emise' as const),
+      }
+      db.emissions.set(e.id, e)
+      const { cible: _c, ...pub } = e
+      return ok(pub, 202, { Location: `/api/emissions/${e.id}` })
+    }),
+
+    http.post(u('/exports-recherche'), async ({ request }) => {
+      const g = guard(request, CLIN, opts, true)
+      if ('response' in g) return g.response
+      const b = (await request.json()) as Record<string, unknown>
+      const img = db.images.find((i) => i.id === b.imageId)
+      const labo = DESTINATAIRES.find((d) => d.id === b.laboratoireId && d.flux === 'recherche')
+      const proto = PROTOCOLES.find((p) => p.id === b.protocoleId && p.laboratoireId === b.laboratoireId)
+      if (!img || !labo || !proto) return notFound()
+      if (b.attestationAucunIdentifiantIncruste !== true) return problem(422) // RM08, SEC-M05
+      if (img.etat !== 'marquable') return problem(409) // RM05 : refus en recherche
+      const e = {
+        id: uuid(),
+        imageId: img.id,
+        destinataireId: labo.id,
+        flux: 'recherche' as const,
+        etat: 'en_cours' as const,
+        creeeLe: new Date().toISOString(),
+        cible: 'emise' as const,
+      }
+      db.emissions.set(e.id, e)
+      const { cible: _c, ...pub } = e
+      return ok(pub, 202, { Location: `/api/emissions/${e.id}` })
+    }),
+
+    http.get(u('/emissions/:id'), ({ request, params }) => {
+      const g = guard(request, CLIN, opts)
+      if ('response' in g) return g.response
+      const e = db.emissions.get(String(params.id))
+      if (!e) return notFound()
+      if (e.etat === 'en_cours') e.etat = e.cible
+      const { cible: _c, ...pub } = e
+      return ok(pub)
+    }),
+
+    http.get(u('/reception'), ({ request }) => {
+      const g = guard(request, RECEVEURS, opts)
+      if ('response' in g) return g.response
+      const claims = g.claims
+      return ok(RECUES.filter((c) => claims.roles.includes(c.pour)).map(({ pour: _p, ...c }) => c))
+    }),
+
+    http.get(u('/reception/:id'), ({ request, params }) => {
+      const g = guard(request, RECEVEURS, opts)
+      if ('response' in g) return g.response
+      const claims = g.claims
+      const c = RECUES.find((x) => x.id === params.id && claims.roles.includes(x.pour))
+      if (!c) return notFound() // autre destinataire : 404 identique (SEC03)
+      const { pour: _p, ...pub } = c
+      return ok(pub)
+    }),
+
+    http.get(u('/reception/:id/apercu'), ({ request, params }) => {
+      const g = guard(request, RECEVEURS, opts)
+      if ('response' in g) return g.response
+      const claims = g.claims
+      return RECUES.some((x) => x.id === params.id && claims.roles.includes(x.pour)) ? png(PREVIEW_PNG_BASE64) : notFound()
+    }),
+
+    http.get(u('/reception/:id/copie'), ({ request, params }) => {
+      const g = guard(request, RECEVEURS, opts)
+      if ('response' in g) return g.response
+      const claims = g.claims
+      if (!RECUES.some((x) => x.id === params.id && claims.roles.includes(x.pour))) return notFound()
+      const bytes = new Uint8Array(256)
+      bytes.set(new TextEncoder().encode('DICM'), 128) // préambule vide + « DICM » : copie synthétique
+      return new HttpResponse(bytes, {
+        status: 200,
+        headers: {
+          ...NO_STORE,
+          'Content-Type': 'application/dicom',
+          'Content-Disposition': `attachment; filename="copie-${String(params.id)}.dcm"`,
+        },
+      })
+    }),
+
+    http.post(u('/verifications'), async ({ request }) => {
+      const g = guard(request, VERIFICATEURS, opts)
+      if ('response' in g) return g.response
+      const f = await readDicom(request)
+      if (f instanceof Response) return f
+      const v: Verification = { id: uuid(), etat: 'en_cours', sha256: f.sha }
+      const final: Verification = f.name.includes('falsifie')
+        ? { ...v, etat: 'termine', verdict: 'non_conforme', motif: 'signature_invalide' }
+        : f.name.includes('revoquee')
+          ? { ...v, etat: 'termine', verdict: 'non_conforme', motif: 'cle_revoquee' }
+          : { ...v, etat: 'termine', verdict: 'conforme', motif: 'preuve_valide' }
+      db.verifications.set(v.id, final)
+      return ok(v, 202, { Location: `/api/verifications/${v.id}` })
+    }),
+
+    http.get(u('/verifications/:id'), ({ request, params }) => {
+      const g = guard(request, VERIFICATEURS, opts)
+      if ('response' in g) return g.response
+      const v = db.verifications.get(String(params.id))
+      return v ? ok(v) : notFound()
+    }),
+
+    http.post(u('/extractions-lien'), async ({ request }) => {
+      const g = guard(request, CLIN, opts, true)
+      if ('response' in g) return g.response
+      const f = await readDicom(request)
+      if (f instanceof Response) return f
+      if (f.name.includes('sans-jeton')) return notFound()
+      return ok({ reference: 'DOSSIER-SYN-0042', sha256: f.sha })
+    }),
+
+    http.post(u('/analyses'), async ({ request }) => {
+      const g = guard(request, RS, opts, true)
+      if ('response' in g) return g.response
+      const f = await readDicom(request)
+      if (f instanceof Response) return f
+      const a: Analyse = { id: uuid(), etat: 'en_cours', sha256: f.sha }
+      const final: Analyse = f.name.includes('fuite')
+        ? {
+            ...a,
+            etat: 'termine',
+            resultat: 'attribue',
+            seuil: 12.5,
+            accuses: [{ destinataireId: IDS.destSpec, libelle: 'Spécialiste B (synthétique)', score: 31.2, confiance: 'elevee' }],
+          }
+        : f.name.includes('recadree')
+          ? { ...a, etat: 'termine', resultat: 'incertain', seuil: 12.5, accuses: [] }
+          : { ...a, etat: 'termine', resultat: 'impossible', seuil: 12.5, accuses: [] }
+      db.analyses.set(a.id, final)
+      return ok(a, 202, { Location: `/api/analyses/${a.id}` })
+    }),
+
+    http.get(u('/analyses/:id'), ({ request, params }) => {
+      const g = guard(request, RS, opts)
+      if ('response' in g) return g.response
+      const a = db.analyses.get(String(params.id))
+      return a ? ok(a) : notFound()
+    }),
+
+    http.get(u('/alertes'), ({ request }) => {
+      const g = guard(request, RS, opts)
+      if ('response' in g) return g.response
+      const regle = new URL(request.url).searchParams.get('regle')
+      const el = regle ? ALERTES.filter((a) => a.regle === regle) : ALERTES
+      return ok({ elements: el, page: 0, total: el.length })
+    }),
+
+    http.get(u('/journal'), ({ request }) => {
+      const g = guard(request, RS, opts)
+      if ('response' in g) return g.response
+      const type = new URL(request.url).searchParams.get('type')
+      const el = type ? JOURNAL.filter((e) => e.type === type) : JOURNAL
+      return ok({ elements: el, page: 0, total: el.length })
+    }),
+
+    http.post(u('/journal/verification'), ({ request }) => {
+      const g = guard(request, RS, opts)
+      return 'response' in g ? g.response : ok({ valide: true, verifieeLe: new Date().toISOString() })
+    }),
+
+    http.get(u('/admin/comptes'), ({ request }) => {
+      const g = guard(request, ADMIN, opts)
+      return 'response' in g ? g.response : ok(db.comptes)
+    }),
+
+    http.post(u('/admin/comptes'), async ({ request }) => {
+      const g = guard(request, ADMIN, opts, true)
+      if ('response' in g) return g.response
+      const b = (await request.json()) as { identifiant?: string; roles?: Role[]; etab?: string }
+      const roles = b.roles ?? []
+      if (roles.includes('administrateur') && roles.includes('responsable_securite')) return problem(409) // SEC10
+      if (!b.identifiant || db.comptes.some((c) => c.identifiant === b.identifiant)) return problem(409)
+      const c: Compte = { id: uuid(), identifiant: b.identifiant, roles, actif: true, ...(b.etab ? { etab: b.etab } : {}) }
+      db.comptes.push(c)
+      return ok(c, 201)
+    }),
+
+    http.patch(u('/admin/comptes/:id'), async ({ request, params }) => {
+      const g = guard(request, ADMIN, opts, true)
+      if ('response' in g) return g.response
+      const c = db.comptes.find((x) => x.id === params.id)
+      if (!c) return notFound()
+      const b = (await request.json()) as { roles?: Role[]; actif?: boolean }
+      if (b.roles?.includes('administrateur') && b.roles.includes('responsable_securite')) return problem(409)
+      if (b.roles) c.roles = b.roles
+      if (typeof b.actif === 'boolean') c.actif = b.actif
+      return ok(c)
+    }),
+
+    http.get(u('/admin/parametres'), ({ request }) => {
+      const g = guard(request, ADMIN, opts)
+      return 'response' in g ? g.response : ok(db.parametres)
+    }),
+
+    http.put(u('/admin/parametres/:cle'), async ({ request, params }) => {
+      const g = guard(request, ADMIN, opts, true)
+      if ('response' in g) return g.response
+      const p = db.parametres.find((x) => x.cle === params.cle)
+      if (!p) return notFound()
+      const b = (await request.json()) as { valeur?: string }
+      if (typeof b.valeur !== 'string') return problem(400)
+      p.valeur = b.valeur
+      return ok(p)
+    }),
+
+    http.get(u('/cles'), ({ request }) => {
+      const g = guard(request, RS, opts)
+      return 'response' in g ? g.response : ok(db.cles)
+    }),
+
+    http.post(u('/cles'), async ({ request }) => {
+      const g = guard(request, RS, opts, true)
+      if ('response' in g) return g.response
+      const b = (await request.json()) as ClePublique
+      if (db.cles.some((k) => k.kid === b.kid)) return problem(409)
+      const k: ClePublique = { ...b, statut: 'active' }
+      db.cles.push(k)
+      return ok(k, 201)
+    }),
+
+    http.post(u('/cles/:kid/renouvellement'), async ({ request, params }) => {
+      const g = guard(request, RS, opts, true)
+      if ('response' in g) return g.response
+      const old = db.cles.find((k) => k.kid === params.kid)
+      if (!old) return notFound()
+      const b = (await request.json()) as ClePublique
+      old.statut = 'remplacee'
+      const k: ClePublique = { ...b, statut: 'active' }
+      db.cles.push(k)
+      return ok(k, 201)
+    }),
+
+    http.post(u('/cles/:kid/revocation'), async ({ request, params }) => {
+      const g = guard(request, RS, opts, true)
+      if ('response' in g) return g.response
+      const k = db.cles.find((x) => x.kid === params.kid)
+      if (!k) return notFound()
+      const b = (await request.json()) as { revoqueeLe?: string }
+      k.statut = 'revoquee'
+      if (b.revoqueeLe) k.revoqueeLe = b.revoqueeLe
+      return ok(k)
+    }),
+  ]
+}
