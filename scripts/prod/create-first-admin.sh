@@ -3,7 +3,8 @@
 #
 # Usage (sur le serveur, en deploy, dans un terminal interactif) :
 #   sudo -iu deploy
-#   bash /opt/medimage/current/scripts/prod/create-first-admin.sh --tenant-name <nom> --login <identifiant> --etab <établissement>
+#   bash /opt/medimage/current/scripts/prod/create-first-admin.sh --tenant-name <nom> --login <identifiant> \
+#        --etab <établissement> --issuer-id <entier > 0>
 #
 # Lance l'outil CreateAccount de la version active (/opt/medimage/current : WAR et bibliothèques d'iam) avec
 # --create-tenant : le tenant est créé (identifiant aléatoire), puis le compte administrateur dedans.
@@ -14,6 +15,9 @@
 #   - Affichage : identifiant du tenant et du compte ; puis, une seule fois, l'URI otpauth:// à enregistrer dans
 #     l'application TOTP et les 10 codes de secours (la première connexion exige un code TOTP juste).
 #   - Tenant déjà existant (même nom) : refus propre, rien n'est créé, code de sortie 3.
+# Puis les clés du tenant (scripts/prod/tenant-keys.sh --init) : KEK kid 1 dans le magasin des KEK, établissement
+# (--etab, identifiant d'émetteur --issuer-id, unique sur la plateforme) et clés publiques signature_w et
+# ancrage_journal. Une clé manquante se rattrape en relançant tenant-keys.sh --tenant-name <nom> --init … seul.
 # Échec fermé : base non migrée, version incomplète ou fichier absent : arrêt avec un message, rien n'est créé.
 set -euo pipefail
 
@@ -26,9 +30,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/db.sh"
 TENANT_NAME=""
 LOGIN=""
 ETAB=""
+ISSUER_ID=""
 
 usage() {
-    die "usage : $0 --tenant-name <nom> --login <identifiant> --etab <établissement>"
+    die "usage : $0 --tenant-name <nom> --login <identifiant> --etab <établissement> --issuer-id <entier > 0>"
 }
 
 while (( $# > 0 )); do
@@ -36,10 +41,11 @@ while (( $# > 0 )); do
         --tenant-name) TENANT_NAME="${2:-}"; shift 2 || usage ;;
         --login) LOGIN="${2:-}"; shift 2 || usage ;;
         --etab) ETAB="${2:-}"; shift 2 || usage ;;
+        --issuer-id) ISSUER_ID="${2:-}"; shift 2 || usage ;;
         *) usage ;;
     esac
 done
-[[ -n "$TENANT_NAME" && -n "$LOGIN" && -n "$ETAB" ]] || usage
+[[ -n "$TENANT_NAME" && -n "$LOGIN" && -n "$ETAB" && "$ISSUER_ID" =~ ^[1-9][0-9]{0,9}$ ]] || usage
 
 [[ "$(id -un)" == "deploy" ]] || die "à lancer en deploy (sudo -iu deploy)"
 [[ -t 0 && -t 1 ]] || die "terminal interactif requis : le mot de passe est saisi au clavier, sans écho, deux fois"
@@ -84,4 +90,8 @@ MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" \
     tn.medimagetrust.iam.cli.CreateAccount --jdbc-url "$URL" --db-user "$DB_USER" \
     --db-password-file "$PASSWORD_FILE" --create-tenant "$TENANT_NAME" --login "$LOGIN" --etab "$ETAB" \
     --roles administrateur || status=$?
-exit "$status"
+(( status == 0 )) || exit "$status"
+
+# Clés du tenant : même version active, même compte d'administration.
+bash "${RELEASE}/scripts/prod/tenant-keys.sh" --tenant-name "$TENANT_NAME" --init --issuer-id "$ISSUER_ID" \
+    --etablissement "$ETAB"

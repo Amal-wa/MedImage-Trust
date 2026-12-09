@@ -9,7 +9,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * KEK en mémoire, pour le développement et les tests : 32 octets aléatoires par kid. Toutes les autres clés en sont
- * dérivées ({@code KeyDerivation}). En production : {@code ElytronKeyProvider} (module web).
+ * dérivées ({@code KeyDerivation}). Réservé aux tests ; en production : {@link ElytronKeyProvider}.
  */
 public final class InMemoryKeyProvider implements KeyProvider {
 

@@ -1,6 +1,8 @@
 # Sources de données PostgreSQL 18 de PRODUCTION (dev : iam-datasources.cli, inchangé).
 #
-#   java:jboss/datasources/MedImageDS     api et filtres de core : compte db.api.user (membre de revocation_reader)
+#   java:jboss/datasources/MedImageDS     api et filtres de core : compte db.api.user (membres de revocation_reader,
+#                                         api_app, app_role)
+#   java:jboss/datasources/MedImageAuditDS service d'audit d'api : compte db.audit.user (audit_maint_role, app_role)
 #   java:jboss/datasources/MedImageIamDS  iam : compte db.iam.user (membre de iam_app et de app_role)
 #
 # Mots de passe : jamais ici ni dans les propriétés. Ils sont dans le magasin d'identifiants Elytron
@@ -12,14 +14,16 @@
 # anciens mots de passe en clair au magasin, taille des pools). Magasin absent : la première commande échoue et
 # jboss-cli s'arrête (échec fermé).
 #
-# Propriétés (prod.properties, un seul endroit) : db.url, db.api.user, db.iam.user, db.credential.store,
-# db.api.pool.max, db.iam.pool.max. Validation de chaque connexion à l'emprunt (validate-on-match, vérificateur et
+# Propriétés (prod.properties, un seul endroit) : db.url, db.api.user, db.audit.user, db.iam.user, db.credential.store,
+# db.api.pool.max, db.audit.pool.max, db.iam.pool.max. Validation de chaque connexion à l'emprunt (validate-on-match, vérificateur et
 # trieur d'exceptions PostgreSQL d'IronJacamar) ; aucune connexion ouverte au démarrage (min-pool-size=0).
 set dbUrl=`:resolve-expression(expression="${db.url}")`
 set apiUser=`:resolve-expression(expression="${db.api.user}")`
+set auditUser=`:resolve-expression(expression="${db.audit.user}")`
 set iamUser=`:resolve-expression(expression="${db.iam.user}")`
 set store=`:resolve-expression(expression="${db.credential.store}")`
 set apiMax=`:resolve-expression(expression="${db.api.pool.max}")`
+set auditMax=`:resolve-expression(expression="${db.audit.pool.max}")`
 set iamMax=`:resolve-expression(expression="${db.iam.pool.max}")`
 /subsystem=elytron/credential-store=$store:read-resource
 if (outcome != success) of /subsystem=datasources/jdbc-driver=postgresql:read-resource
@@ -62,5 +66,23 @@ else
     /subsystem=datasources/data-source=MedImageIamDS:undefine-attribute(name=check-valid-connection-sql)
     /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=valid-connection-checker-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker)
     /subsystem=datasources/data-source=MedImageIamDS:write-attribute(name=exception-sorter-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
+    run-batch
+end-if
+if (outcome != success) of /subsystem=datasources/data-source=MedImageAuditDS:read-resource
+    echo ">>> source de données MedImageAuditDS (service d'audit d'api) : création"
+    /subsystem=datasources/data-source=MedImageAuditDS:add(jndi-name=java:jboss/datasources/MedImageAuditDS,driver-name=postgresql,connection-url=$dbUrl,user-name=$auditUser,credential-reference={store=$store,alias=$auditUser},min-pool-size=0,max-pool-size=$auditMax,validate-on-match=true,background-validation=false,valid-connection-checker-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker,exception-sorter-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
+else
+    echo ">>> source de données MedImageAuditDS (service d'audit d'api) : mise à jour"
+    batch
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=connection-url,value=$dbUrl)
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=user-name,value=$auditUser)
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=credential-reference,value={store=$store,alias=$auditUser})
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=min-pool-size,value=0)
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=max-pool-size,value=$auditMax)
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=validate-on-match,value=true)
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=background-validation,value=false)
+    /subsystem=datasources/data-source=MedImageAuditDS:undefine-attribute(name=check-valid-connection-sql)
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=valid-connection-checker-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker)
+    /subsystem=datasources/data-source=MedImageAuditDS:write-attribute(name=exception-sorter-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
     run-batch
 end-if

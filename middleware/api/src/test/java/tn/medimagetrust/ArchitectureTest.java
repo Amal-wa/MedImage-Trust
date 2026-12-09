@@ -50,10 +50,21 @@ import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.sli
  *
  * <p>Depuis la fusion des six anciens modules Maven en un seul module api, ce sont ces règles qui gardent les
  * frontières que Maven imposait. Seul le code de production est analysé ({@link ImportOption.DoNotIncludeTests}) ;
- * la classe {@code tn.medimagetrust.common.web} de core est incluse (jar sur le classpath).</p>
+ * la classe {@code tn.medimagetrust.common.web} de core est incluse (jar sur le classpath). L'outil de migration
+ * ({@code tn.medimagetrust.db}, dépendance de test des registres PostgreSQL) n'est pas dans le WAR : écarté comme dans
+ * {@code IamArchitectureTest}.</p>
  */
-@AnalyzeClasses(packages = "tn.medimagetrust", importOptions = ImportOption.DoNotIncludeTests.class)
+@AnalyzeClasses(packages = "tn.medimagetrust",
+        importOptions = {ImportOption.DoNotIncludeTests.class, ArchitectureTest.HorsWar.class})
 class ArchitectureTest {
+
+    /** Écarte l'outil de migration ({@code tn.medimagetrust.db}), qui n'est pas dans le WAR d'api. */
+    static final class HorsWar implements ImportOption {
+        @Override
+        public boolean includes(com.tngtech.archunit.core.importer.Location location) {
+            return !location.contains("/tn/medimagetrust/db/");
+        }
+    }
 
     static final String ROOT = "tn.medimagetrust";
     static final String CRYPTO = ROOT + ".crypto..";

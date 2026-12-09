@@ -2,16 +2,19 @@
 #
 #   java:jboss/datasources/MedImageDS     api et filtres de core : compte membre de revocation_reader
 #                                         (lecture de revoked_token, liste de révocation unique)
+#   java:jboss/datasources/MedImageAuditDS service d'audit d'api : compte membre de audit_maint_role et de app_role
 #   java:jboss/datasources/MedImageIamDS  iam : compte membre de iam_app et de app_role (comptes, jetons, audit,
 #                                         écriture dans revoked_token)
 #
 # Pilote : module org.postgresql installé par install-wildfly.sh (jar de Maven Central, somme SHA-256 de
-# versions.properties). Propriétés : db.url, db.api.user, db.iam.user (<env>.properties) ; db.api.password et
-# db.iam.password (fichier temporaire de install-wildfly.sh, jamais dans le dépôt), comme tls.cli. Les connexions ne
+# versions.properties). Propriétés : db.url, db.api.user, db.audit.user, db.iam.user (<env>.properties) ;
+# db.api.password, db.audit.password et db.iam.password (fichier temporaire de install-wildfly.sh, jamais dans le dépôt), comme tls.cli. Les connexions ne
 # sont ouvertes qu'à la première requête : une base absente fait refuser les jetons, sans bloquer le démarrage.
 set dbUrl=`:resolve-expression(expression="${db.url}")`
 set apiUser=`:resolve-expression(expression="${db.api.user}")`
 set apiPass=`:resolve-expression(expression="${db.api.password}")`
+set auditUser=`:resolve-expression(expression="${db.audit.user}")`
+set auditPass=`:resolve-expression(expression="${db.audit.password}")`
 set iamUser=`:resolve-expression(expression="${db.iam.user}")`
 set iamPass=`:resolve-expression(expression="${db.iam.password}")`
 if (outcome != success) of /subsystem=datasources/jdbc-driver=postgresql:read-resource
@@ -28,4 +31,10 @@ if (outcome != success) of /subsystem=datasources/data-source=MedImageDS:read-re
     run-batch
 else
     echo ">>> sources de données MedImageDS et MedImageIamDS déjà présentes"
+end-if
+if (outcome != success) of /subsystem=datasources/data-source=MedImageAuditDS:read-resource
+    echo ">>> source de données MedImageAuditDS (service d'audit d'api)"
+    /subsystem=datasources/data-source=MedImageAuditDS:add(jndi-name=java:jboss/datasources/MedImageAuditDS,driver-name=postgresql,connection-url=$dbUrl,user-name=$auditUser,credential-reference={clear-text=$auditPass},min-pool-size=0,max-pool-size=5,validate-on-match=true,check-valid-connection-sql="SELECT 1")
+else
+    echo ">>> source de données MedImageAuditDS déjà présente"
 end-if

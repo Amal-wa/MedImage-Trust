@@ -521,13 +521,15 @@ class PostgresRepositoriesTest {
                 assertArrayEquals(AuditChainFormat.genesis(tenantB), b.getBytes(9), "genèse propre au tenant B");
             }
         }
-        RepositoryAuditSink noRights = new RepositoryAuditSink(() -> revocationUnitWithAudit(db.user("api")));
+        // Compte sans aucun droit sur audit_log. Le compte d'api ne convient plus : il est membre d'app_role depuis le
+        // prompt 14 (roles.conf : api écrit son propre journal d'audit, phase B).
+        RepositoryAuditSink noRights = new RepositoryAuditSink(() -> revocationUnitWithAudit(db.user("aucun")));
         assertThrows(IllegalStateException.class, () -> noRights.record(new AuditEvent(tenantA,
                 AuditEventType.LOGIN_SUCCESS, now(), "none", "u-1", null, AuditOutcome.SUCCESS, "x")),
                 "écriture refusée : exception, jamais silence");
     }
 
-    /** Fabrique de l'unité iam (entité d'audit comprise) sur le compte d'api, qui n'a aucun droit sur audit_log. */
+    /** Fabrique de l'unité iam (entité d'audit comprise) sur un compte donné (refus : compte sans droit). */
     private static EntityManagerFactory revocationUnitWithAudit(String user) {
         return IamPersistence.open(db.jdbcUrl(), user, db.password(), Map.of());
     }

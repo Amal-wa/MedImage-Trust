@@ -5,8 +5,8 @@
 # Usage (en root, sur le serveur, depuis une copie du dépôt) :
 #   sudo bash scripts/prod/bootstrap-postgres.sh [--renew-password <compte>]
 #
-#   --renew-password  tire un nouveau mot de passe pour ce compte (medimage_owner, medimage_api, medimage_iam ou
-#                     medimage_admin) ; sans cette option, un mot de passe existant n'est jamais changé.
+#   --renew-password  tire un nouveau mot de passe pour ce compte (medimage_owner, medimage_api, medimage_audit,
+#                     medimage_iam ou medimage_admin) ; sans cette option, un mot de passe existant n'est jamais changé.
 #
 # Étapes (échec fermé : toute étape qui échoue arrête le script avec un message) :
 #   1. dépôt APT PGDG (empreinte de la clé vérifiée), paquet postgresql-18, grappe 18/main ;
@@ -23,7 +23,9 @@
 #      /etc/medimage/db-admin.pass (deploy, 600, illisibles pour WildFly : InaccessiblePaths), comptes d'api et d'iam
 #      dans le magasin d'identifiants Elytron que lisent les sources de données ;
 #   5. sources de données de prod (iam-datasources-prod.cli), rechargement, test de connexion de chaque pool ;
-#   6. sauvegarde quotidienne (pg_dump -Fc, minuteur systemd) dans /var/backups/medimage, 7 jours gardés ;
+#   6. sauvegarde quotidienne (pg_dump -Fc, minuteur systemd) dans /var/backups/medimage, 7 jours gardés ; archive
+#      quotidienne des originaux chiffrés d'api (medimage.storage.dir, en deploy) dans /var/backups/medimage-storage,
+#      7 jours, SANS le magasin des KEK (sauvegardé hors du serveur par l'exploitant, docs/mise-en-production.md) ;
 #   7. résumé (version, base, rôles, écoute, prochaine sauvegarde), sans aucun mot de passe.
 #
 # Les migrations (schémas d'api et d'iam) ne sont PAS appliquées ici : le déploiement les applique (activate.sh).
@@ -57,7 +59,10 @@ DROPIN="/etc/systemd/system/${MIT_SERVICE}.d/20-medimage-db.conf"
 BACKUP_DIR="/var/backups/medimage"
 BACKUP_SCRIPT="/usr/local/lib/medimage/pg-backup.sh"
 BACKUP_UNIT="medimage-pg-backup"
-OBSOLETE_PASSWORDS=("${MIT_IAM_DIR}/db-api.pass" "${MIT_IAM_DIR}/db-iam.pass")
+STORAGE_BACKUP_DIR="/var/backups/medimage-storage"
+STORAGE_BACKUP_SCRIPT="/usr/local/lib/medimage/storage-backup.sh"
+STORAGE_BACKUP_UNIT="medimage-storage-backup"
+OBSOLETE_PASSWORDS=("${MIT_IAM_DIR}/db-api.pass" "${MIT_IAM_DIR}/db-audit.pass" "${MIT_IAM_DIR}/db-iam.pass")
 # Fenêtre de migration (constat 62 de docs/revue-coherence.md) : script root hors de releases/, sa configuration, la
 # seule règle sudo de deploy pour la base, la fermeture au démarrage du serveur.
 WINDOW_SOURCE="${MIT_REPO}/scripts/prod/db-window.sh"
@@ -83,7 +88,7 @@ WORK=""
 WINDOW_READY=""
 
 usage() {
-    die "usage : $0 [--renew-password <medimage_owner|medimage_api|medimage_iam|medimage_admin>]"
+    die "usage : $0 [--renew-password <medimage_owner|medimage_api|medimage_audit|medimage_iam|medimage_admin>]"
 }
 
 parse_args() {
@@ -117,6 +122,7 @@ load_settings() {
     DB_URL="$url"
     OWNER="$(read_prop "$PROPS" db.owner.user)"
     API_USER="$(read_prop "$PROPS" db.api.user)"
+    AUDIT_USER="$(read_prop "$PROPS" db.audit.user)"
     IAM_USER="$(read_prop "$PROPS" db.iam.user)"
     ADMIN_USER="$(read_prop "$PROPS" db.admin.user)"
     OWNER_FILE="$(read_prop "$PROPS" db.owner.connection-file)"
@@ -125,19 +131,21 @@ load_settings() {
     STORE_PATH="$(read_prop "$PROPS" db.credential.store.path)"
     API_POOL="$(read_prop "$PROPS" db.api.pool.max)"
     IAM_POOL="$(read_prop "$PROPS" db.iam.pool.max)"
+    AUDIT_POOL="$(read_prop "$PROPS" db.audit.pool.max)"
     local name
-    for name in "$OWNER" "$API_USER" "$IAM_USER" "$ADMIN_USER"; do
+    for name in "$OWNER" "$API_USER" "$AUDIT_USER" "$IAM_USER" "$ADMIN_USER"; do
         [[ "$name" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "nom de compte invalide dans prod.properties : « $name »"
     done
     [[ "$OWNER_FILE" == "${SECRETS_DIR}/flyway-${DB_NAME}.conf" ]] \
         || die "db.owner.connection-file doit valoir ${SECRETS_DIR}/flyway-${DB_NAME}.conf"
     [[ "$ADMIN_FILE" == "${SECRETS_DIR}/"* ]] || die "db.admin.password-file doit être dans ${SECRETS_DIR}"
     [[ "$STORE_PATH" == "${MIT_IAM_DIR}/"* ]] || die "db.credential.store.path doit être dans ${MIT_IAM_DIR}"
-    [[ "$API_POOL" =~ ^[0-9]+$ && "$IAM_POOL" =~ ^[0-9]+$ ]] || die "db.api.pool.max et db.iam.pool.max : nombres attendus"
-    (( API_POOL + IAM_POOL + NON_POOL_CONNECTIONS <= MAX_CONNECTIONS )) \
-        || die "pools (${API_POOL} + ${IAM_POOL}) + ${NON_POOL_CONNECTIONS} > max_connections (${MAX_CONNECTIONS})"
+    [[ "$API_POOL" =~ ^[0-9]+$ && "$IAM_POOL" =~ ^[0-9]+$ && "$AUDIT_POOL" =~ ^[0-9]+$ ]] \
+        || die "db.api.pool.max, db.iam.pool.max et db.audit.pool.max : nombres attendus"
+    (( API_POOL + IAM_POOL + AUDIT_POOL + NON_POOL_CONNECTIONS <= MAX_CONNECTIONS )) \
+        || die "pools (${API_POOL} + ${IAM_POOL} + ${AUDIT_POOL}) + ${NON_POOL_CONNECTIONS} > max_connections (${MAX_CONNECTIONS})"
     case "$RENEW" in
-        ""|"$OWNER"|"$API_USER"|"$IAM_USER"|"$ADMIN_USER") ;;
+        ""|"$OWNER"|"$API_USER"|"$AUDIT_USER"|"$IAM_USER"|"$ADMIN_USER") ;;
         *) die "--renew-password : compte inconnu « $RENEW »" ;;
     esac
 }
@@ -286,7 +294,7 @@ EOF
 local   all             postgres                            peer
 EOF
 )"
-    for role in "$OWNER" "$API_USER" "$IAM_USER" "$ADMIN_USER"; do
+    for role in "$OWNER" "$API_USER" "$AUDIT_USER" "$IAM_USER" "$ADMIN_USER"; do
         for line in "local   ${DB_NAME}  ${role}  scram-sha-256" \
                     "host    ${DB_NAME}  ${role}  127.0.0.1/32  scram-sha-256" \
                     "host    ${DB_NAME}  ${role}  ::1/128  scram-sha-256"; do
@@ -372,7 +380,7 @@ check_roles_conf() {
         [[ "$name" =~ ^[a-z_][a-z0-9_]{0,62}$ && "$right" =~ ^(USAGE|USAGE,CREATE)$ && "$member" =~ ^(oui|non)$ ]] \
             || die "roles.conf : ligne groupe invalide : « $name $right $member »"
     done < <(roles_groups)
-    for login in "$API_USER" "$IAM_USER" "$ADMIN_USER"; do
+    for login in "$API_USER" "$AUDIT_USER" "$IAM_USER" "$ADMIN_USER"; do
         [[ -n "$(roles_memberships "$login")" ]] || die "roles.conf : aucune ligne « connexion $login »"
     done
 }
@@ -382,7 +390,7 @@ setup_roles_and_database() {
     check_roles_conf
     # Comptes de connexion : créés sans mot de passe (étape 4), attributs forcés à chaque lancement. Le propriétaire
     # des migrations est NOLOGIN : il ne peut se connecter que pendant la fenêtre de migration (medimage-db-window).
-    for login in "$OWNER" "$API_USER" "$IAM_USER" "$ADMIN_USER"; do
+    for login in "$OWNER" "$API_USER" "$AUDIT_USER" "$IAM_USER" "$ADMIN_USER"; do
         can_login="LOGIN"
         [[ "$login" == "$OWNER" ]] && can_login="NOLOGIN"
         psql_su_stdin postgres <<SQL
@@ -424,12 +432,12 @@ SELECT format('REVOKE %I FROM %I', '${name}', '${OWNER}') WHERE pg_has_role('${O
     sql+="
 ALTER SCHEMA public OWNER TO \"${SCHEMA_OWNER}\";
 GRANT USAGE, CREATE ON SCHEMA public TO \"${OWNER}\";"
-    for login in "$OWNER" "$API_USER" "$IAM_USER" "$ADMIN_USER"; do
+    for login in "$OWNER" "$API_USER" "$AUDIT_USER" "$IAM_USER" "$ADMIN_USER"; do
         sql+="
 GRANT CONNECT ON DATABASE \"${DB_NAME}\" TO \"${login}\";"
     done
     # Comptes de connexion : exactement les groupes de roles.conf (toute autre appartenance est retirée).
-    for login in "$API_USER" "$IAM_USER" "$ADMIN_USER"; do
+    for login in "$API_USER" "$AUDIT_USER" "$IAM_USER" "$ADMIN_USER"; do
         groups="$(roles_memberships "$login")"
         for group in ${groups//,/ }; do
             [[ "$group" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "roles.conf : groupe invalide « $group »"
@@ -443,7 +451,7 @@ SELECT format('REVOKE %I FROM %I', g.rolname, '${login}') FROM pg_auth_members m
     done
     psql_su_stdin "$DB_NAME" <<<"$sql" >/dev/null
     # Contrôle : aucun compte de la base n'est superutilisateur, ni ne contourne la sécurité au niveau des lignes.
-    [[ "$(psql_su "SELECT count(*) FROM pg_roles WHERE rolname IN ('${OWNER}','${API_USER}','${IAM_USER}','${ADMIN_USER}') AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)")" == "0" ]] \
+    [[ "$(psql_su "SELECT count(*) FROM pg_roles WHERE rolname IN ('${OWNER}','${API_USER}','${AUDIT_USER}','${IAM_USER}','${ADMIN_USER}') AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)")" == "0" ]] \
         || die "un compte de la base a un attribut interdit (SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB, REPLICATION)"
     log "OK : rôles de roles.conf, base ${DB_NAME} (propriétaire ${OWNER}), droits de PUBLIC retirés"
 }
@@ -777,7 +785,7 @@ configure_datasources() {
         sleep 3
         wait_wildfly
     fi
-    for ds in MedImageDS MedImageIamDS; do
+    for ds in MedImageDS MedImageAuditDS MedImageIamDS; do
         cli_result "/subsystem=datasources/data-source=${ds}:flush-all-connection-in-pool" >/dev/null || true
         cli_result "/subsystem=datasources/data-source=${ds}:test-connection-in-pool" >/dev/null \
             || die "${ds} : connexion à PostgreSQL refusée (mot de passe du magasin ${STORE}, pg_hba.conf ?) ; voir --renew-password"
@@ -857,6 +865,69 @@ EOF
     compgen -G "${BACKUP_DIR}/${DB_NAME}-*.dump" > /dev/null || die "aucune sauvegarde dans ${BACKUP_DIR}"
 }
 
+# Originaux chiffrés d'api : archive tar quotidienne en deploy (compte de WildFly, propriétaire des fichiers), contrôlée
+# (tar --list) avant d'être gardée, 7 jours. Les fichiers sont chiffrés ; le magasin des KEK n'est pas dans l'archive.
+setup_storage_backup() {
+    local storage
+    storage="$(read_prop "$PROPS" medimage.storage.dir)"
+    [[ "$storage" == "${MIT_BASE}/"* ]] || die "medimage.storage.dir doit être dans ${MIT_BASE}"
+    install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$storage" "$STORAGE_BACKUP_DIR"
+    cat > "$STORAGE_BACKUP_SCRIPT" <<EOF
+#!/usr/bin/env bash
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : archive quotidienne des originaux chiffrés d'api (${storage}),
+# lancée par ${STORAGE_BACKUP_UNIT}.timer en ${DEPLOY_USER}. Sans le magasin des KEK. 7 jours gardés.
+set -euo pipefail
+umask 077
+dir="${STORAGE_BACKUP_DIR}"
+stamp="\$(date -u '+%Y%m%dT%H%M%SZ')"
+tar -C "$(dirname "$storage")" -cf "\${dir}/storage-\${stamp}.tar.part" "$(basename "$storage")"
+tar -tf "\${dir}/storage-\${stamp}.tar.part" > /dev/null
+mv -f "\${dir}/storage-\${stamp}.tar.part" "\${dir}/storage-\${stamp}.tar"
+find "\$dir" -maxdepth 1 -type f \( -name 'storage-*.tar' -o -name '*.part' \) -mtime +6 -delete
+EOF
+    chmod 755 "$STORAGE_BACKUP_SCRIPT"
+    cat > "/etc/systemd/system/${STORAGE_BACKUP_UNIT}.service" <<EOF
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : archive des originaux chiffrés d'api.
+[Unit]
+Description=MedImage-Trust : sauvegarde des originaux chiffrés
+
+[Service]
+Type=oneshot
+User=${DEPLOY_USER}
+Group=${DEPLOY_USER}
+ExecStart=${STORAGE_BACKUP_SCRIPT}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=${storage}
+ReadWritePaths=${STORAGE_BACKUP_DIR}
+InaccessiblePaths=-$(dirname "$(read_prop "$PROPS" medimage.keys.store)")
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+EOF
+    cat > "/etc/systemd/system/${STORAGE_BACKUP_UNIT}.timer" <<EOF
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : archive chaque nuit ; rattrapée au démarrage si manquée.
+[Unit]
+Description=MedImage-Trust : sauvegarde quotidienne des originaux chiffrés
+
+[Timer]
+OnCalendar=*-*-* 02:45:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 644 "/etc/systemd/system/${STORAGE_BACKUP_UNIT}.service" "/etc/systemd/system/${STORAGE_BACKUP_UNIT}.timer"
+    systemctl daemon-reload
+    systemctl enable --now "${STORAGE_BACKUP_UNIT}.timer" >/dev/null
+    systemctl is-active --quiet "${STORAGE_BACKUP_UNIT}.timer" || die "${STORAGE_BACKUP_UNIT}.timer n'est pas actif"
+    log "archive de contrôle (${STORAGE_BACKUP_UNIT}.service)"
+    systemctl start "${STORAGE_BACKUP_UNIT}.service" \
+        || die "archive de contrôle en échec : journalctl -u ${STORAGE_BACKUP_UNIT}.service"
+    compgen -G "${STORAGE_BACKUP_DIR}/storage-*.tar" > /dev/null || die "aucune archive dans ${STORAGE_BACKUP_DIR}"
+}
+
 # --- 7. Résumé ------------------------------------------------------------------------------------------------------
 
 summary() {
@@ -884,7 +955,7 @@ SELECT r.rolname AS role,
        coalesce((SELECT string_agg(g.rolname, ',' ORDER BY g.rolname) FROM pg_auth_members m
                  JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '') AS membre_de
 FROM pg_roles r
-WHERE r.rolname IN ('${OWNER}', '${API_USER}', '${IAM_USER}', '${ADMIN_USER}', ${groups})
+WHERE r.rolname IN ('${OWNER}', '${API_USER}', '${AUDIT_USER}', '${IAM_USER}', '${ADMIN_USER}', ${groups})
 ORDER BY 2, 1"
     cat <<EOF
 Magasin        : ${STORE} (${STORE_PATH}) : alias $(cli_result "/subsystem=elytron/credential-store=${STORE}:read-aliases" | tr -d '[]"')
@@ -892,6 +963,7 @@ Secrets outils : ${OWNER_FILE}, ${ADMIN_FILE} ($(stat -c '%U %a' "$OWNER_FILE"),
 Sauvegardes    : ${BACKUP_DIR} ($(stat -c '%U %a' "$BACKUP_DIR")), 7 jours, aucune copie hors du serveur
 Dernière       : $(find "$BACKUP_DIR" -maxdepth 1 -name "${DB_NAME}-*.dump" -printf '%f (%s octets)\n' | sort | tail -n 1)
 Prochaine      : $(systemctl show -p NextElapseUSecRealtime --value "${BACKUP_UNIT}.timer")
+Originaux      : ${STORAGE_BACKUP_DIR} ($(stat -c '%U %a' "$STORAGE_BACKUP_DIR")), 7 jours, sans le magasin des KEK
 EOF
 }
 
@@ -908,9 +980,11 @@ main() {
     ensure_admin_password
     ensure_credential_store
     ensure_app_password "$API_USER"
+    ensure_app_password "$AUDIT_USER"
     ensure_app_password "$IAM_USER"
     configure_datasources
     setup_backup
+    setup_storage_backup
     summary
 }
 

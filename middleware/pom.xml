@@ -64,6 +64,13 @@
       Dernière version publiée sur Maven Central au 06/12/2026 (maven-metadata.xml : release 13.13.0, 19/11/2026).
     -->
     <flyway.version>13.13.0</flyway.version>
+    <!--
+      Magasin d'identifiants Elytron des KEK (ElytronKeyProvider, outil serveur des clés de tenant) : API
+      CredentialStore et type PropertiesCredentialStore, stables depuis Elytron 1.x. « provided » : module
+      org.wildfly.security.elytron de WildFly à l'exécution (jboss-deployment-structure.xml d'api) ; copiée dans
+      target/cli-lib pour l'outil serveur.
+    -->
+    <elytron.version>2.8.2.Final</elytron.version>
   </properties>
 
   <!--
@@ -157,6 +164,12 @@
         <groupId>org.hibernate.orm</groupId>
         <artifactId>hibernate-core</artifactId>
         <version>${hibernate.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.wildfly.security</groupId>
+        <artifactId>wildfly-elytron-credential-store</artifactId>
+        <version>${elytron.version}</version>
         <scope>provided</scope>
       </dependency>
       <dependency>

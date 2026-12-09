@@ -101,11 +101,10 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 
 ## Reste à faire pour la production
 
-- **`ElytronKeyProvider`** (module web) : implémenter `KeyProvider` sur le credential store WildFly Elytron. Une
-  entrée par kid contenant la KEK, ouverture au démarrage par un mot de passe masqué (`credential-reference`), jamais
-  en clair, ni en variable d'environnement, ni dans un journal. Le contrat complet est dans la Javadoc de
-  `KeyProvider`.
-- Gestion du kid actif et de la rotation (registre SEC06) : qui crée le kid suivant, et quand il devient actif.
+- **`ElytronKeyProvider`** : écrit (prompt 14). Une KEK par tenant et par kid dans le magasin Elytron
+  `medimage.keys.store` (`PropertiesCredentialStore`, 600), kid actif = le plus grand ; création et rotation par
+  l'outil serveur `scripts/prod/tenant-keys.sh`, jamais par HTTP (voir `registres.md`). Reste : branchement CDI côté
+  REST (une instance par tenant du jeton).
 - Registre des clés publiques des autres établissements (`publicKey(kid)` à publier ; SEC-K05).
 - Révocation : crypto ne connaît que la rotation par kid. La révocation d'une clé de signature est décidée par le
   registre des clés publiques, côté watermark : une clé révoquée refuse toutes les copies, même antérieures (écart au

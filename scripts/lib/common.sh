@@ -214,6 +214,23 @@ iam_host_properties() {
     done
 }
 
+# Dossiers d'api lus par WildFly (compte courant, qui est celui de WildFly) : originaux chiffrés (medimage.storage.dir)
+# et magasin des KEK (dossier de medimage.keys.store), créés en 700 s'ils manquent ; tout autre mode est refusé. Place
+# libre sous la racine du stockage : avertissement sous 5 Gio (un original pèse au plus import.taille_max_octets,
+# 80 Mio ; voir docs/mise-en-production.md, « Stockage des originaux »).
+prepare_api_storage() {
+    local props="$1" dir free_kib
+    for dir in "$(read_prop "$props" medimage.storage.dir)" "$(dirname "$(read_prop "$props" medimage.keys.store)")"; do
+        [[ "$dir" == "${MIT_BASE}/"* ]] || { log "dossier hors de ${MIT_BASE} : $dir"; return 1; }
+        install -d -m 700 "$dir" || return 1
+        [[ "$(stat -c '%a' "$dir")" == "700" ]] || { log "mode 700 attendu : $dir"; return 1; }
+    done
+    free_kib="$(df -Pk "$(read_prop "$props" medimage.storage.dir)" | awk 'NR == 2 {print $4}')"
+    if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( free_kib < 5 * 1024 * 1024 )); then
+        log "AVERTISSEMENT : moins de 5 Gio libres pour les originaux chiffrés"
+    fi
+}
+
 # Applique toute la configuration jboss-cli (Infrastructure as Code) à l'instance démarrée $1, pour l'environnement $2.
 # Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), hsts.cli (valeur HSTS de l'environnement),
 # add-api.cli deux fois (api-host pour api.<domaine>, puis iam-host pour iam.<domaine> : deux hôtes distincts),
@@ -222,7 +239,7 @@ iam_host_properties() {
 configure_wildfly() {
     local home="$1" env="$2" props iam_props tmpdir secret secrets=(keystore.pass) datasources=iam-datasources.cli
     if [[ "$env" == "dev" ]]; then
-        secrets+=(db-api.pass db-iam.pass)
+        secrets+=(db-api.pass db-audit.pass db-iam.pass)
     else
         datasources=iam-datasources-prod.cli
     fi
@@ -239,6 +256,7 @@ configure_wildfly() {
     if [[ "$env" == "dev" ]]; then
         {
             printf 'db.api.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-api.pass")"
+            printf 'db.audit.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-audit.pass")"
             printf 'db.iam.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-iam.pass")"
         } >> "$props"
     elif ! jboss_cli "$home" --command="/subsystem=elytron/credential-store=$(read_prop "$props" db.credential.store):read-resource" \
@@ -265,6 +283,7 @@ configure_wildfly() {
     log "jboss-cli : add-api.cli (hôte iam-host, iam.$(domain_for "$env"))"
     jboss_cli "$home" --file="${MIT_CLI_DIR}/add-api.cli" --properties="$iam_props" \
         || { rm -rf "$tmpdir"; die "échec de add-api.cli (iam)"; }
+    prepare_api_storage "$props" || { rm -rf "$tmpdir"; die "dossiers du stockage chiffré d'api refusés"; }
     for step in api-properties.cli ${datasources} iam-keys.cli iam-properties.cli; do
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
@@ -338,7 +357,7 @@ prepare_iam() {
     umask 077
     [[ -s "${MIT_IAM_DIR}/keystore.pass" ]] || openssl rand -hex 24 > "${MIT_IAM_DIR}/keystore.pass"
     if [[ "$env" == "dev" ]]; then
-        for name in api iam; do
+        for name in api audit iam; do
             [[ -s "${MIT_IAM_DIR}/db-${name}.pass" ]] || openssl rand -hex 24 > "${MIT_IAM_DIR}/db-${name}.pass"
         done
     fi

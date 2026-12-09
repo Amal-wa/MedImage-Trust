@@ -22,9 +22,10 @@
     <!--
       Exclus de mvn -B test par défaut : le budget mémoire (36 Mpx, tag « memory ») et les tests sur le corpus réel
       (tag « corpus », fichiers hors du dépôt, dossier MEDIMAGE_CORPUS_DIR), et la mesure du coût du vérificateur
-      (tag « perf », fantôme de 36 Mpx ; -Dgroups=perf).
+      (tag « perf », fantôme de 36 Mpx ; -Dgroups=perf), et les tests des registres sur PostgreSQL (tag « postgres »,
+      Testcontainers ; -Dgroups=postgres, comme iam).
     -->
-    <api.excludedGroups>memory,corpus,perf</api.excludedGroups>
+    <api.excludedGroups>memory,corpus,perf,postgres</api.excludedGroups>
   </properties>
 
   <!--
@@ -43,6 +44,16 @@
       <artifactId>jakarta.jakartaee-api</artifactId>
     </dependency>
     <!-- Lecture et écriture DICOM : réservées au package dicom (règle ArchUnit). -->
+    <!-- Dépôts Jakarta Data des registres (package store) : StatelessSession d'Hibernate. Fourni par WildFly. -->
+    <dependency>
+      <groupId>org.hibernate.orm</groupId>
+      <artifactId>hibernate-core</artifactId>
+    </dependency>
+    <!-- KEK des tenants (crypto.ElytronKeyProvider) : magasin d'identifiants Elytron. Fourni par WildFly. -->
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-credential-store</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.dcm4che</groupId>
       <artifactId>dcm4che-core</artifactId>
@@ -71,6 +82,36 @@
       <artifactId>archunit-junit5</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Tests des registres sur PostgreSQL 18 : schéma posé par l'outil de migration (Flyway), comme iam. -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -82,6 +123,28 @@
         <configuration>
           <failOnMissingWebXml>false</failOnMissingWebXml>
         </configuration>
+      </plugin>
+      <!--
+        Outil serveur des clés de tenant (scripts/prod/tenant-keys.sh), lancé hors de WildFly : Hibernate, l'API
+        CredentialStore d'Elytron et les API Jakarta, « provided » donc absents du WAR, copiés dans target/cli-lib à
+        l'empaquetage (comme iam). Le pilote PostgreSQL reste fourni par l'appelant (PG_JDBC_JAR).
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>cli-lib</id>
+            <phase>package</phase>
+            <goals>
+              <goal>copy-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeScope>provided</includeScope>
+              <outputDirectory>${project.build.directory}/cli-lib</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

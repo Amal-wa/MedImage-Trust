@@ -86,10 +86,11 @@ class PersistenceXmlTest {
     }
 
     @Test
-    @DisplayName("api : une seule unité, revocation, identique à celle d'iam (lecture seule de revoked_token)")
+    @DisplayName("api : unité revocation identique à celle d'iam (lecture seule de revoked_token) ; les autres unités "
+            + "d'api (api, audit : registres métier) sont vérifiées par ApiPersistenceXmlTest d'api")
     void apiUnit() throws Exception {
         Map<String, Unit> api = units(API_XML);
-        assertEquals(Set.of("revocation"), api.keySet());
+        assertEquals(Set.of("revocation", "api", "audit"), api.keySet());
         assertEquals(withCopiedProperties(units(IAM_XML).get("revocation")), withCopiedProperties(api.get("revocation")));
     }
 

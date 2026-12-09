@@ -359,9 +359,14 @@ Sur le serveur, une fois l'étape 2 réussie :
 
 ```bash
 sudo -iu deploy
-bash /opt/medimage/current/scripts/prod/create-first-admin.sh --tenant-name <nom du tenant> --login <identifiant> --etab <établissement>
+bash /opt/medimage/current/scripts/prod/create-first-admin.sh --tenant-name <nom du tenant> --login <identifiant> \
+     --etab <établissement> --issuer-id <identifiant d'émetteur>
 exit
 ```
+
+Après le compte, le script lance `tenant-keys.sh --init` (voir « Clés des tenants » plus bas) : KEK du tenant (kid 1)
+dans le magasin des KEK, établissement (`--etab`, identifiant d'émetteur `--issuer-id`, entier positif unique sur la
+plateforme, porté par chaque copie marquée) et clés publiques `signature_w` et `ancrage_journal`.
 
 Le script vérifie que la base est à jour, puis lance `CreateAccount` de la version active avec `--create-tenant` :
 tenant créé (identifiant aléatoire), puis compte `administrateur` dedans. Le mot de passe du compte est saisi sur le
@@ -420,6 +425,33 @@ sudo -u postgres dropdb medimage_restore_test
 
 Attendu : `5` (dernière migration), puis des nombres égaux à ceux de `medimage` au moment de la sauvegarde. Aucun
 compte d'application ne peut se connecter à `medimage_restore_test` (`pg_hba.conf` : base `medimage` seulement).
+
+### Clés des tenants et stockage des originaux
+
+**Clés.** Chaque tenant a ses KEK dans le magasin Elytron `medimage.keys.store` (`/opt/medimage/keys/tenant-kek.cs`,
+deploy, 600, dossier 700). `create-first-admin.sh` crée la première ; pour un autre tenant, ou pour une rotation, en
+deploy, dans un terminal :
+
+```bash
+bash /opt/medimage/current/scripts/prod/tenant-keys.sh --tenant <uuid> --init --issuer-id <n> --etablissement <libellé>
+bash /opt/medimage/current/scripts/prod/tenant-keys.sh --tenant <uuid> --rotate
+```
+
+La KEK n'est jamais affichée. Les anciennes KEK restent dans le magasin (vérification des anciennes copies), les
+clés publiques remplacées restent au registre. **Après chaque `--init` ou `--rotate`, copier le magasin hors du
+serveur** (support chiffré, hors ligne) : il n'est pas dans les sauvegardes du serveur, et sans lui les originaux
+chiffrés sont illisibles.
+
+**Originaux.** `medimage.storage.dir` (`/opt/medimage/storage`, deploy, 700) : un dossier par tenant, un fichier
+chiffré par image (nom = identifiant opaque). Place à prévoir : taille des originaux importés plus 28 octets par
+fichier ; un import pèse au plus `import.taille_max_octets` (80 Mio par défaut). `configure_wildfly` avertit sous
+5 Gio libres. Archive quotidienne en deploy dans `/var/backups/medimage-storage` (minuteur
+`medimage-storage-backup`, 7 jours, posé par `bootstrap-postgres.sh`), sans le magasin des KEK. Contrôle :
+
+```bash
+systemctl list-timers 'medimage-*backup*'
+ls -l /var/backups/medimage-storage
+```
 
 ### Migrations : règles
 
