@@ -652,24 +652,27 @@ cli() {
         "${MIT_BASE}/wildfly/bin/jboss-cli.sh" --connect --controller="$MIT_CONTROLLER" "$@")
 }
 
-# Résultat JSON (champ result) de l'opération $1, ou échec si l'opération échoue.
+# Résultat JSON (champ result) de l'opération $1. Codes : 0 réussite ; 1 opération refusée par WildFly ; 2 aucune
+# réponse (console fermée, connexion refusée, sortie vide) : rien n'est alors lu comme du JSON.
 cli_result() {
-    cli --output-json --command="$1" 2>/dev/null | python3 -c '
+    local out
+    out="$(cli --output-json --command="$1" 2>/dev/null)" || out=""
+    [[ -n "$out" ]] || return 2
+    python3 -c '
 import json, sys
-r = json.loads(sys.stdin.read())
+try:
+    r = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(2)
 if r.get("outcome") != "success":
     sys.exit(1)
 print(json.dumps(r.get("result")))
-'
+' <<<"$out"
 }
 
+# Après tout redémarrage ou rechargement de WildFly : attente partagée (lib/common.sh), 180 s au plus.
 wait_wildfly() {
-    local waited=0
-    until [[ "$(cli_result ':read-attribute(name=server-state)' 2>/dev/null || true)" == '"running"' ]]; do
-        (( waited < 180 )) || die "WildFly n'est pas « running » après 180 s"
-        sleep 3
-        waited=$(( waited + 3 ))
-    done
+    wildfly_wait_ready 180 cli
 }
 
 # Fichier de travail lisible par deploy seulement (dossier de travail 700, rendu à deploy).
@@ -693,11 +696,14 @@ cli_file() {
 # --- 4 bis. Magasin d'identifiants Elytron des comptes d'api et d'iam -----------------------------------------------
 
 ensure_credential_store() {
-    local script
-    if cli_result "/subsystem=elytron/credential-store=${STORE}:read-resource" >/dev/null; then
-        log "magasin d'identifiants ${STORE} : présent"
-        return 0
-    fi
+    local script rc=0
+    # Le magasin s'écrit par la console : WildFly doit être prêt (il peut redémarrer juste avant, prepare_secrets_dir).
+    wait_wildfly
+    cli_result "/subsystem=elytron/credential-store=${STORE}:read-resource" >/dev/null || rc=$?
+    case "$rc" in
+        0) log "magasin d'identifiants ${STORE} : présent"; return 0 ;;
+        2) die "console de WildFly sans réponse en lisant le magasin ${STORE} : rien n'est créé (relancer le script)" ;;
+    esac
     log "magasin d'identifiants ${STORE} : création (${STORE_PATH})"
     script="$(deploy_file store-add.cli)"
     cat > "$script" <<'EOF'
@@ -712,9 +718,17 @@ EOF
 }
 
 # Vrai si l'alias $1 existe dans le magasin.
+# Vrai si l'alias $1 est dans le magasin. Console sans réponse : arrêt (jamais lu comme « alias absent », ce qui
+# changerait le mot de passe dans PostgreSQL sans pouvoir l'écrire dans le magasin).
 store_has_alias() {
-    cli_result "/subsystem=elytron/credential-store=${STORE}:read-aliases" \
-        | python3 -c 'import json, sys; sys.exit(0 if sys.argv[1] in json.loads(sys.stdin.read()) else 1)' "$1"
+    local aliases rc=0
+    aliases="$(cli_result "/subsystem=elytron/credential-store=${STORE}:read-aliases")" || rc=$?
+    case "$rc" in
+        0) ;;
+        2) die "console de WildFly sans réponse en lisant le magasin ${STORE} : rien n'est changé (relancer le script)" ;;
+        *) die "lecture des alias du magasin ${STORE} refusée par WildFly" ;;
+    esac
+    python3 -c 'import json, sys; sys.exit(0 if sys.argv[1] in json.loads(sys.stdin.read()) else 1)' "$1" <<<"$aliases"
 }
 
 # Compte $1 des sources de données : mot de passe dans le magasin (alias = nom du compte). Existant (alias présent et
@@ -755,7 +769,8 @@ configure_datasources() {
     props="$(deploy_file prod-db.properties)"
     grep -E '^db\.' "$PROPS" > "$props"
     cli --file="$script" --properties="$props" >&2 || die "iam-datasources-prod.cli en échec"
-    state="$(cli_result ':read-attribute(name=server-state)')"
+    state="$(cli_result ':read-attribute(name=server-state)')" \
+        || die "console de WildFly sans réponse après iam-datasources-prod.cli"
     if [[ "$state" != '"running"' ]]; then
         log "rechargement de WildFly (sources de données modifiées : ${state})"
         cli --command=":reload" >/dev/null || die "rechargement de WildFly en échec"
