@@ -93,6 +93,27 @@ jobs:
       - name: Sommes SHA-256 de scripts/wildfly/fournis/
         run: bash scripts/check-fournis.sh
 
+  hibernate-wildfly:
+    # Dependabot ignore org.hibernate.orm (.github/dependabot.yml) : Hibernate ORM est le module org.hibernate de
+    # WildFly. hibernate.version de middleware/pom.xml doit être la version de hibernate-core de ce module dans
+    # l'archive épinglée (scripts/wildfly/versions.properties), lue dans son module.xml.
+    name: Hibernate aligné sur WildFly
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      # Archive de WildFly (environ 260 Mo) : indexée par versions.properties, renouvelée avec la version épinglée.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/medimage/downloads
+          key: wildfly-${{ hashFiles('scripts/wildfly/versions.properties') }}
+      - name: Version d'Hibernate du POM et du module org.hibernate de l'archive épinglée (somme SHA-256 vérifiée)
+        # Archive du cache : somme vérifiée ; absente ou différente : téléchargée, puis vérifiée.
+        env:
+          MIT_BASE: ${{ runner.temp }}/medimage
+        run: bash scripts/ci/check-hibernate-wildfly.sh
+
   gitleaks:
     name: gitleaks (secrets dans tout l'historique)
     runs-on: ubuntu-latest

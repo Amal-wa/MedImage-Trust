@@ -11,6 +11,12 @@ updates:
       interval: weekly
     open-pull-requests-limit: 3
     labels: [dependencies]
+    ignore:
+      # Hibernate ORM (hibernate-core « provided » et hibernate-processor) est fourni par WildFly à l'exécution (module
+      # org.hibernate) : sa version suit celle de la distribution épinglée dans scripts/wildfly/versions.properties
+      # (WildFly 42.0.0.Final : 7.4.13.Final), jamais une version publiée à part. Elle change avec WildFly ;
+      # scripts/ci/check-hibernate-wildfly.sh fait échouer tout écart entre le POM et le module de WildFly.
+      - dependency-name: "org.hibernate.orm:*"
     groups:
       maven-hebdomadaire:
         applies-to: version-updates
