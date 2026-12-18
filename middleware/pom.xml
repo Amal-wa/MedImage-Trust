@@ -27,7 +27,7 @@
   <properties>
     <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <junit.version>5.11.4</junit.version>
+    <junit.version>6.1.3</junit.version>
     <archunit.version>1.5.1</archunit.version>
     <!--
       dcm4che : 5.35.2, dernière version résolvable du dépôt officiel au 28/11/2026. La 5.36.0 y est publiée, mais
@@ -35,7 +35,7 @@
     -->
     <dcm4che.version>5.35.2</dcm4che.version>
     <!-- Version imposée par dcm4che-parent 5.35.2 ; fournie par WildFly à l'exécution (module org.slf4j). -->
-    <slf4j.version>2.0.18</slf4j.version>
+    <slf4j.version>2.0.20</slf4j.version>
     <!-- BLAKE2b de l'identifiant de clé PASERK k4.pid (core) : dernière version stable résolue par Maven le 30/11/2026. -->
     <bouncycastle.version>1.87</bouncycastle.version>
     <!-- Tests sans serveur de core : RuntimeDelegate (Response, NewCookie) et JSON-P. Fournis par WildFly à l'exécution. -->
@@ -135,11 +135,17 @@
         <version>${parsson.version}</version>
         <scope>test</scope>
       </dependency>
+      <!--
+        JUnit 6 : BOM importé, pour une seule version sur toute la plateforme. archunit-junit5 1.5.1 tire
+        junit-platform-engine 1.14.4 (archunit-junit5-engine-api) ; sans le BOM, la plateforme mêlerait la ligne 1.x et
+        la ligne 6.x, que JUnit 6 a fusionnées sous une même version (jupiter, platform, vintage).
+      -->
       <dependency>
-        <groupId>org.junit.jupiter</groupId>
-        <artifactId>junit-jupiter</artifactId>
+        <groupId>org.junit</groupId>
+        <artifactId>junit-bom</artifactId>
         <version>${junit.version}</version>
-        <scope>test</scope>
+        <type>pom</type>
+        <scope>import</scope>
       </dependency>
       <dependency>
         <groupId>jakarta.platform</groupId>
@@ -196,27 +202,29 @@
     <pluginManagement>
       <plugins>
         <!--
-          Plugins liés au cycle de vie par défaut, épinglés aux versions que lie Maven 3.9.13 (poste) et 3.9.15 (runners),
-          relevées dans default-bindings.xml de maven-core et dans le super-POM de maven-model-builder. Sans version
-          ici, une mise à jour de Maven sur les runners changerait les plugins chargés sans changer les POM, donc sans
-          changer la clé du cache Maven (.github/actions/maven-cache) : le cache restauré n'aurait plus les bons plugins
-          et chaque job les retéléchargerait depuis Maven Central (échecs 429). maven-dependency-plugin sert au
-          préchargement (scripts/ci/maven-preload.sh).
+          Plugins liés au cycle de vie par défaut, tous épinglés ici. Versions de départ : celles que lie Maven 3.9.13
+          (poste) et 3.9.15 (runners), relevées dans default-bindings.xml de maven-core et dans le super-POM de
+          maven-model-builder ; depuis, Dependabot les met à jour comme les dépendances (PR #34, 18/12/2026 : versions
+          plus récentes que celles liées par Maven, ce que permet l'épinglage). Sans version ici, une mise à jour de
+          Maven sur les runners changerait les plugins chargés sans changer les POM, donc sans changer la clé du cache
+          Maven (.github/actions/maven-cache) : le cache restauré n'aurait plus les bons plugins et chaque job les
+          retéléchargerait depuis Maven Central (échecs 429). maven-dependency-plugin sert au préchargement
+          (scripts/ci/maven-preload.sh).
         -->
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-clean-plugin</artifactId>
-          <version>3.2.0</version>
+          <version>3.5.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-resources-plugin</artifactId>
-          <version>3.4.0</version>
+          <version>3.5.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-compiler-plugin</artifactId>
-          <version>3.15.0</version>
+          <version>3.16.0</version>
           <!--
             Processeur d'annotations d'Hibernate (dépôts Jakarta Data et métamodèle), seul processeur du build : chemin
             explicite, car Java 23 et plus n'exécutent plus les processeurs trouvés sur le classpath. Sans effet dans un
@@ -235,42 +243,42 @@
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-jar-plugin</artifactId>
-          <version>3.5.0</version>
+          <version>3.5.1</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-install-plugin</artifactId>
-          <version>3.1.4</version>
+          <version>3.2.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-deploy-plugin</artifactId>
-          <version>3.1.4</version>
+          <version>3.2.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-site-plugin</artifactId>
-          <version>3.12.1</version>
+          <version>3.22.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-dependency-plugin</artifactId>
-          <version>3.7.0</version>
+          <version>3.11.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
-          <version>3.5.2</version>
+          <version>3.6.1</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-war-plugin</artifactId>
-          <version>3.4.0</version>
+          <version>3.5.1</version>
         </plugin>
         <plugin>
           <groupId>org.codehaus.mojo</groupId>
           <artifactId>exec-maven-plugin</artifactId>
-          <version>3.5.0</version>
+          <version>3.8.0</version>
           <!--
             Les bancs se lancent dans le réacteur, sans installation : « -pl api -am … exec:java@attack-bench ».
             Maven exécute alors exec:java dans chaque module du réacteur (parent, core, api) : il est sauté partout

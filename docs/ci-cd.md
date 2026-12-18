@@ -10,6 +10,7 @@ flowchart LR
         mcache["cache Maven<br/>préchargement, seul job<br/>qui enregistre le cache"]
         build["build<br/>clean verify : tests, ArchUnit,<br/>vecteurs NIST, puis tag memory"]
         fournis["fournis<br/>check-fournis.sh"]
+        hwf["Hibernate aligné sur WildFly<br/>check-hibernate-wildfly.sh"]
         gitleaks["gitleaks<br/>tout l'historique"]
         codeql["CodeQL<br/>security-extended"]
         depr["dependency-review<br/>(PR seulement)"]
@@ -26,7 +27,7 @@ flowchart LR
     PR["pull request interne<br/>(jamais un fork)"] --> dev
 
     subgraph CD["cd.yml"]
-        dev["deploy-dev (runner)<br/>install-wildfly.sh dev<br/>deploy.sh dev + test de fumée<br/>banc de charge, ZAP baseline"]
+        dev["deploy-dev (runner)<br/>install-wildfly.sh dev<br/>contrôle Hibernate/WildFly<br/>deploy.sh dev + test de fumée<br/>banc de charge, ZAP baseline"]
         prod["deploy-prod<br/>environnement prod : approbation<br/>NSG ouvert juste à temps, SSH<br/>releases/&lt;sha&gt;, deploy.sh prod,<br/>test de fumée public, retour arrière"]
         dev -- "WAR testés (artefact wars)<br/>en attente d'approbation" --> prod
     end
@@ -48,6 +49,7 @@ flowchart LR
 | Migrations de base immuables : une migration publiée sur `main` ne change plus, n'est ni supprimée ni renommée ; noms `V<n>__<description>.sql`, versions uniques, nouvelle version au-dessus de la dernière publiée | `migrations-immuables` (« migrations immuables ») : `scripts/ci/check-migrations-immutable.sh` contre `main` (pull request) ou le commit d'avant le push (`main`) | oui ; à ajouter aux checks requis |
 | Workflows GitHub Actions valides | `actionlint` (binaire officiel `rhysd/actionlint` 1.7.12, somme SHA-256 épinglée dans `ci.yml` ; analyse aussi les blocs `run:` avec ShellCheck) | oui |
 | Scripts de base fournis intacts | `fournis` (`scripts/check-fournis.sh`, sommes SHA-256 de `scripts/wildfly/fournis/`) | oui |
+| Hibernate ORM du build (`hibernate-core` « provided », `hibernate-processor`) égal à celui que WildFly charge à l'exécution (module `org.hibernate`) ; Dependabot ignore `org.hibernate.orm` | `hibernate-wildfly` (« Hibernate aligné sur WildFly ») : `scripts/ci/check-hibernate-wildfly.sh` sur l'archive épinglée (cache, somme SHA-256 vérifiée) ; `deploy-dev` : le même script sur l'installation réelle, après `install-wildfly.sh dev` | oui ; à ajouter aux checks requis |
 | Banc de robustesse (SEC-D04) : JPEG Q75 en 8 et 12 bits, redimensionnement 75 %, attribution, PSNR, faux positifs | `attack-bench` (`AttackBench`, artefact `banc-attaques`, rapport dans le résumé) | oui : vrai destinataire accusé dans toutes les copies de chaque scénario, faux positifs ≤ 1 %, PSNR ≥ 40 dB ; bits F < 95 % : avertissement seulement |
 | Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées, cache `actions/cache` indexé par la SHA-256 de `docs/CORPUS.md`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui : téléchargement, tests, critères 1 à 6 du banc (critère 6 bloquant depuis le prompt 12) |
 | Schéma PostgreSQL du journal d'audit (SEC09) : ajout seul, garde-fou `DELETE`, droits, vecteurs de hash communs avec `AuditChain.java` | `audit-schema` : service `postgres:18`, `middleware/api/db/test/run.sh` | oui (le job échoue) ; pas encore un check requis |
@@ -86,8 +88,8 @@ exige avant de lire `skip`), et seul api le réactive.
   intacts`, `revue des dépendances (PR)`, `banc de robustesse (attribution, PSNR, faux positifs)` et `corpus réel
   (lecture, marquage, copie)` (relevé par l'API GitHub le 01/12/2026 ; le relevé du 29/11/2026 n'avait pas encore
   `corpus réel`). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont produits par
-  l'événement `pull_request`, comme avant. `actionlint`, `schéma du journal d'audit (PostgreSQL 18)` et `iam (PostgreSQL)` ne
-  sont pas des checks requis. `cache Maven (préchargement)` non plus, mais `build` en dépend : s'il échoue, `build` ne
+  l'événement `pull_request`, comme avant. `actionlint`, `schéma du journal d'audit (PostgreSQL 18)`, `iam (PostgreSQL)` et
+  `Hibernate aligné sur WildFly` ne sont pas des checks requis. `cache Maven (préchargement)` non plus, mais `build` en dépend : s'il échoue, `build` ne
   s'exécute pas et le check requis reste rouge.
 - **`deploy-dev`** (`cd.yml`, job « dev (runner, ports 80/443) ») : après `workflow_run` du workflow CI réussi sur
   un push vers `main`, et sur chaque `pull_request` **interne** (condition
@@ -135,11 +137,12 @@ nombre de requêtes sans affaiblir l'intégrité des artefacts.
   le job ; aucun téléchargement depuis Maven Central n'a lieu pendant les tests. Seule exception : `sbom`, car
   `cyclonedx:makeAggregateBom` refuse le mode hors ligne (« Goal requires online mode ») ; le préchargement l'a déjà
   exécuté, donc rien n'est téléchargé.
-- **Versions de plugins épinglées** (`pluginManagement` de `middleware/pom.xml`) : `clean` 3.2.0, `resources` 3.4.0,
-  `compiler` 3.15.0, `jar` 3.5.0, `install` et `deploy` 3.1.4, `site` 3.12.1, `dependency` 3.7.0. Ce sont les
-  versions que lient Maven 3.9.13 (poste) et 3.9.15 (runners), relevées dans `default-bindings.xml` de `maven-core` et
-  dans le super-POM de `maven-model-builder`. Sans elles, une mise à jour de Maven sur les runners changerait les plugins
-  utilisés sans changer la clé du cache. `surefire`, `war`, `exec` et `cyclonedx` étaient déjà épinglés.
+- **Versions de plugins épinglées** (`pluginManagement` de `middleware/pom.xml`) : `clean` 3.5.0, `resources` 3.5.0,
+  `compiler` 3.16.0, `jar` 3.5.1, `install` et `deploy` 3.2.0, `site` 3.22.0, `dependency` 3.11.0, `surefire` 3.6.1,
+  `war` 3.5.1, `exec` 3.8.0, `cyclonedx` 2.9.3. Versions de départ : celles que lient Maven 3.9.13 (poste) et 3.9.15
+  (runners), relevées dans `default-bindings.xml` de `maven-core` et dans le super-POM de `maven-model-builder` ; depuis
+  le 18/12/2026 (PR Dependabot #34), Dependabot les tient à jour comme les dépendances. Sans épinglage, une mise à jour
+  de Maven sur les runners changerait les plugins utilisés sans changer la clé du cache.
 - **Réessais** (`middleware/.mvn/maven.config`) :
   - `-Daether.connector.http.retryHandler.count=8` (défaut 3) ;
   - `-Daether.connector.http.retryHandler.serviceUnavailable=429,500,502,503,504` (défaut `429,503`) ;
@@ -166,7 +169,17 @@ nombre de requêtes sans affaiblir l'intégrité des artefacts.
   est faux : sous `middleware/`, le build échoue ; hors du projet (politique par défaut), il se poursuit et le jar est
   installé dans `~/.m2`.
 - **Dependabot** : mises à jour de version regroupées en une PR par écosystème et par semaine, au plus 3 ouvertes ;
-  les mises à jour de sécurité restent des PR immédiates et séparées (`applies-to: version-updates`).
+  les mises à jour de sécurité restent des PR immédiates et séparées (`applies-to: version-updates`). Exception :
+  `org.hibernate.orm:*` est ignoré (`ignore` de `.github/dependabot.yml`). Hibernate ORM est le module `org.hibernate`
+  de WildFly : `hibernate.version` de `middleware/pom.xml` suit la version de WildFly épinglée dans
+  `scripts/wildfly/versions.properties` (WildFly 42.0.0.Final : 7.4.13.Final), pas les publications d'Hibernate. La PR
+  #34 proposait 7.4.18.Final : le build aurait compilé et généré les dépôts Jakarta Data contre une version que WildFly
+  ne charge pas. Pour changer d'Hibernate, changer de WildFly (`versions.properties`) et `hibernate.version` dans le
+  même commit ; le job `hibernate-wildfly` (« Hibernate aligné sur WildFly ») échoue sur tout écart.
+- **JUnit 6** : `junit-bom` importé dans `middleware/pom.xml` (JUnit 6.1.3). `archunit-junit5` 1.5.1 tire
+  `junit-platform-engine` 1.14.4 ; le BOM aligne toute la plateforme sur 6.1.3. Vérifié le 18/12/2026 : mêmes nombres
+  de tests qu'avec JUnit 5.11.4, classe par classe (règles ArchUnit comprises) : db 22 (1 sauté), core 262, api 529,
+  iam 155, groupe `postgres` 37.
 
 **Emplacement de `maven.config`.** Le script `mvn` de Maven 3.9 part du dossier du POM donné par `-f` (sinon du
 dossier courant) et remonte jusqu'au premier dossier qui contient `.mvn/`. Vérifié avec Maven 3.9.13 (script `bin/mvn`
@@ -290,8 +303,9 @@ Settings › Branches › Add branch ruleset (ou « branch protection rule ») s
    `gitleaks (secrets dans tout l'historique)`, `CodeQL (Java)`, `revue des dépendances (PR)`, `SBOM CycloneDX`,
    `ShellCheck`, `banc de robustesse (attribution, PSNR, faux positifs)`, `corpus réel (lecture, marquage, copie)` (les
    neuf contextes du ruleset `protection-main` au 01/12/2026) ; cocher « Require branches to be up to date ».
-   `actionlint`, `schéma du journal d'audit (PostgreSQL 18)` et `iam (PostgreSQL)` ne sont pas requis aujourd'hui : les ajouter au ruleset
-   (réglage GitHub, hors dépôt) est recommandé, les deux derniers une fois leur job stable sur `main`.
+   `actionlint`, `schéma du journal d'audit (PostgreSQL 18)`, `iam (PostgreSQL)` et `Hibernate aligné sur WildFly` ne sont pas requis
+   aujourd'hui : les ajouter au ruleset (réglage GitHub, hors dépôt) est recommandé, les trois derniers une fois leur job
+   stable sur `main`.
 3. Block force pushes ; Restrict deletions ; Require linear history (facultatif).
 4. Settings › Code security : activer Dependabot alerts et Dependabot security updates (cette dernière est
    **désactivée** au 27/11/2026 d'après l'API GitHub) ; Secret scanning et Push protection sont déjà actifs.

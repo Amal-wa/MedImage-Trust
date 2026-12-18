@@ -109,6 +109,9 @@ jobs:
       - name: Installation de WildFly (somme SHA-256 vérifiée) et configuration par les .cli
         id: install
         run: bash scripts/install-wildfly.sh dev
+      - name: Hibernate du POM aligné sur le module org.hibernate du WildFly installé
+        # Même contrôle que le job « Hibernate aligné sur WildFly » de la CI, sur l'installation réelle.
+        run: bash scripts/ci/check-hibernate-wildfly.sh "$MIT_BASE/wildfly"
       - name: Déploiement et test de fumée
         id: deploy
         run: bash scripts/deploy.sh dev
