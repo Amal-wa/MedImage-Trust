@@ -127,35 +127,46 @@ pc_random_uuid() {
 
 # Appel public qui lit la base (iam, POST https://<hôte iam>/oauth/authorize), sans rien créer : demande admissible
 # (client $2, redirect_uri $3, PKCE S256 et state valides, comme la PWA), tenant inconnu tiré au hasard, identifiant et
-# mot de passe factices. iam lit les compteurs de ralentissement et le registre des tenants, puis refuse :
-#   - 400 access_denied attendu ; 429 accepté (adresse ralentie : la base a répondu aussi) ;
-#   - 503 temporarily_unavailable : base injoignable ou mot de passe du pool refusé ; 500 : erreur du serveur.
+# mot de passe factices. iam lit les compteurs de ralentissement et le registre des tenants, puis refuse. Client et
+# redirect_uri enregistrés : le refus revient par redirection 303 vers la redirect_uri (RFC 6749 §4.1.2.1) :
+#   - error=access_denied attendu ;
+#   - error=temporarily_unavailable avec Retry-After accepté (adresse ralentie : la base a répondu aussi) ;
+#   - error=temporarily_unavailable sans Retry-After : base injoignable ou mot de passe du pool refusé ;
+#   - toute autre réponse (500, redirection hors de la redirect_uri, code émis) : échec.
 # Trace laissée : un échec de connexion dans l'audit (LOGIN_FAILURE) et un compteur de ralentissement de l'adresse
 # (purgé automatiquement). Aucun tenant ni compte n'est créé. Arguments suivants : options de curl ($4…).
 pc_check_database() {
-    local issuer="$1" client="$2" redirect="$3" body code error
+    local issuer="$1" client="$2" redirect="$3" headers code location error retry
     shift 3
-    body="$(mktemp)"
-    code="$(curl -sS --max-time 20 "$@" -o "$body" -w '%{http_code}' \
+    headers="$(curl -sS --max-time 20 "$@" -o /dev/null -D - \
         --data-urlencode "response_type=code" --data-urlencode "client_id=${client}" \
         --data-urlencode "redirect_uri=${redirect}" --data-urlencode "state=smoke-$(openssl rand -hex 12)" \
         --data-urlencode "code_challenge=$(openssl rand 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')" \
         --data-urlencode "code_challenge_method=S256" --data-urlencode "tenant=$(pc_random_uuid)" \
         --data-urlencode "username=smoke-test" --data-urlencode "password=$(openssl rand -hex 16)" \
-        "${issuer}/oauth/authorize" 2>/dev/null)" || code="000"
-    error="$(grep -o '"error":"[a-z_]*"' "$body" | head -n 1 || true)"
-    rm -f "$body"
-    case "$code" in
-        400)
-            [[ "$error" == '"error":"access_denied"' ]] \
-                || { echo "${issuer}/oauth/authorize : 400 ${error:-sans code} au lieu de access_denied"; return 1; }
-            echo "${issuer}/oauth/authorize (tenant inconnu) → 400 access_denied : registre des tenants et compteurs lus en base"
+        "${issuer}/oauth/authorize" 2>/dev/null | tr -d '\r')" || headers=""
+    code="$(sed -n '1s/^HTTP\/[0-9.]* \([0-9]*\).*/\1/p' <<<"$headers")"
+    location="$(grep -i -m1 '^location:' <<<"$headers" | sed 's/^[^:]*: *//' || true)"
+    retry="$(grep -i -m1 '^retry-after:' <<<"$headers" || true)"
+    error="$(grep -o '[?&]error=[a-z_]*' <<<"$location" | head -n 1 | sed 's/^.error=//' || true)"
+    if [[ "$code" != "303" || "$location" != "${redirect}?"* ]] || grep -q '[?&]code=' <<<"$location"; then
+        echo "${issuer}/oauth/authorize répond ${code:-000} (Location : ${location:-absente}) au lieu d'une redirection d'erreur vers ${redirect}"
+        return 1
+    fi
+    case "$error" in
+        access_denied)
+            echo "${issuer}/oauth/authorize (tenant inconnu) → 303 error=access_denied : registre des tenants et compteurs lus en base"
             ;;
-        429)
-            echo "${issuer}/oauth/authorize → 429 (adresse ralentie) : compteurs lus en base"
+        temporarily_unavailable)
+            if [[ -n "$retry" ]]; then
+                echo "${issuer}/oauth/authorize → 303 error=temporarily_unavailable avec Retry-After (adresse ralentie) : compteurs lus en base"
+            else
+                echo "${issuer}/oauth/authorize → 303 error=temporarily_unavailable sans Retry-After : base injoignable ou mot de passe refusé"
+                return 1
+            fi
             ;;
         *)
-            echo "${issuer}/oauth/authorize répond ${code} ${error} au lieu de 400 access_denied (503 : base injoignable ou mot de passe refusé)"
+            echo "${issuer}/oauth/authorize → 303 error=${error:-absent} au lieu de access_denied"
             return 1
             ;;
     esac

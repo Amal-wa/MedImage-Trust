@@ -181,7 +181,16 @@ gh variable set AZURE_TENANT_ID       --env prod --body "<tenant>"
 gh variable set AZURE_SUBSCRIPTION_ID --env prod --body "<abonnement>"
 gh variable set AZURE_RESOURCE_GROUP  --env prod --body "<rg>"
 gh variable set AZURE_NSG_NAME        --env prod --body "<nom du NSG>"
+gh variable set MIT_ETABLISSEMENTS    --env prod --body '[{"id":"<uuid du tenant>","libelle":"<nom affiché>"}]'
 ```
+
+`MIT_ETABLISSEMENTS` : établissements proposés à l'écran de connexion de la PWA (un par tenant actif). `id` est
+l'identifiant du tenant affiché par `create-first-admin.sh` ou `create-account.sh --create-tenant` ; `libelle` est le
+nom montré (1 à 120 caractères). JSON d'un tableau de 1 à 500 entrées, chaque `id` unique, en UUID canonique en
+minuscules. `deploy-prod` le valide puis le livre ; `deploy.sh` le publie en `https://www.<domaine>/etablissements.json`
+et le test de fumée vérifie qu'il est servi tel quel. Tant que la variable manque, `deploy-prod` s'arrête avec
+« prod non configurée » (aucun déploiement). Après la création d'un nouveau tenant, mettre la variable à jour puis
+relancer `deploy-prod`.
 
 `PROD_HOST` doit être écrit exactement comme le premier champ de `PROD_KNOWN_HOSTS`. `PROD_USER` est une
 **variable** (un secret `deploy` serait masqué partout dans les journaux) : si un ancien secret du même nom existe,

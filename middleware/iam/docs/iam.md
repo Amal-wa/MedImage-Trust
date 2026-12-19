@@ -50,7 +50,7 @@ sur l'hôte d'api ni sur le domaine nu, et api ne répond pas sur l'hôte d'iam 
 
 | Méthode et chemin | Accès | Rôle |
 |---|---|---|
-| `POST /oauth/authorize` | `@PermitAll` | `tenant` (identifiant du tenant, UUID canonique en minuscules), identifiant, `password` (sous TLS), `totp` ou `recovery_code`, `client_id`, `redirect_uri` (égalité exacte), `state`, `code_challenge`, `code_challenge_method=S256` ; 303 vers la `redirect_uri` avec `code`, `state` et `iss` (RFC 9207) |
+| `POST /oauth/authorize` | `@PermitAll` | `tenant` (identifiant du tenant, UUID canonique en minuscules), identifiant, `password` (sous TLS), `totp` ou `recovery_code`, `client_id`, `redirect_uri` (égalité exacte), `state`, `code_challenge`, `code_challenge_method=S256` ; 303 vers la `redirect_uri` avec `code`, `state` et `iss` (RFC 9207) ; refus : 303 vers la même `redirect_uri` avec `error`, `state` et `iss` (voir « Erreurs ») |
 | `POST /oauth/token` | `@PermitAll` | `authorization_code` (PKCE) ; `refresh_token` (cookie `__Host-mit-refresh`, `Origin` de la liste blanche) ; tout autre `grant_type` : `unsupported_grant_type` |
 | `POST /oauth/revoke` (RFC 7009), `POST /logout` | `@PermitAll`, `Origin` exigée | révoquent le `jti` présenté et la famille de rafraîchissement, effacent les deux cookies, émettent `TOKEN_REVOKED` (chaîne : `LOGOUT`) |
 | `POST /reauth` | `@RolesAllowed` | mot de passe et TOTP ; nouveau jeton, `auth_time` à jour ; l'ancien est révoqué |
@@ -58,9 +58,29 @@ sur l'hôte d'api ni sur le domaine nu, et api ne répond pas sur l'hôte d'iam 
 | `GET /.well-known/jwks.json` | `@PermitAll` | clés publiées (`JwkSet` de core), `Cache-Control: public, max-age=300` |
 | `GET /.well-known/oauth-authorization-server` | `@PermitAll` | RFC 8414, seulement ce qui est pris en charge |
 
-Erreurs : `{"error":"<code>"}` (RFC 6749 §5.2), jamais de description ; `Cache-Control: no-store`. Identification
-refusée, pour toute cause (tenant absent, inconnu, suspendu ou mal formé compris) : `400 {"error":"access_denied"}`,
-mêmes en-têtes, même corps.
+Erreurs : `{"error":"<code>"}` (RFC 6749 §5.2), jamais de description ; `Cache-Control: no-store`.
+
+`/oauth/authorize` (RFC 6749 §4.1.2.1) : quand `client_id` et `redirect_uri` sont enregistrés, tout refus revient au
+client par **redirection 303** vers la `redirect_uri` de la configuration, avec `error`, `state` (repris seulement
+s'il est bien formé) et `iss`, sans corps, avec `Cache-Control: no-store` et `Referrer-Policy: no-referrer` :
+
+- identification refusée, pour toute cause (identifiant, mot de passe, TOTP ou code de secours faux, compte en
+  attente, tenant absent, inconnu, suspendu ou mal formé) : `error=access_denied`, même `Location` et mêmes en-têtes
+  à `state` égal, un seul Argon2id (même temps de réponse) ;
+- `response_type`, PKCE ou `state` invalides : `error=invalid_request` ;
+- adresse ralentie : `error=temporarily_unavailable` avec `Retry-After` ; journal, base ou clés indisponibles :
+  `error=temporarily_unavailable` sans `Retry-After`.
+
+`client_id` ou `redirect_uri` non enregistrés : aucune redirection, `400 {"error":"invalid_request"}` affiché par
+iam. Paramètre en double : même réponse JSON, avant toute vérification.
+
+Origines permises (`medimage.iam.allowed-origins`, contrôle anti-CSRF du rafraîchissement, de `/oauth/revoke` et de
+`/logout`) : `https://www.<domaine>` seulement, l'origine de la PWA, comme le CORS de `scripts/wildfly/cors.cli`.
+Toute autre origine, `https://admin.<domaine>` comprise, reçoit `403`. **Une origine admin sera ajoutée avec
+l'interface d'administration** (hôte `admin.<domaine>`, aujourd'hui une page de remplacement) : dans
+`dev.properties`, `prod.properties` et, si elle appelle api ou iam, dans `cors.cli`. `iam-properties.cli` remplace la
+valeur d'une propriété déjà présente ; `deploy.sh` le réapplique et vérifie qu'un rafraîchissement depuis
+`admin.<domaine>` est refusé.
 
 ## Mots de passe
 
@@ -138,7 +158,8 @@ zéro au succès. **Tous les compteurs sont en base**, partagés par toutes les 
 - par compte : colonnes `failed_count`, `failure_window_start`, `lockout_level`, `locked_until` de `account` ; un
   échec est lu sous verrou de ligne, calculé (`ThrottlePolicy.onFailure`) et écrit dans une seule transaction
   (`IamStore.recordFailure`) ;
-- par adresse IP (réponse 429 avec `Retry-After`) et par identifiant inconnu (valeur : « tenant déclaré/identifiant ») :
+- par adresse IP (refus `temporarily_unavailable` avec `Retry-After` : redirection à `/oauth/authorize`, 429 ailleurs)
+  et par identifiant inconnu (valeur : « tenant déclaré/identifiant ») :
   table `login_throttle` (`RepositoryThrottleStore`, lignes du tenant plateforme : une adresse est ralentie quel que
   soit le tenant visé), clé = **HMAC-SHA256** de `"<portée>:<valeur>"` avec la clé secrète de 256 bits
   `mit-throttle-hmac` du magasin Elytron (ni adresse ni identifiant en clair). C'est une **pseudonymisation par clé** :
@@ -174,8 +195,8 @@ injoignable : la connexion est refusée (échec fermé).
 - Décision à refus par défaut (`LoginService.decide`, `OAuthService` : `CodeDecision`, `TokenDecision`) : tous les
   contrôles sont faits, sans retour anticipé qui en saute un ; le code ou les jetons ne sont émis qu'après un accord.
   À `/oauth/authorize`, la connexion est vérifiée même si le client, la `redirect_uri` ou PKCE sont invalides
-  (Argon2id une fois, second facteur non consommé, refus `invalid_request`) ; la redirection part de la
-  `redirect_uri` de la configuration. À `/oauth/token`, un code ou un jeton de rafraîchissement qui se déchiffre est
+  (Argon2id une fois, second facteur non consommé, refus `invalid_request`) ; la redirection (code ou erreur) part
+  de la `redirect_uri` de la configuration, jamais de la valeur reçue. À `/oauth/token`, un code ou un jeton de rafraîchissement qui se déchiffre est
   toujours consommé : un essai faux le rend inutilisable ; un jeton de rafraîchissement présenté avec un autre
   client (ou sans client) révoque sa famille. Un code présenté avec un autre client ou une autre `redirect_uri` ne
   se déchiffre pas (assertion implicite) : il est refusé sans être consommé, et reste utilisable par le client
@@ -469,9 +490,11 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `RecordKeyRotationTest` | événement `KEY_ROTATION` (acteur, ressource, motif) ; audit impossible : exception ; copie du magasin vérifiée ; options et fichier du mot de passe |
 | `MigrateKeyStoreTest` | magasin ancien format : 503 ; migration (clé symétrique et clé HMAC, un `KEY_ROTATION` par clé, clés de signature et du TOTP inchangées) ; 303 puis 200 ; seconde exécution : fichier identique, aucun événement ; audit impossible : magasin inchangé ; seule la clé manquante ajoutée |
 | `WebXmlTest` | filtre de rôles RESTEasy ; filtre sans session sur `/*`, configuration de session minimale |
-| `EndToEndTest` | chaîne complète et tous les refus génériques ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
+| `EndToEndTest` | chaîne complète et tous les refus génériques (redirection avec `error`, `state` fixe : réponses identiques) ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
+| `AllowedOriginsTest` | `dev.properties` et `prod.properties` (MIT_DOMAIN remplacé) : `medimage.iam.allowed-origins` vaut exactement `https://www.<domaine>` ; www permise ; admin, domaine nu, api, iam, `http://www` et un suffixe étranger refusés par le contrôle d'origine ; `iam-properties.cli` remplace une valeur déjà présente |
+| `AuthorizeErrorRedirectTest` | refus de `/oauth/authorize` : redirection vers la `redirect_uri` enregistrée (y compris la seconde) avec `error=access_denied`, le `state` et `iss`, sans code ni cache ; `client_id` ou `redirect_uri` non enregistrés : JSON sans redirection ; `state` mal formé jamais repris ; mot de passe faux, TOTP faux, compte inconnu, tenant inconnu, tenant suspendu : même réponse, un Argon2id chacun |
 | `BypassAttemptsTest` | une méthode par alerte CodeQL `java/user-controlled-bypass` de la PR #27 : paramètres absents, vides, en double, autre casse, compte inconnu ou en attente, second facteur absent, code, verifier, `redirect_uri`, client et cookie modifiés : aucun code ni jeton ; TOTP non consommé par une requête invalide ; code et jeton consommés par un essai faux |
-| `TenantIsolationTest` | tenant absent, inconnu, suspendu, plateforme, « default » ou mal formé : même refus qu'un mauvais mot de passe (statut, corps, en-têtes), un Argon2id, aucun code ; compte de A déclarant B refusé ; même identifiant dans deux tenants, chacun son `tid` ; jeton de A sur une ressource de B : 404 ; déconnexion et rejeu de famille dans A sans effet sur B ; tenant suspendu : rafraîchissement refusé |
+| `TenantIsolationTest` | tenant absent, inconnu, suspendu, plateforme, « default » ou mal formé : même refus qu'un mauvais mot de passe (statut, en-têtes dont `Location`), un Argon2id, aucun code ; compte de A déclarant B refusé ; même identifiant dans deux tenants, chacun son `tid` ; jeton de A sur une ressource de B : 404 ; déconnexion et rejeu de famille dans A sans effet sur B ; tenant suspendu : rafraîchissement refusé |
 | `PostgresRepositoriesTest` (groupe `postgres`) | dépôts Jakarta Data sur PostgreSQL 18 réel, avec les comptes de chaque rôle : isolation des tenants (même identifiant dans deux tenants, compte de A introuvable depuis B, sécurité au niveau des lignes seule avec le rôle d'iam), droits, anti-rejeu TOTP concurrent, usage unique d'un `jti` (8 inscriptions simultanées, une seule réussie), compteurs de ralentissement atomiques (8 échecs simultanés, compte et adresse, deux magasins), purge, révocation, audit chaîné ; parcours `/oauth` puis `/logout` vu par api |
 | `PostgresInterchangeabilityTest` (groupe `postgres`) | deux assemblages complets sur la même base (deux unités de persistance) et le même PKCS#12 (deux lecteurs) : code, rafraîchissement, rejeu et compteurs partagés |
 | `SchemaValidationTest` (groupe `postgres`) | unités `iam` et `revocation` validées contre le schéma SQL (`validate`) ; une entité fautive fait échouer la validation |
@@ -507,7 +530,8 @@ sécurité au niveau des lignes, identifiant unique par tenant, purge par tenant
   (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas tournée : la changer remettrait les compteurs à zéro.
 - L'alerte au 20e échec en 1 h (A1B) est calculée par le moteur d'alertes d'api, en mémoire : les échecs écrits par
   iam dans `audit_log` ne l'alimentent pas encore (persistance de la chaîne d'api au prompt 14).
-- Pas de page de connexion : la PWA (ou une page d'iam à venir) poste vers `/oauth/authorize`, avec `tenant`.
+- Pas de page de connexion : la PWA (ou une page d'iam à venir) poste vers `/oauth/authorize`, avec `tenant` et le
+  mot de passe tel que saisi (revue de la PWA, F-M3 reporté).
 - Multi-tenant **non vérifié sur un serveur réel** : `@TenantId` avec `StatelessSession` et le réglage
   `medimage.tenant_id` posé par transaction sont testés hors serveur (transactions locales, PostgreSQL 18), pas sous
   JTA dans WildFly.

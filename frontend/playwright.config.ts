@@ -12,9 +12,16 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
   timeout: 60_000,
-  use: { ...devices['Desktop Chrome'], locale: 'fr-FR', trace: 'retain-on-failure' },
+  // PW_CHANNEL (facultatif) : navigateur installé sur le poste (chrome, msedge) au lieu du Chromium de Playwright.
+  use: {
+    ...devices['Desktop Chrome'],
+    ...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {}),
+    locale: 'fr-FR',
+    trace: 'retain-on-failure',
+  },
   projects: [
     { name: 'mock', testIgnore: /service-worker/, use: { baseURL: 'http://localhost:4174' } },
+    // Build de production : service worker, Trusted Types, établissements (sans mocks).
     { name: 'production', testMatch: /service-worker/, use: { baseURL: 'http://localhost:4173' } },
   ],
   webServer: [

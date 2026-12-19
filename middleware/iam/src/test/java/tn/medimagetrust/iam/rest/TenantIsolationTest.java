@@ -95,10 +95,13 @@ class TenantIsolationTest {
         return Base64Url.encode(b);
     }
 
+    /** {@code state} fixe : à {@code state} égal, tous les refus doivent donner la même redirection. */
+    private static final String STATE = "etat-de-test-0123456789";
+
     /** {@code /oauth/authorize} ; {@code tenant} nul : paramètre absent. */
     private Response authorize(String tenant, String login, String password, String totp, String verifier) {
         MultivaluedMap<String, String> form = TestSupport.form("response_type", "code", "client_id",
-                IamFixture.CLIENT_ID, "redirect_uri", IamFixture.REDIRECT, "state", "etat-" + UUID.randomUUID(),
+                IamFixture.CLIENT_ID, "redirect_uri", IamFixture.REDIRECT, "state", STATE,
                 "code_challenge", Pkce.challengeOf(verifier), "code_challenge_method", "S256", "tenant", tenant,
                 "username", login, "password", password, "totp", totp);
         return oauth.authorize(form, TestSupport.connection(freshIp()));
@@ -208,7 +211,7 @@ class TenantIsolationTest {
         Response reference = authorize(tenantA.toString(), aliceA.login(), f.randomPasswordText(), "000000",
                 verifier());
         assertEquals(before + 1, f.hasher.computations());
-        assertEquals("{\"error\":\"access_denied\"}", reference.getEntity());
+        assertEquals("access_denied", TestSupport.authorizeError(reference));
 
         Map<String, Response> cases = new LinkedHashMap<>();
         cases.put("tenant absent", authorize(null, aliceA, verifier()));

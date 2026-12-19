@@ -13,7 +13,9 @@
 #      $MIT_BASE/iam (700/600, hors dépôt), créés s'ils n'existent pas ; module du pilote PostgreSQL vérifié ;
 #      magasin existant d'un format antérieur complété par wildfly/iam-migrate-keys.sh (idempotent, audité) ;
 #   4. démarre WildFly, puis applique dans l'ordre tls.cli, limits.cli, default-host.cli, add-host.cli (admin),
-#      hsts.cli, add-api.cli (hôtes api.<domaine> et iam.<domaine>), api-properties.cli,
+#      hsts.cli, frontend/security/www-headers.<env>.cli (en-têtes de la PWA sur www ; prod : @MIT_DOMAIN@ remplacé),
+#      add-api.cli (hôtes api.<domaine> et iam.<domaine>), cors.cli (origine https://www.<domaine> seulement sur api
+#      et iam, en-têtes de l'upload et de la PWA), api-properties.cli,
 #      iam-datasources.cli (prod : iam-datasources-prod.cli, si le magasin d'identifiants de
 #      scripts/prod/bootstrap-postgres.sh existe), iam-keys.cli, iam-properties.cli, avec --properties=<env>.properties ;
 #   5. prod : arrête l'instance lancée par nohup et confie WildFly au service systemd medimage-wildfly.

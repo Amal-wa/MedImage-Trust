@@ -53,6 +53,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -306,19 +307,21 @@ class PostgresInterchangeabilityTest {
     }
 
     @Test
-    @DisplayName("Compteurs partagés : 5 échecs depuis une adresse, alternés A/B → 429 sur l'une et l'autre")
+    @DisplayName("Compteurs partagés : 5 échecs depuis une adresse, alternés A/B → ralentissement sur l'une et l'autre")
     void sharedThrottle() {
         String ip = "203.0.113." + (1 + RANDOM.nextInt(250));
         for (int i = 0; i < 5; i++) {
             Instance inst = i % 2 == 0 ? a : b;
             Response r = inst.oauth().authorize(authorizeForm("inconnu-" + i, "mauvais-" + UUID.randomUUID(),
                     "000000", verifier()), TestSupport.connection(ip));
-            assertEquals(400, r.getStatus());
+            assertEquals("access_denied", TestSupport.authorizeError(r, REDIRECT));
         }
         for (Instance inst : new Instance[] {a, b}) {
             Response r = inst.oauth().authorize(authorizeForm("inconnu-x", "mauvais", "000000", verifier()),
                     TestSupport.connection(ip));
-            assertEquals(429, r.getStatus(), "compteur par adresse partagé");
+            assertEquals("temporarily_unavailable", TestSupport.authorizeError(r, REDIRECT),
+                    "compteur par adresse partagé");
+            assertNotNull(r.getHeaderString("Retry-After"), "délai du ralentissement");
         }
     }
 }

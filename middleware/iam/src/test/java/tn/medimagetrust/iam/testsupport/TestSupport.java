@@ -4,12 +4,16 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.TokenRevocationList;
 import tn.medimagetrust.common.security.UsedTokenList;
 
 import java.lang.reflect.Proxy;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -164,5 +168,55 @@ public final class TestSupport {
                     case "equals" -> p == a[0];
                     default -> throw new UnsupportedOperationException(m.getName());
                 });
+    }
+    /** Valeur décodée d'un paramètre de la requête de l'en-tête {@code Location} ; null s'il est absent. */
+    public static String locationParam(Response r, String name) {
+        String location = r.getHeaderString("Location");
+        String query = location == null ? null : URI.create(location).getRawQuery();
+        if (query == null) {
+            return null;
+        }
+        String value = null;
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            String key = URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq), StandardCharsets.UTF_8);
+            if (key.equals(name)) {
+                if (value != null) {
+                    throw new AssertionError("paramètre " + name + " en double dans Location");
+                }
+                value = eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+            }
+        }
+        return value;
+    }
+
+    /**
+     * Refus de {@code /oauth/authorize} renvoyé au client (RFC 6749 §4.1.2.1) : 303 vers la {@code redirect_uri}
+     * donnée, avec {@code error} et {@code iss}, jamais de {@code code}. Renvoie la valeur de {@code error}.
+     */
+    public static String authorizeError(Response r, String redirect) {
+        if (r.getStatus() != 303) {
+            throw new AssertionError("redirection d'erreur attendue, reçu " + r.getStatus() + " " + r.getEntity());
+        }
+        String location = r.getHeaderString("Location");
+        if (location == null || !location.startsWith(redirect + "?")) {
+            throw new AssertionError("redirection hors de la redirect_uri enregistrée : " + location);
+        }
+        if (locationParam(r, "code") != null) {
+            throw new AssertionError("code émis dans un refus");
+        }
+        if (locationParam(r, "iss") == null) {
+            throw new AssertionError("iss absent (RFC 9207)");
+        }
+        String error = locationParam(r, "error");
+        if (error == null) {
+            throw new AssertionError("error absent de la redirection");
+        }
+        return error;
+    }
+
+    /** {@link #authorizeError(Response, String)} pour la {@code redirect_uri} de {@link IamFixture}. */
+    public static String authorizeError(Response r) {
+        return authorizeError(r, IamFixture.REDIRECT);
     }
 }

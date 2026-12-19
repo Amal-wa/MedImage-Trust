@@ -185,7 +185,7 @@ obligatoire absente ou invalide rend toute opération OAuth indisponible (503), 
 |---|---|---|---|
 | `medimage.iam.client-id` | identifiant du client PWA (client public, PKCE obligatoire) | obligatoire | `medimage-pwa` |
 | `medimage.iam.redirect-uris` | liste **exacte** des `redirect_uri` (virgules, `https`, sans fragment ni joker) | obligatoire | `https://www.medimage.localhost/connexion/retour` |
-| `medimage.iam.allowed-origins` | origines permises (`Origin`) pour `/oauth/token` en rafraîchissement, `/oauth/revoke`, `/logout` | obligatoire | `https://www.medimage.localhost,https://admin.medimage.localhost` |
+| `medimage.iam.allowed-origins` | origines permises (`Origin`) pour `/oauth/token` en rafraîchissement, `/oauth/revoke`, `/logout` | obligatoire | `https://www.medimage.localhost` (origine de la PWA seulement ; une origine admin sera ajoutée avec l'interface d'administration) |
 | `medimage.iam.cookie-domain` | attribut `Domain` du cookie `__Secure-Fgp` (domaine commun à iam et api, sans point initial) ; l'hôte de l'émetteur, des `redirect_uri` et des origines doit en faire partie | obligatoire | `medimage.localhost` |
 | `medimage.iam.access-token-ttl` | durée d'un jeton d'accès, en secondes (300 au plus) | `300` | — |
 | `medimage.iam.refresh-idle`, `medimage.iam.refresh-max` | inactivité et durée maximale d'une famille de rafraîchissement, en secondes | `900`, `28800` | — |

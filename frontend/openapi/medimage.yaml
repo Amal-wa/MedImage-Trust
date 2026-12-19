@@ -24,15 +24,15 @@ info:
       n'est pas exposé par CORS aujourd'hui ; tout autre 401 renvoie à l'écran de connexion, sans rafraîchissement ;
     - traitements d'image asynchrones avec suivi d'état (SEC-R02) : 202 + `Location`, puis GET de la ressource.
 
-    Exigences d'en-têtes CORS (hôte api) attendues par la PWA, absentes aujourd'hui de scripts/wildfly/default-host.cli
-    (écart signalé dans frontend/README.md) : `Access-Control-Allow-Headers` doit contenir `repr-digest` ;
-    `Access-Control-Expose-Headers` doit contenir `retry-after` et `x-correlation-id`.
+    En-têtes CORS des hôtes api et iam attendus par la PWA, posés par scripts/wildfly/cors.cli : origine
+    `https://www.<domaine>` seulement ; `Access-Control-Allow-Headers` contient `repr-digest` ;
+    `Access-Control-Expose-Headers` contient `retry-after`, `x-correlation-id` et `www-authenticate`.
 
     Points d'iam utilisés par la PWA (implémentés dans middleware/iam, rappelés ici pour mémoire, hôte iam) :
-    `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri),
-    `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token par cookie `__Host-mit-refresh`),
-    `POST /oauth/revoke`, `POST /reauth`. Le champ `password` porte `hex(SHA3-224(UTF-8(NFKC(mot de passe))))`
-    calculé par la PWA (SEC02) : écart avec iam, qui attend aujourd'hui le mot de passe en clair.
+    `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri avec `code`, ou avec
+    `error`, `state` et `iss` en cas de refus), `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token
+    par cookie `__Host-mit-refresh`), `POST /oauth/revoke` (jeton présenté et cookie de rafraîchissement),
+    `POST /reauth`. Le champ `password` porte le mot de passe tel que saisi, dans le corps du POST, sous TLS (SEC02).
 servers:
   - url: https://api.medimage.localhost/api
     description: développement (scripts/wildfly/dev.properties)

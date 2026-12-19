@@ -28,7 +28,10 @@ import java.util.Optional;
  *   <li>{@code POST /oauth/authorize} : {@code tenant} (identifiant du tenant, obligatoire ; absent, inconnu ou
  *       suspendu : même refus générique qu'un mauvais mot de passe), identifiant, mot de passe (en clair sous TLS),
  *       code TOTP (ou code de secours), {@code client_id}, {@code redirect_uri}, {@code state}, {@code code_challenge},
- *       {@code code_challenge_method=S256} ; 303 vers la {@code redirect_uri} avec le code.</li>
+ *       {@code code_challenge_method=S256} ; 303 vers la {@code redirect_uri} avec le code. Refus (identification,
+ *       paramètre, ralentissement, indisponibilité) : 303 vers la même {@code redirect_uri} avec {@code error},
+ *       {@code state} et {@code iss} si le client et la {@code redirect_uri} sont enregistrés (RFC 6749 §4.1.2.1) ;
+ *       sinon erreur JSON, sans redirection. Paramètre en double : erreur JSON, avant toute vérification.</li>
  *   <li>{@code POST /oauth/token} : {@code authorization_code} (PKCE) ou {@code refresh_token} (cookie
  *       {@code __Host-mit-refresh}, en-tête {@code Origin} de la liste blanche) ; tout autre {@code grant_type}
  *       est refusé.</li>
@@ -83,6 +86,8 @@ public class OAuthResource {
                 case OAuthService.AuthorizeResult.Redirect ok -> Response.seeOther(URI.create(ok.location()))
                         .header(HttpHeaders.CACHE_CONTROL, "no-store").header("Pragma", "no-cache")
                         .header("Referrer-Policy", "no-referrer").build();
+                case OAuthService.AuthorizeResult.ErrorRedirect e -> HttpSupport.errorRedirect(e.location(),
+                        e.retryAfter());
                 case OAuthService.AuthorizeResult.Error e -> HttpSupport.error(e.error());
                 case OAuthService.AuthorizeResult.Throttled t -> HttpSupport.tooManyRequests(t.retryAfter());
             };

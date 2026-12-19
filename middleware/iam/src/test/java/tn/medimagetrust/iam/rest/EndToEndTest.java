@@ -82,8 +82,14 @@ class EndToEndTest {
         return Base64Url.encode(b);
     }
 
+    /**
+     * {@code state} fixe : iam est sans état, et les refus renvoyés par redirection portent le {@code state} ; à
+     * {@code state} égal, deux refus de causes différentes doivent donner exactement la même réponse.
+     */
+    private static final String STATE = "etat-de-test-0123456789";
+
     private static String state() {
-        return "etat-" + UUID.randomUUID();
+        return STATE;
     }
 
     private Response authorize(String login, String password, String totp, String redirect, String challenge,
@@ -244,14 +250,15 @@ class EndToEndTest {
     // ----------------------------------------------------------------- PKCE, redirect_uri, codes
 
     @Test
-    @DisplayName("code_challenge_method=plain : refus générique invalid_request, sans redirection")
+    @DisplayName("code_challenge_method=plain : refus générique invalid_request renvoyé à la redirect_uri, sans code")
     void plainRefused() {
         String v = verifier();
+        int codes = f.store.authCodeCount();
         Response plain = authorize(alice.login(), alice.passwordText(), f.totpNow(alice), IamFixture.REDIRECT, v,
                 "plain", freshIp());
-        assertEquals(400, plain.getStatus());
-        assertEquals("{\"error\":\"invalid_request\"}", plain.getEntity());
-        assertNull(plain.getHeaderString("Location"));
+        assertEquals("invalid_request", TestSupport.authorizeError(plain));
+        assertEquals(STATE, TestSupport.locationParam(plain, "state"));
+        assertEquals(codes, f.store.authCodeCount(), "aucun code stocké");
     }
 
     @Test
@@ -335,7 +342,7 @@ class EndToEndTest {
         String r = cookie(t, HttpSupport.REFRESH_COOKIE);
         String access = accessToken(t);
         for (String origin : new String[] {null, "https://evil.example", "https://www.medimage.test.evil.example",
-            "http://www.medimage.test", "null"}) {
+            "http://www.medimage.test", "null", "https://admin.medimage.test"}) {
             assertEquals(403, refresh(r, origin).getStatus(), String.valueOf(origin));
             String[] h = origin == null ? new String[] {"Authorization", "Bearer " + access}
                     : new String[] {"Authorization", "Bearer " + access, "Origin", origin};
@@ -370,6 +377,7 @@ class EndToEndTest {
         assertEquals(before + 1, f.hasher.computations(), "compte inconnu : un Argon2id (entrée factice)");
         Response wrong = wrongPassword(alice.login(), freshIp());
         assertEquals(before + 2, f.hasher.computations(), "mauvais mot de passe : un Argon2id (vérification réelle)");
+        assertEquals("access_denied", TestSupport.authorizeError(wrong));
         assertEquals(unknown.getStatus(), wrong.getStatus());
         assertEquals(unknown.getEntity(), wrong.getEntity());
         assertEquals(headersOf(unknown).toString(), headersOf(wrong).toString());
@@ -425,7 +433,7 @@ class EndToEndTest {
     private void wrongPasswordOfLength(int n) {
         Response r = authorize(alice.login(), "y".repeat(n), "000000", IamFixture.REDIRECT,
                 Pkce.challengeOf(verifier()), "S256", freshIp());
-        assertEquals("{\"error\":\"access_denied\"}", r.getEntity());
+        assertEquals("access_denied", TestSupport.authorizeError(r));
     }
 
     @Test
@@ -465,14 +473,19 @@ class EndToEndTest {
     }
 
     @Test
-    @DisplayName("Par adresse : 6e échec en 5 min depuis la même IP → 429 avec Retry-After ≥ 60 s ; autre IP non bloquée")
+    @DisplayName("Par adresse : 6e échec en 5 min depuis la même IP → temporarily_unavailable renvoyé à la "
+            + "redirect_uri avec Retry-After ≥ 60 s ; autre IP non bloquée")
     void ipThrottle() {
         for (int i = 0; i < 5; i++) {
-            assertEquals(400, wrongPassword("inconnu-ip-" + i, "203.0.113.50").getStatus());
+            assertEquals("access_denied", TestSupport.authorizeError(wrongPassword("inconnu-ip-" + i,
+                    "203.0.113.50")));
         }
+        long before = f.hasher.computations();
         Response r = wrongPassword("inconnu-ip-x", "203.0.113.50");
-        assertEquals(429, r.getStatus());
+        assertEquals("temporarily_unavailable", TestSupport.authorizeError(r));
+        assertEquals(STATE, TestSupport.locationParam(r, "state"));
         assertTrue(Long.parseLong(r.getHeaderString("Retry-After")) >= 60);
+        assertEquals(before, f.hasher.computations(), "adresse ralentie : aucun Argon2id");
         assertEquals(303, authorize(alice, verifier()).getStatus(), "autre adresse, autre compte : non bloqué");
     }
 
@@ -484,8 +497,7 @@ class EndToEndTest {
                 Pkce.challengeOf(verifier()), "S256", freshIp()).getStatus());
         Response replay = authorize(alice.login(), alice.passwordText(), totp, IamFixture.REDIRECT,
                 Pkce.challengeOf(verifier()), "S256", freshIp());
-        assertEquals(400, replay.getStatus());
-        assertEquals("{\"error\":\"access_denied\"}", replay.getEntity());
+        assertEquals("access_denied", TestSupport.authorizeError(replay));
         assertTrue(f.audit.events.stream().anyMatch(e -> e.type() == AuditEventType.MFA_FAILURE));
     }
 
@@ -494,7 +506,7 @@ class EndToEndTest {
     void secondFactorMandatory() {
         Response noTotp = authorize(alice.login(), alice.passwordText(), null, IamFixture.REDIRECT,
                 Pkce.challengeOf(verifier()), "S256", freshIp());
-        assertEquals("{\"error\":\"access_denied\"}", noTotp.getEntity());
+        assertEquals("access_denied", TestSupport.authorizeError(noTotp));
         login(alice); // première connexion : TOTP confirmé
         String recovery = alice.recoveryCodes().get(3);
         MultivaluedMap<String, String> form = TestSupport.form("response_type", "code", "client_id",
@@ -503,7 +515,7 @@ class EndToEndTest {
                 "username", alice.login(), "password", alice.passwordText(), "recovery_code", recovery);
         assertEquals(303, oauth.authorize(form, TestSupport.connection(freshIp())).getStatus());
         Response again = oauth.authorize(form, TestSupport.connection(freshIp()));
-        assertEquals("{\"error\":\"access_denied\"}", again.getEntity(), "code de secours réutilisé");
+        assertEquals("access_denied", TestSupport.authorizeError(again), "code de secours réutilisé");
     }
 
     // ----------------------------------------------------------------- clés
@@ -549,11 +561,13 @@ class EndToEndTest {
     }
 
     @Test
-    @DisplayName("Audit en panne : aucune connexion accordée (503), jamais un jeton")
+    @DisplayName("Audit en panne : aucune connexion accordée (temporarily_unavailable renvoyé à la redirect_uri), "
+            + "jamais un code ni un jeton")
     void auditDown() {
         f.audit.fail = true;
+        int codes = f.store.authCodeCount();
         Response r = authorize(alice, verifier());
-        assertEquals(503, r.getStatus());
-        assertNull(r.getHeaderString("Location"));
+        assertEquals("temporarily_unavailable", TestSupport.authorizeError(r));
+        assertEquals(codes, f.store.authCodeCount(), "aucun code stocké");
     }
 }

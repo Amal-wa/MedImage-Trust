@@ -78,6 +78,30 @@ jobs:
           sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war \
             middleware/iam/target/cli-lib/*.jar middleware/db/target/db-migrate.jar \
             middleware/db/target/lib/*.jar > middleware/wars.sha256
+      - uses: actions/setup-node@v5
+        with:
+          # engines : node >= 24.15 (frontend/package.json, engine-strict=true).
+          node-version: '24'
+          check-latest: true
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build de production de la PWA (même commit ; lint, tests et e2e déjà passés en CI)
+        # deploy.sh publie frontend/dist sur www et refuse de déployer sans lui (F-M1). Dépendances sans scripts.
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > ../frontend-dist.sha256
+      - name: PWA testée en dev, pour deploy-prod
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: |
+            frontend/dist/
+            frontend-dist.sha256
+          if-no-files-found: error
+          retention-days: 30
       - name: WAR testés en dev, pour deploy-prod
         # Pas pour une PR : deploy-prod ne s'exécute jamais sur une pull request.
         if: github.event_name != 'pull_request'
@@ -216,6 +240,9 @@ jobs:
       NSG_RULE: github-runner-ssh-deploy
       NSG_PRIORITY: '310'
       MIT_DOMAIN: ${{ vars.MIT_DOMAIN }}
+      # Établissements proposés à la connexion (F-L8) : JSON [{"id":"<uuid>","libelle":"…"}], publié en
+      # /etablissements.json par deploy.sh. Absent : « prod non configurée », aucun déploiement.
+      MIT_ETABLISSEMENTS: ${{ vars.MIT_ETABLISSEMENTS }}
     steps:
       - name: Configuration de prod présente ?
         id: config
@@ -232,8 +259,8 @@ jobs:
           AZURE_NSG_NAME: ${{ vars.AZURE_NSG_NAME }}
         run: |
           missing=()
-          for name in PROD_HOST PROD_USER PROD_SSH_KEY PROD_KNOWN_HOSTS MIT_DOMAIN AZURE_CLIENT_ID AZURE_TENANT_ID \
-            AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP AZURE_NSG_NAME; do
+          for name in PROD_HOST PROD_USER PROD_SSH_KEY PROD_KNOWN_HOSTS MIT_DOMAIN MIT_ETABLISSEMENTS AZURE_CLIENT_ID \
+            AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP AZURE_NSG_NAME; do
             [[ -n "${!name}" ]] || missing+=("$name")
           done
           if (( ${#missing[@]} > 0 )); then
@@ -267,6 +294,23 @@ jobs:
       - name: Sommes SHA-256 des WAR
         if: steps.config.outputs.configured == 'true'
         run: sha256sum --check --strict middleware/wars.sha256
+      - name: PWA testée par deploy-dev
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: .
+      - name: Sommes SHA-256 de la PWA et liste des établissements de prod
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          # Chemins relatifs à frontend/ (dist/…), comme sur le serveur.
+          (cd frontend && sha256sum --check --strict ../frontend-dist.sha256)
+          # Valeur de l'environnement prod, validée avec les règles de deploy.sh (scripts/lib/common.sh).
+          printf '%s\n' "$MIT_ETABLISSEMENTS" > frontend/etablissements.json
+          # shellcheck source=/dev/null
+          source scripts/lib/common.sh
+          reason="$(validate_etablissements frontend/etablissements.json)" \
+            || { echo "::error::MIT_ETABLISSEMENTS invalide : ${reason}"; exit 1; }
       - name: Connexion à Azure (OIDC ; rôle limité aux règles du NSG de prod)
         id: azure
         if: steps.config.outputs.configured == 'true'
@@ -333,7 +377,7 @@ jobs:
           # Les variables des commandes distantes sont développées ici, côté runner, volontairement (valeurs vérifiées).
           # shellcheck disable=SC2029
           {
-            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target/cli-lib' '$d/middleware/db/target/lib' '$d/middleware/api/db/migration' '$d/middleware/iam/db/migration'"
+            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target/cli-lib' '$d/middleware/db/target/lib' '$d/middleware/api/db/migration' '$d/middleware/iam/db/migration' '$d/frontend/security'"
             scp -q -r scripts "prod:$d/"
             scp -q middleware/api/target/api-1.0.war "prod:$d/middleware/api/target/"
             scp -q middleware/iam/target/iam-1.0.war "prod:$d/middleware/iam/target/"
@@ -344,7 +388,11 @@ jobs:
             scp -q middleware/api/db/migration/*.sql "prod:$d/middleware/api/db/migration/"
             scp -q middleware/iam/db/migration/*.sql "prod:$d/middleware/iam/db/migration/"
             scp -q middleware/wars.sha256 middleware/migrations.sha256 "prod:$d/middleware/"
-            ssh prod "cd '$d' && sha256sum --check --strict middleware/wars.sha256 && sha256sum --check --strict middleware/migrations.sha256"
+            # PWA (build testé en dev), en-têtes de www (gabarit @MIT_DOMAIN@) et liste des établissements de prod.
+            scp -q -r frontend/dist "prod:$d/frontend/"
+            scp -q frontend/security/www-headers.prod.cli "prod:$d/frontend/security/"
+            scp -q frontend/etablissements.json frontend-dist.sha256 "prod:$d/frontend/"
+            ssh prod "cd '$d' && sha256sum --check --strict middleware/wars.sha256 && sha256sum --check --strict middleware/migrations.sha256 && cd frontend && sha256sum --check --strict frontend-dist.sha256"
           }
       - name: Migrations, clés d'iam, bascule et deploy.sh prod (test de fumée sur le serveur)
         id: deploy

@@ -8,7 +8,7 @@
 # Contrôles : santé (api.<domaine>, iam.<domaine>), jeu de clés et métadonnées RFC 8414 d'iam, hôtes distincts (iam
 # absent de l'hôte d'api et inversement), HSTS exact (valeur de scripts/wildfly/prod.properties) sur les cinq noms,
 # redirection HTTP vers HTTPS, TLS 1.3 négocié, TLS 1.2 refusé, chaîne de certificat, SAN, expiration, CAA, DNSSEC
-# (scripts/lib/prod-checks.sh), et un appel d'iam qui lit la base (400 access_denied attendu, jamais 500 ni 503).
+# (scripts/lib/prod-checks.sh), et un appel d'iam qui lit la base (redirection 303 avec error=access_denied attendue).
 set -euo pipefail
 
 MIT_SCRIPT="smoke-public"
@@ -124,8 +124,9 @@ sc_redirect() {
 }
 
 
-# Base de données, vue d'internet : un appel d'iam qui lit la base répond l'erreur attendue (400 access_denied),
-# jamais 500 ni 503 (pc_check_database). Client et redirect_uri : ceux de prod.properties, comme la PWA.
+# Base de données, vue d'internet : un appel d'iam qui lit la base répond l'erreur attendue (303 vers la
+# redirect_uri avec error=access_denied), jamais 500 ni une base injoignable (pc_check_database). Client et
+# redirect_uri : ceux de prod.properties, comme la PWA.
 sc_database() {
     local client redirect
     client="$(read_prop "${MIT_CLI_DIR}/prod.properties" medimage.iam.client-id)"

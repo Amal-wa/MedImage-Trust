@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiJson } from '../../src/api/client'
 import { ApiError } from '../../src/api/errors'
 import { readClaims } from '../../src/auth/claims'
-import { hashPassword, passwordLengthProblem } from '../../src/auth/password'
+import { passwordLengthProblem } from '../../src/auth/password'
 import { s256 } from '../../src/auth/pkce'
 import { ReauthCancelled, cancelReauth, isReauthOpen, resolveReauth, withRecentAuth } from '../../src/auth/reauth'
 import {
   completeLogin,
   logout,
   needsReauth,
+  purgeLocal,
   reauthenticate,
   refresh,
   restoreSession,
@@ -23,15 +24,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('T-SEC02 mot de passe haché en SHA3-224 dans le navigateur', () => {
-  it('vecteur officiel SHA3-224 de la chaîne vide', () => {
-    expect(hashPassword('')).toBe('6b4e03423667dbb73b6e15454f0eb1abd4597f9a1b078e3f5b5a6bc7')
-  })
-  it('normalise en NFKC avant de hacher (ligature ﬁ = fi)', () => {
-    expect(hashPassword('ﬁchier-secret-123')).toBe(hashPassword('fichier-secret-123'))
-    expect(hashPassword('x')).toMatch(/^[0-9a-f]{56}$/)
-  })
-  it('contrôle la longueur de 12 à 128 caractères (points de code)', () => {
+describe('T-SEC02 mot de passe envoyé tel que saisi, comme iam l’attend', () => {
+  it('contrôle la longueur de 12 à 128 caractères (points de code après NFKC)', () => {
     expect(passwordLengthProblem('court')).not.toBeNull()
     expect(passwordLengthProblem('a'.repeat(12))).toBeNull()
     expect(passwordLengthProblem('a'.repeat(129))).not.toBeNull()
@@ -45,7 +39,7 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
     )
   })
 
-  it('formulaire vers iam : PKCE S256, mot de passe haché dans le corps, jamais en clair ni dans l’URL', async () => {
+  it('formulaire vers iam : PKCE S256, state, tenant, mot de passe tel que saisi dans le corps, jamais dans l’URL', async () => {
     let action = ''
     let fields: Record<string, string> = {}
     await startLogin(
@@ -60,14 +54,15 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
     expect(fields.code_challenge_method).toBe('S256')
     expect(fields.code_challenge).toMatch(/^[A-Za-z0-9_-]{43}$/)
     expect(fields.response_type).toBe('code')
-    expect(fields.password).toBe(hashPassword(DEMO_PASSWORD))
-    expect(Object.values(fields).join('|')).not.toContain(DEMO_PASSWORD)
+    expect(fields.password).toBe(DEMO_PASSWORD)
+    expect(fields.state).toMatch(/^[A-Za-z0-9_-]{16,128}$/)
+    expect(fields.tenant).toBe(MOCK_USERS.clinicien!.tenant)
+    expect(action).not.toContain(encodeURIComponent(DEMO_PASSWORD))
     expect(fields.redirect_uri).toBe(`${window.location.origin}/connexion/retour`)
     // Seul le vérificateur PKCE transite par sessionStorage (écart E1) : ni mot de passe ni jeton.
     expect(sessionStorage.length).toBe(1)
     const raw = sessionStorage.getItem('mit.pkce') ?? ''
     expect(raw).not.toContain(DEMO_PASSWORD)
-    expect(raw).not.toContain(fields.password)
     expect(localStorage.length).toBe(0)
   })
 
@@ -75,7 +70,7 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
     const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (this: HTMLFormElement) {
       expect(this.method.toLowerCase()).toBe('post')
       expect(this.action).toBe(`${cfg.iamOrigin}/oauth/authorize`)
-      expect((this.elements.namedItem('password') as HTMLInputElement).value).toMatch(/^[0-9a-f]{56}$/)
+      expect((this.elements.namedItem('password') as HTMLInputElement).value).toBe(DEMO_PASSWORD)
     })
     await startLogin({ tenant: MOCK_USERS.clinicien!.tenant, username: 'clinicien', password: DEMO_PASSWORD, totp: DEMO_TOTP })
     expect(submit).toHaveBeenCalledOnce()
@@ -104,11 +99,40 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
     expect(getAccessToken()).toBeNull()
   })
 
-  it('erreur renvoyée par iam : refus générique', async () => {
-    expect(await completeLogin('?error=access_denied&state=x')).toEqual({ ok: false, reason: 'refused' })
+  async function pendingState(): Promise<string> {
+    let state = ''
+    await startLogin(
+      { tenant: MOCK_USERS.clinicien!.tenant, username: 'clinicien', password: DEMO_PASSWORD, totp: DEMO_TOTP },
+      (_a, f) => {
+        state = f.state ?? ''
+      },
+    )
+    return state
+  }
+
+  it('erreur renvoyée par iam avec le bon state : refus générique, transit PKCE effacé', async () => {
+    const state = await pendingState()
+    const seen = recordRequests()
+    expect(await completeLogin(`?error=access_denied&state=${state}&iss=x`)).toEqual({ ok: false, reason: 'refused' })
+    expect(sessionStorage.length).toBe(0)
+    expect(seen.filter((s) => s.url.endsWith('/oauth/token'))).toHaveLength(0)
   })
 
-  it('mauvais mot de passe : iam refuse (redirection avec error=access_denied)', async () => {
+  it('erreur temporarily_unavailable : « service saturé »', async () => {
+    const state = await pendingState()
+    expect(await completeLogin(`?error=temporarily_unavailable&state=${state}`)).toEqual({ ok: false, reason: 'busy' })
+  })
+
+  it('erreur avec un autre state ou sans state : écartée (contrôle du state), transit effacé', async () => {
+    await pendingState()
+    expect(await completeLogin('?error=access_denied&state=autre-etat-0123456789')).toEqual({ ok: false, reason: 'state' })
+    expect(sessionStorage.length).toBe(0)
+    await pendingState()
+    expect(await completeLogin('?error=access_denied')).toEqual({ ok: false, reason: 'state' })
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('mauvais mot de passe contre le mock aligné sur iam : error=access_denied, state renvoyé, aucun code', async () => {
     let fields: Record<string, string> = {}
     await startLogin(
       { tenant: MOCK_USERS.clinicien!.tenant, username: 'clinicien', password: 'mauvais-mot-de-passe', totp: DEMO_TOTP },
@@ -117,7 +141,21 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
       },
     )
     const r = iam.authorize(new URLSearchParams(fields))
-    expect(new URL(r.location ?? '').searchParams.get('error')).toBe('access_denied')
+    const back = new URL(r.location ?? '')
+    expect(r.status).toBe(303)
+    expect(back.searchParams.get('error')).toBe('access_denied')
+    expect(back.searchParams.get('state')).toBe(fields.state)
+    expect(back.searchParams.has('code')).toBe(false)
+    expect(await completeLogin(back.search)).toEqual({ ok: false, reason: 'refused' })
+    expect(getAccessToken()).toBeNull()
+  })
+
+  it('mock aligné sur iam : redirect_uri inconnue → erreur JSON sans redirection', () => {
+    const r = iam.authorize(
+      new URLSearchParams({ response_type: 'code', client_id: 'medimage-pwa', redirect_uri: 'https://autre.example/x' }),
+    )
+    expect(r.status).toBe(400)
+    expect(r.location).toBeUndefined()
   })
 })
 
@@ -151,17 +189,22 @@ describe('T-SEC02 rafraîchissement par cookie HttpOnly', () => {
   })
 })
 
-describe('T-SEC02 réponse 401 : retour à la connexion sans boucle de rafraîchissement', () => {
-  it('purge la session et ne tente aucun rafraîchissement', async () => {
+describe('T-SEC02 réponse 401 : déconnexion complète, sans boucle de rafraîchissement', () => {
+  it('révoque côté iam (cookie de rafraîchissement compris), purge, et ne tente aucun rafraîchissement', async () => {
     wireSession()
     await loginAs('clinicien')
     const token = getAccessToken() ?? ''
-    iam.revoke(token, {}) // jeton révoqué côté serveur
+    iam.revoke(token, {}) // jeton révoqué côté serveur, cookie de rafraîchissement encore valable
+    expect(hasRefreshCookie()).toBe(true)
     const seen = recordRequests()
     await expect(apiJson('/images')).rejects.toMatchObject({ kind: 'unauthenticated' })
     await vi.waitFor(() => expect(getAccessToken()).toBeNull())
-    expect(seen.filter((s) => s.url.startsWith(cfg.iamOrigin))).toHaveLength(0)
+    await vi.waitFor(() => expect(hasRefreshCookie()).toBe(false))
+    expect(seen.filter((s) => s.url.endsWith('/oauth/token'))).toHaveLength(0)
+    expect(seen.filter((s) => s.url === `${cfg.iamOrigin}/oauth/revoke`)).toHaveLength(1)
     expect(seen.filter((s) => s.url.endsWith('/images'))).toHaveLength(1)
+    // Un rechargement ne rétablit pas la session : le cookie a été révoqué.
+    expect(await restoreSession()).toBe(false)
   })
 })
 
@@ -186,7 +229,7 @@ describe('T-SEC02 nouvelle authentification avant une action critique (RFC 9470)
     expect(isReauthOpen()).toBe(false)
   })
 
-  it('/reauth envoie le mot de passe haché avec le jeton, et renouvelle auth_time', async () => {
+  it('/reauth envoie le mot de passe tel que saisi avec le jeton, et renouvelle auth_time', async () => {
     await loginAs('clinicien+ancien')
     const seen = recordRequests()
     await reauthenticate(DEMO_PASSWORD, { totp: DEMO_TOTP })
@@ -249,6 +292,20 @@ describe('T-SEC02 déconnexion : révocation côté iam, purge de la mémoire et
     expect(hasRefreshCookie()).toBe(false)
     expect(deleted).toEqual(['runtime-images'])
     vi.unstubAllGlobals()
+  })
+
+  it('sans jeton d’accès en mémoire : révocation quand même, par le cookie de rafraîchissement', async () => {
+    await loginAs('clinicien')
+    await purgeLocal() // jeton perdu (rechargement, expiration) ; cookie de rafraîchissement encore valable
+    expect(getAccessToken()).toBeNull()
+    expect(hasRefreshCookie()).toBe(true)
+    const seen = recordRequests()
+    await logout()
+    const revoke = seen.find((s) => s.url === `${cfg.iamOrigin}/oauth/revoke`)
+    expect(revoke).toBeDefined()
+    expect(revoke?.headers.get('Authorization')).toBeNull()
+    expect(hasRefreshCookie()).toBe(false)
+    expect(await restoreSession()).toBe(false)
   })
 })
 

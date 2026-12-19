@@ -149,16 +149,18 @@ class InterchangeabilityTest {
     }
 
     @Test
-    @DisplayName("Ralentissement partagé : 5 échecs sur A (même adresse) → 429 sur B ; échecs du compte alternés "
+    @DisplayName("Ralentissement partagé : 5 échecs sur A (même adresse) → ralentissement sur B ; échecs du compte alternés "
             + "A/B → attente sur les deux, bon mot de passe refusé")
     void sharedThrottle() {
         for (int i = 0; i < 5; i++) {
             IamFixture f = i % 2 == 0 ? a : b;
             OAuthResource o = i % 2 == 0 ? oauthA : oauthB;
-            assertEquals(400, wrongPassword(o, f, "inconnu-" + i, "203.0.113.77").getStatus());
+            assertEquals("access_denied", TestSupport.authorizeError(wrongPassword(o, f, "inconnu-" + i,
+                    "203.0.113.77")));
         }
         Response blocked = wrongPassword(oauthB, b, "inconnu-x", "203.0.113.77");
-        assertEquals(429, blocked.getStatus(), "compteur par adresse partagé");
+        assertEquals("temporarily_unavailable", TestSupport.authorizeError(blocked), "compteur par adresse partagé");
+        assertNotNull(blocked.getHeaderString("Retry-After"), "délai du ralentissement");
 
         Response reference = wrongPassword(oauthA, a, alice.login(), freshIp());
         for (int i = 1; i < 5; i++) {
@@ -169,7 +171,9 @@ class InterchangeabilityTest {
                 "5 échecs du compte répartis sur A et B : attente imposée");
         Response lockedOnB = oauthB.authorize(form(b.tenant, alice.login(), alice.passwordText(), b.totpNow(alice),
                 Pkce.challengeOf(verifier())), TestSupport.connection(freshIp()));
-        assertEquals(reference.getEntity(), lockedOnB.getEntity(), "bon mot de passe refusé sur B pendant l'attente");
+        assertEquals("access_denied", TestSupport.authorizeError(reference));
+        assertEquals("access_denied", TestSupport.authorizeError(lockedOnB),
+                "bon mot de passe refusé sur B pendant l'attente");
         a.clock.advance(Duration.ofSeconds(61));
         assertEquals(303, authorize(oauthA, a, alice, verifier()).getStatus(), "accepté après l'attente");
     }

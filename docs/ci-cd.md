@@ -29,7 +29,7 @@ flowchart LR
     subgraph CD["cd.yml"]
         dev["deploy-dev (runner)<br/>install-wildfly.sh dev<br/>contrôle Hibernate/WildFly<br/>deploy.sh dev + test de fumée<br/>banc de charge, ZAP baseline"]
         prod["deploy-prod<br/>environnement prod : approbation<br/>NSG ouvert juste à temps, SSH<br/>releases/&lt;sha&gt;, deploy.sh prod,<br/>test de fumée public, retour arrière"]
-        dev -- "WAR testés (artefact wars)<br/>en attente d'approbation" --> prod
+        dev -- "WAR et PWA testés (artefacts wars, frontend-dist)<br/>en attente d'approbation" --> prod
     end
 ```
 
@@ -41,9 +41,10 @@ flowchart LR
 | Vecteurs officiels AES-256-GCM à chaque commit (dossier v2.6 §8.7) | `AesGcmNistVectorsTest` (CAVP `gcmEncryptExtIV256.rsp`, Count 0 et 1), dans `build` | oui |
 | Budget mémoire de l'embedding | `build`, étape `-Dgroups=memory -DargLine=-Xmx300m` | oui |
 | Aucun secret dans le dépôt | `gitleaks` (historique complet, `.gitleaks.toml` : une seule exception, le PDF du dossier) | oui |
-| Analyse statique de sécurité | `codeql` (Java, `security-extended`, résultats dans l'onglet Security) | alertes dans Security |
-| Dépendances vulnérables | `dependency-review` (PR, échec dès la gravité `high`) ; Dependabot chaque semaine | oui (PR) |
-| Nomenclature logicielle | `sbom` (CycloneDX 2.9.3, épinglé dans le `pluginManagement` de `middleware/pom.xml`, agrégée, artefact `sbom-cyclonedx`) | oui |
+| PWA (frontend/) : dépendances verrouillées installées sans scripts, ESLint (aucune insertion d'HTML, aucun stockage du navigateur), types, tests unitaires, build de production sans donnée synthétique, build mock, Playwright (connexion contre l'iam simulé, P1–P5, CSP avec Trusted Types, service worker, établissements) | `frontend` (« PWA (lint, types, tests, build, e2e) »), Node 24 ; artefact `frontend-dist` | oui ; à ajouter aux checks requis |
+| Analyse statique de sécurité | `codeql` (« CodeQL (Java, JavaScript/TypeScript) » : `java-kotlin` et `javascript-typescript`, `build-mode: none`, `security-extended`, une catégorie par langage, résultats dans l'onglet Security) | alertes dans Security |
+| Dépendances vulnérables | `dependency-review` (PR, échec dès la gravité `high`, lockfile npm compris) ; Dependabot chaque semaine (Maven, npm de `frontend/`, actions) | oui (PR) |
+| Nomenclature logicielle | `sbom` (CycloneDX 2.9.3, épinglé dans le `pluginManagement` de `middleware/pom.xml`, agrégée ; nomenclature npm de la PWA par `npm sbom --package-lock-only`, `frontend/bom.json` ; artefact `sbom-cyclonedx`) | oui |
 | Intégrité des dépendances Maven | `middleware/.mvn/maven.config` : `--strict-checksums`, un artefact dont le condensat ne correspond pas fait échouer le build (tous les jobs Maven) | oui |
 | Scripts shell propres | `shellcheck` (tous les `*.sh` de `scripts/` et de `middleware/`) | oui |
 | Migrations de base immuables : une migration publiée sur `main` ne change plus, n'est ni supprimée ni renommée ; noms `V<n>__<description>.sql`, versions uniques, nouvelle version au-dessus de la dernière publiée | `migrations-immuables` (« migrations immuables ») : `scripts/ci/check-migrations-immutable.sh` contre `main` (pull request) ou le commit d'avant le push (`main`) | oui ; à ajouter aux checks requis |
@@ -55,13 +56,13 @@ flowchart LR
 | Schéma PostgreSQL du journal d'audit (SEC09) : ajout seul, garde-fou `DELETE`, droits, vecteurs de hash communs avec `AuditChain.java` | `audit-schema` : service `postgres:18`, `middleware/api/db/test/run.sh` | oui (le job échoue) ; pas encore un check requis |
 | Fournisseur d'identité iam (SEC01, SEC02) : schéma (droits de iam_app, iam_admin et revocation_reader, CHECK, purge, unicité du login), puis dépôts Jakarta Data réels (compteurs de ralentissement partagés, anti-rejeu TOTP, usage unique des codes et jetons de rafraîchissement par la liste de révocation, révocation des familles, purge, interchangeabilité de deux instances d'iam, liste de révocation de core, audit chaîné) | `iam-postgres` (« iam (PostgreSQL) ») : service `postgres:18` et `middleware/iam/db/test/run.sh` (schéma appliqué par l'outil de migration `db-migrate.jar`), puis l'outil sur une base vide (`scripts/ci/flyway-empty-db.sh` : `validate`, `migrate`, second `migrate` sans effet, `info`, `clean` refusé), la fenêtre de migration (`scripts/ci/db-window-test.sh` : propriétaire sans connexion ni appartenance au repos, fenêtre refermée après une migration en échec ou interrompue), puis `mvn -pl iam -am test -Dgroups=postgres` (Testcontainers, conteneur `postgres:18`, schéma appliqué par l'API Flyway avec le propriétaire des migrations ; droits des comptes : aucun DDL, RLS non désactivable, aucun `BYPASSRLS`) ; un test sauté fait échouer le job | oui ; à ajouter aux checks requis |
 | Déploiement reproductible de WildFly 42 (hôtes virtuels, TLS 1.3, limites) | `cd.yml` › `deploy-dev` : `install-wildfly.sh dev` | oui |
-| Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json ; iam sur son hôte `iam.<domaine>` : `/health`, `/.well-known/jwks.json` avec une clé Ed25519 `k4.pid` et sans partie privée, métadonnées RFC 8414 ; hôtes distincts : chemins d'iam en 404 sur `api.<domaine>` et inversement) | `deploy-dev` : `install-wildfly.sh dev` (secrets et magasin de clés d'iam générés dans le job, jamais commités ; module `org.postgresql` vérifié), puis `deploy.sh dev` | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
+| Test de fumée (santé, en-têtes, HTTPS, TLS 1.2 refusé, 401 problem+json ; iam sur son hôte `iam.<domaine>` : `/health`, `/.well-known/jwks.json` avec une clé Ed25519 `k4.pid` et sans partie privée, métadonnées RFC 8414 ; hôtes distincts : chemins d'iam en 404 sur `api.<domaine>` et inversement ; www : CSP avec `frame-ancestors 'none'` et Trusted Types, sans `unsafe-inline`, Referrer-Policy, COOP, CORP ; vraie PWA servie (pas la page de remplacement), `sw.js`, `/etablissements.json` identique à la liste du déploiement et valide ; CORS : préflight d'upload depuis `https://www.<domaine>` accepté sur api et iam, `repr-digest` autorisé, en-têtes exposés, autres origines refusées) | `deploy-dev` : build de la PWA (`npm ci --ignore-scripts`, `npm run build`), `install-wildfly.sh dev` (secrets et magasin de clés d'iam générés dans le job, jamais commités ; module `org.postgresql` vérifié ; en-têtes de www et `cors.cli` appliqués), puis `deploy.sh dev` (réapplique en-têtes et CORS, idempotents) | oui ; `/api/whoami` en 404 n'est qu'un avertissement jusqu'au prompt 12 |
 | Objectif SRE : p95 < 2 s (SEC-R02), aucune requête suspendue > 10 s | `deploy-dev` : `LoadBench` (500 + 200 requêtes à 20 en parallèle, rafale de 200), tas du serveur avant et après | oui |
 | Scan dynamique | `deploy-dev` : ZAP baseline sur api et www (`.zap/rules.tsv`) | règles `FAIL` seulement |
 | Journaux en cas d'échec | `deploy-dev` : artefact `journaux-wildfly` | — |
-| Mise en production contrôlée | `deploy-prod` : environnement `prod` avec relecteurs obligatoires (branche `main`), mêmes WAR que dev (sommes SHA-256), SSH ouvert juste à temps dans le NSG Azure, clé d'hôte vérifiée, version dans `/opt/medimage/releases/<sha>/` | oui |
+| Mise en production contrôlée | `deploy-prod` : environnement `prod` avec relecteurs obligatoires (branche `main`), mêmes WAR et même PWA que dev (sommes SHA-256 ; `frontend-dist`), liste des établissements de la variable `MIT_ETABLISSEMENTS` (validée ; absente : « prod non configurée »), SSH ouvert juste à temps dans le NSG Azure, clé d'hôte vérifiée, version dans `/opt/medimage/releases/<sha>/` | oui |
 | Migrations de prod avant la bascule | `scripts/prod/activate.sh` : outil de migration livré avec la version (`db-migrate.jar`, sommes SHA-256 vérifiées avec les WAR, java du serveur) `validate` puis `migrate` avec le propriétaire des migrations, `info`, dans la fenêtre de migration (`sudo medimage-db-window open`, puis `close` dans tous les cas, minuteur de 15 min), puis `iam-migrate-keys.sh` ; échec → fenêtre refermée, arrêt avant la bascule, version active et base inchangées | oui |
-| Test de fumée de prod (serveur et internet) | `deploy.sh prod` sur le serveur, puis `scripts/prod/smoke-public.sh` depuis le runner : santé, jeu de clés d'iam, HSTS exact, TLS 1.3, TLS 1.2 refusé, chaîne, SAN, expiration > 14 jours, CAA, DNSSEC ; base : PostgreSQL actif et local, `info` de l'outil de migration sans migration en attente ni en échec (serveur), appel d'iam qui lit la base → 400 `access_denied`, jamais 500 ni 503 (serveur et internet) | oui ; échec → retour arrière automatique (`scripts/prod/rollback.sh`, code seulement), job en échec |
+| Test de fumée de prod (serveur et internet) | `deploy.sh prod` sur le serveur, puis `scripts/prod/smoke-public.sh` depuis le runner : santé, jeu de clés d'iam, HSTS exact, TLS 1.3, TLS 1.2 refusé, chaîne, SAN, expiration > 14 jours, CAA, DNSSEC ; base : PostgreSQL actif et local, `info` de l'outil de migration sans migration en attente ni en échec (serveur), appel d'iam qui lit la base → 303 vers la `redirect_uri` avec `error=access_denied` (ralentissement : `temporarily_unavailable` avec `Retry-After` accepté), jamais 500 ni une base injoignable (serveur et internet) | oui ; échec → retour arrière automatique (`scripts/prod/rollback.sh`, code seulement), job en échec |
 | Mise à jour de WildFly sans perte de configuration | `scripts/update-wildfly.sh` (manuel ou tâche planifiée sur le serveur) | — |
 
 Commandes locales équivalentes :
@@ -84,7 +85,8 @@ exige avant de lire `skip`), et seul api le réactive.
   `pull_request` vers toute branche, et à la main (`workflow_dispatch`). Avant, chaque push d'une branche ouverte en PR
   lançait deux runs (`push` et `pull_request`). Une branche sans PR n'a plus de CI automatique : la lancer à la main.
 - **Checks requis** : le ruleset `protection-main` exige les contextes `build (compilation, tests, ArchUnit)`,
-  `gitleaks (secrets dans tout l'historique)`, `CodeQL (Java)`, `SBOM CycloneDX`, `ShellCheck`, `scripts de base fournis
+  `gitleaks (secrets dans tout l'historique)`, `CodeQL (Java)` (renommé `CodeQL (Java, JavaScript/TypeScript)` :
+  voir « Protection de `main` »), `SBOM CycloneDX`, `ShellCheck`, `scripts de base fournis
   intacts`, `revue des dépendances (PR)`, `banc de robustesse (attribution, PSNR, faux positifs)` et `corpus réel
   (lecture, marquage, copie)` (relevé par l'API GitHub le 01/12/2026 ; le relevé du 29/11/2026 n'avait pas encore
   `corpus réel`). Ce sont les `name:` des jobs, que le changement de déclencheurs ne modifie pas ; ils sont produits par
@@ -306,6 +308,10 @@ Settings › Branches › Add branch ruleset (ou « branch protection rule ») s
    `actionlint`, `schéma du journal d'audit (PostgreSQL 18)`, `iam (PostgreSQL)` et `Hibernate aligné sur WildFly` ne sont pas requis
    aujourd'hui : les ajouter au ruleset (réglage GitHub, hors dépôt) est recommandé, les trois derniers une fois leur job
    stable sur `main`.
+   **À faire avec la fusion de la branche `fix/pwa-securite`** (revue de sécurité de la PWA) : dans `protection-main`,
+   remplacer `CodeQL (Java)` par `CodeQL (Java, JavaScript/TypeScript)` (le job `codeql` analyse désormais les deux
+   langages : l'ancien contexte ne serait plus jamais produit et bloquerait toute PR), et ajouter
+   `PWA (lint, types, tests, build, e2e)` (job `frontend`). Les autres noms ne changent pas.
 3. Block force pushes ; Restrict deletions ; Require linear history (facultatif).
 4. Settings › Code security : activer Dependabot alerts et Dependabot security updates (cette dernière est
    **désactivée** au 27/11/2026 d'après l'API GitHub) ; Secret scanning et Push protection sont déjà actifs.
@@ -426,7 +432,7 @@ lecture de `flyway.conf`). Ni archive Flyway téléchargée sur le serveur, ni i
 | HSTS présent (api, www) | HSTS **exactement** `max-age=31536000;includeSubDomains` (valeur `hsts.value` de `prod.properties`) sur api, iam, domaine nu, www et admin |
 | `dig CAA` contient `letsencrypt.org` | CAA : au moins une étiquette `issue`, et **toutes** les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` (résolveur 1.1.1.1) |
 | `openssl s_client -status` : `OCSP Response Status: successful` | chaîne vérifiée contre le magasin système (`-verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; DNSSEC validé (drapeau `ad` de 1.1.1.1 pour le domaine, api, iam, www, admin) |
-| — | base : PostgreSQL actif et à l'écoute de l'interface locale seulement, `info` de l'outil de migration sans migration en attente ni en échec (serveur) ; `POST /oauth/authorize` admissible avec un tenant inconnu → 400 `access_denied` (serveur et runner) : la base a répondu ; 503 = base injoignable ou mot de passe refusé |
+| — | base : PostgreSQL actif et à l'écoute de l'interface locale seulement, `info` de l'outil de migration sans migration en attente ni en échec (serveur) ; `POST /oauth/authorize` admissible avec un tenant inconnu → 303 vers la `redirect_uri` avec `error=access_denied` (serveur et runner) : la base a répondu ; `temporarily_unavailable` sans `Retry-After` = base injoignable ou mot de passe refusé |
 | — | depuis le runner : santé (`api.<domaine>`, `iam.<domaine>`), jeu de clés d'iam (Ed25519, `k4.pid`, sans `d`), métadonnées RFC 8414 (émetteur `https://iam.<domaine>`), hôtes distincts (404 croisés), redirection HTTP vers HTTPS, TLS 1.3 négocié avec chaîne et nom vérifiés (api et iam, code de sortie de `s_client -tls1_3 -verify_return_error -verify_hostname`), TLS 1.2 refusé (openssl et curl) |
 
 Les autres contrôles de `deploy.sh` (poignée de main TLS 1.3, santé, jeu de clés, en-têtes, redirection, TLS 1.2

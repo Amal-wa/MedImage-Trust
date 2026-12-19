@@ -66,6 +66,77 @@ read_prop() {
     printf '%s\n' "${line#*=}"
 }
 
+# En-têtes de sécurité de la PWA (hôte www), générés par frontend/scripts-dev/generate-headers-cli.ts.
+MIT_WWW_HEADERS_DIR="${MIT_REPO}/frontend/security"
+
+# Écrit dans $2 le fichier jboss-cli des en-têtes de la PWA pour l'environnement $1 : www-headers.dev.cli tel quel (domaine
+# lu dans dev.properties à la génération), www-headers.prod.cli avec @MIT_DOMAIN@ remplacé par MIT_DOMAIN, comme
+# prod.properties (un seul endroit pour le domaine). Échec si le fichier manque ou si un @MIT_DOMAIN@ reste.
+www_headers_cli() {
+    local env="$1" out="$2" src="${MIT_WWW_HEADERS_DIR}/www-headers.${1}.cli"
+    [[ -f "$src" ]] || die "en-têtes de la PWA introuvables : $src"
+    if [[ "$env" == "prod" ]]; then
+        sed "s/@MIT_DOMAIN@/${MIT_DOMAIN}/g" "$src" > "$out"
+    else
+        cp "$src" "$out"
+    fi
+    if grep -q '@MIT_DOMAIN@' "$out"; then
+        die "@MIT_DOMAIN@ non remplacé dans les en-têtes de la PWA ($src)"
+    fi
+}
+
+# Réapplique sur l'instance $1 la configuration idempotente de l'environnement $2 : en-têtes de la PWA (www), CORS de
+# la PWA (cors.cli) et origines permises par iam (iam-properties.cli : medimage.iam.allowed-origins remplacée). Appelée
+# par deploy.sh avant le rechargement : un serveur installé avant ces réglages les reçoit aussi. Aucun secret : les
+# propriétés effectives suffisent (fichier temporaire effacé).
+apply_web_config() {
+    local home="$1" env="$2" tmpdir
+    tmpdir="$(mktemp -d)"
+    effective_properties "$env" "${tmpdir}/${env}.properties"
+    ( www_headers_cli "$env" "${tmpdir}/www-headers.cli" ) || { rm -rf "$tmpdir"; die "en-têtes de la PWA non préparés"; }
+    log "jboss-cli : www-headers.${env}.cli, cors.cli et iam-properties.cli (réglages idempotents)"
+    jboss_cli "$home" --file="${tmpdir}/www-headers.cli" >/dev/null \
+        || { rm -rf "$tmpdir"; die "échec de www-headers.${env}.cli"; }
+    jboss_cli "$home" --file="${MIT_CLI_DIR}/cors.cli" --properties="${tmpdir}/${env}.properties" >/dev/null \
+        || { rm -rf "$tmpdir"; die "échec de cors.cli"; }
+    jboss_cli "$home" --file="${MIT_CLI_DIR}/iam-properties.cli" --properties="${tmpdir}/${env}.properties" >/dev/null \
+        || { rm -rf "$tmpdir"; die "échec de iam-properties.cli"; }
+    rm -rf "$tmpdir"
+}
+
+# Liste des établissements (F-L8) : mêmes règles que la PWA (frontend/src/config/etablissements.ts) : tableau de 1 à
+# 500 entrées, id UUID canonique en minuscules et unique, libellé de 1 à 120 caractères sans caractère de contrôle,
+# aucun autre champ. Code de sortie 0 si valide ; sinon le motif sur la sortie standard. Utilisée par deploy.sh et par
+# le job deploy-prod (variable MIT_ETABLISSEMENTS).
+validate_etablissements() {
+    python3 - "$1" <<'PY'
+import json, re, sys
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+except (OSError, ValueError) as e:
+    print(f"illisible ou JSON invalide ({type(e).__name__})")
+    sys.exit(1)
+if not isinstance(data, list) or not 1 <= len(data) <= 500:
+    print("un tableau de 1 à 500 établissements est attendu")
+    sys.exit(1)
+seen = set()
+for i, e in enumerate(data):
+    if not isinstance(e, dict) or set(e) != {"id", "libelle"}:
+        print(f"entrée {i} : exactement les champs id et libelle sont attendus")
+        sys.exit(1)
+    if not isinstance(e["id"], str) or not UUID.fullmatch(e["id"]) or e["id"] in seen:
+        print(f"entrée {i} : id absent, mal formé ou en double")
+        sys.exit(1)
+    lib = e["libelle"].strip() if isinstance(e["libelle"], str) else ""
+    if not 1 <= len(lib) <= 120 or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in lib):
+        print(f"entrée {i} : libellé vide, trop long ou avec un caractère de contrôle")
+        sys.exit(1)
+    seen.add(e["id"])
+PY
+}
+
 # Écrit dans $2 les propriétés effectives de l'environnement $1 (@MIT_DOMAIN@ remplacé en prod).
 effective_properties() {
     local env="$1" out="$2" src="${MIT_CLI_DIR}/${1}.properties"
@@ -216,8 +287,9 @@ iam_host_properties() {
 
 # Applique toute la configuration jboss-cli (Infrastructure as Code) à l'instance démarrée $1, pour l'environnement $2.
 # Ordre : tls.cli, limits.cli, default-host.cli, add-host.cli (admin), hsts.cli (valeur HSTS de l'environnement),
-# add-api.cli deux fois (api-host pour api.<domaine>, puis iam-host pour iam.<domaine> : deux hôtes distincts),
-# api-properties.cli, sources de données (dev : iam-datasources.cli ; prod : iam-datasources-prod.cli, mots de passe
+# en-têtes de la PWA sur www (frontend/security/www-headers.<env>.cli : CSP, Referrer-Policy, Permissions-Policy, COOP,
+# CORP ; filtre existant mis à jour), add-api.cli deux fois (api-host pour api.<domaine>, puis iam-host pour iam.<domaine> : deux hôtes distincts),
+# cors.cli (valeurs CORS de la PWA sur api et iam), api-properties.cli, sources de données (dev : iam-datasources.cli ; prod : iam-datasources-prod.cli, mots de passe
 # dans le magasin d'identifiants Elytron de bootstrap-postgres.sh), iam-keys.cli, iam-properties.cli, rechargement.
 configure_wildfly() {
     local home="$1" env="$2" props iam_props tmpdir secret secrets=(keystore.pass) datasources=iam-datasources.cli
@@ -255,6 +327,11 @@ configure_wildfly() {
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
     done
+    # En-têtes de sécurité de la PWA (SEC-W01) sur l'hôte par défaut (www), domaine de l'environnement.
+    local www_cli="${tmpdir}/www-headers.cli"
+    ( www_headers_cli "$env" "$www_cli" ) || { rm -rf "$tmpdir"; die "en-têtes de la PWA non préparés"; }
+    log "jboss-cli : www-headers.${env}.cli (en-têtes de la PWA sur www.$(domain_for "$env"))"
+    jboss_cli "$home" --file="$www_cli" || { rm -rf "$tmpdir"; die "échec de www-headers.${env}.cli"; }
     # Deux hôtes distincts (dossier v2.6, §7.1) : add-api.cli crée api-host (propriétés api.*), puis iam-host avec les
     # propriétés iam.api.* renommées en api.* (les autres propriétés sont gardées : même fichier, même dossier 700).
     log "jboss-cli : add-api.cli (hôte api-host, api.$(domain_for "$env"))"
@@ -265,6 +342,9 @@ configure_wildfly() {
     log "jboss-cli : add-api.cli (hôte iam-host, iam.$(domain_for "$env"))"
     jboss_cli "$home" --file="${MIT_CLI_DIR}/add-api.cli" --properties="$iam_props" \
         || { rm -rf "$tmpdir"; die "échec de add-api.cli (iam)"; }
+    log "jboss-cli : cors.cli (origine https://www.$(domain_for "$env") seulement sur api et iam)"
+    jboss_cli "$home" --file="${MIT_CLI_DIR}/cors.cli" --properties="$props" \
+        || { rm -rf "$tmpdir"; die "échec de cors.cli"; }
     for step in api-properties.cli ${datasources} iam-keys.cli iam-properties.cli; do
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \

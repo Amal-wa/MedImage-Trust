@@ -52,6 +52,20 @@ final class HttpSupport {
                 .build();
     }
 
+    /**
+     * Refus de {@code /oauth/authorize} renvoyé au client : 303 vers la {@code redirect_uri} enregistrée, sans cache ni
+     * référent. {@code Retry-After} (secondes, arrondi au-dessus) pour le ralentissement par adresse.
+     */
+    static Response errorRedirect(String location, Duration retryAfter) {
+        Response.ResponseBuilder b = Response.seeOther(java.net.URI.create(location))
+                .header(HttpHeaders.CACHE_CONTROL, "no-store").header("Pragma", "no-cache")
+                .header("Referrer-Policy", "no-referrer");
+        if (retryAfter != null) {
+            b.header("Retry-After", Long.toString(Math.max(1, (retryAfter.toMillis() + 999) / 1000)));
+        }
+        return b.build();
+    }
+
     /** Service non configuré ou indisponible. */
     static Response unavailable() {
         return error(OAuthError.TEMPORARILY_UNAVAILABLE);

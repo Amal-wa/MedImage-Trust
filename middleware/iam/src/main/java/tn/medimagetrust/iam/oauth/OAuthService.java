@@ -60,7 +60,8 @@ import java.util.stream.Stream;
  * de toute condition sur la requête ({@code issueCode}, {@code issueTokens}). À {@code /oauth/authorize}, la
  * connexion est toujours vérifiée (Argon2id une fois), même si le client, la {@code redirect_uri} ou PKCE sont
  * invalides ; la redirection utilise la {@code redirect_uri} enregistrée dans la configuration, jamais la valeur
- * reçue. À {@code /oauth/token}, un code ou un jeton de rafraîchissement authentique est toujours inscrit comme
+ * reçue. Un refus y est aussi renvoyé ({@code error}, {@code state}, {@code iss}) quand le client et la
+ * {@code redirect_uri} sont enregistrés ; sinon il reste en JSON, sans redirection. À {@code /oauth/token}, un code ou un jeton de rafraîchissement authentique est toujours inscrit comme
  * utilisé : un essai invalide (mauvais {@code code_verifier}, autre client) le rend inutilisable ; un jeton authentique
  * qui n'aboutit pas à une émission fait révoquer sa famille, même rejoué après la purge de son {@code jti}.</p>
  */
@@ -91,12 +92,23 @@ public final class OAuthService {
             }
         }
 
-        /** Refus : erreur OAuth en JSON. */
+        /**
+         * Refus sans redirection : erreur OAuth en JSON, affichée par iam. Seulement quand le client ou la
+         * {@code redirect_uri} ne sont pas enregistrés (RFC 6749 §4.1.2.1 : jamais de redirection non vérifiée).
+         */
         record Error(OAuthError error) implements AuthorizeResult {
         }
 
-        /** Trop d'échecs depuis cette adresse : 429. */
+        /** Trop d'échecs depuis cette adresse, client ou {@code redirect_uri} non enregistrés : 429. */
         record Throttled(Duration retryAfter) implements AuthorizeResult {
+        }
+
+        /**
+         * Refus avec client et {@code redirect_uri} enregistrés : redirection 303 vers la {@code redirect_uri} de la
+         * configuration avec {@code error}, {@code state} (s'il est bien formé) et {@code iss} (RFC 6749 §4.1.2.1,
+         * RFC 9207). {@code retryAfter} : délai du ralentissement par adresse, sinon null.
+         */
+        record ErrorRedirect(String location, OAuthError error, Duration retryAfter) implements AuthorizeResult {
         }
     }
 
@@ -187,7 +199,9 @@ public final class OAuthService {
         boolean pkceOk = "code".equals(r.responseType()) & Pkce.S256.equals(r.codeChallengeMethod())
                 & Pkce.isChallenge(r.codeChallenge());
         boolean stateOk = r.state() != null && STATE.matcher(r.state()).matches();
-        boolean admissible = clientOk & redirect.isPresent() & pkceOk & stateOk;
+        // Client et redirect_uri enregistrés : un refus peut être renvoyé au client par redirection.
+        boolean redirectable = clientOk & redirect.isPresent();
+        boolean admissible = redirectable & pkceOk & stateOk;
 
         LoginService.Result result = login.login(r.tenant(), r.login(), r.password(), r.totp(), r.recoveryCode(),
                 clientIp, admissible);
@@ -209,8 +223,34 @@ public final class OAuthService {
         }
         return switch (decision) {
             case CodeDecision.Grant g -> issueCode(g, r);
-            case CodeDecision.Refuse x -> x.result();
+            case CodeDecision.Refuse x -> redirectable
+                    ? errorRedirect(redirect.orElseThrow(), x.result(), stateOk ? r.state() : null)
+                    : x.result();
         };
+    }
+
+    /**
+     * Refus renvoyé au client (RFC 6749 §4.1.2.1) : même code d'erreur qu'en JSON, aucun détail. Le ralentissement
+     * par adresse devient {@code temporarily_unavailable}, avec son délai. Le {@code state} n'est repris que s'il est
+     * bien formé.
+     */
+    private AuthorizeResult errorRedirect(String redirectUri, AuthorizeResult refusal, String state) {
+        OAuthError error;
+        Duration retryAfter = null;
+        switch (refusal) {
+            case AuthorizeResult.Error e -> error = e.error();
+            case AuthorizeResult.Throttled t -> {
+                error = OAuthError.TEMPORARILY_UNAVAILABLE;
+                retryAfter = t.retryAfter();
+            }
+            case AuthorizeResult.ErrorRedirect e -> {
+                return e;
+            }
+            case AuthorizeResult.Redirect x -> throw new IllegalStateException("redirection de succès dans un refus");
+        }
+        String location = redirectUri + (redirectUri.contains("?") ? "&" : "?") + "error=" + error.code()
+                + (state == null ? "" : "&state=" + enc(state)) + "&iss=" + enc(settings.issuer());
+        return new AuthorizeResult.ErrorRedirect(location, error, retryAfter);
     }
 
     /** Émission du code : seulement après une décision d'accord. */

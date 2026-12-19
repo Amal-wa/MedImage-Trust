@@ -1,7 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { CLI_TARGETS, contentSecurityPolicy, jbossCli, previewHeaders, undertowHeaders } from '../../security/headers'
+import {
+  cliTargets,
+  contentSecurityPolicy,
+  DEV_PROPERTIES,
+  devDomain,
+  jbossCli,
+  previewHeaders,
+  undertowHeaders,
+} from '../../security/headers'
 import { isNetworkOnly, PRECACHE_GLOBS } from '../../src/sw/policy'
 
 const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8')
@@ -18,17 +26,38 @@ describe('T-SEC-W01 CSP stricte et en-têtes fournis à Undertow', () => {
     expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|unsafe-hashes|\*/)
     expect(csp).toContain(`connect-src 'self' ${o.api} ${o.iam}`)
     expect(csp).toContain(`form-action 'self' ${o.iam}`)
+    expect(csp).toContain("require-trusted-types-for 'script'")
   })
 
   it('Referrer-Policy no-referrer ; nosniff en preview', () => {
     const h = Object.fromEntries(undertowHeaders(o))
     expect(h['Referrer-Policy']).toBe('no-referrer')
+    expect(h['Cross-Origin-Resource-Policy']).toBe('same-origin')
+    expect(h['Cross-Origin-Opener-Policy']).toBe('same-origin')
     expect(previewHeaders(o)['X-Content-Type-Options']).toBe('nosniff')
   })
 
   it('les fichiers jboss-cli de security/ sont à jour (npm run security:cli)', () => {
-    for (const t of CLI_TARGETS) expect(read(t.file)).toBe(jbossCli(t.domain, t.from))
+    for (const t of cliTargets(read(DEV_PROPERTIES))) expect(read(t.file)).toBe(jbossCli(t.domain, t.from))
     expect(read('security/www-headers.dev.cli')).toContain('header-name=Content-Security-Policy')
+  })
+
+  it('domaine : celui de dev.properties en dev, @MIT_DOMAIN@ en prod (un seul endroit)', () => {
+    expect(devDomain(read(DEV_PROPERTIES))).toBe('medimage.localhost')
+    expect(read('security/www-headers.dev.cli')).toContain('https://api.medimage.localhost')
+    expect(read('security/www-headers.prod.cli')).toContain('https://api.@MIT_DOMAIN@')
+    expect(read('security/www-headers.prod.cli')).not.toContain('medimage.localhost')
+    expect(() => devDomain('autre=1')).toThrow()
+  })
+
+  it('jboss-cli : un filtre existant est mis à jour (write-attribute), jamais laissé tel quel', () => {
+    const cli = jbossCli('exemple.test', 'test')
+    for (const [name, value] of undertowHeaders({ api: 'https://api.exemple.test', iam: 'https://iam.exemple.test' })) {
+      const f = `/subsystem=undertow/configuration=filter/response-header=pwa-${name.toLowerCase()}`
+      expect(cli).toContain(`${f}:add(header-name=${name},header-value="${value}")`)
+      expect(cli).toContain(`${f}:write-attribute(name=header-value,value="${value}")`)
+    }
+    expect(cli.match(/^else$/gm)?.length).toBe(undertowHeaders({ api: '', iam: '' }).length)
   })
 
   it('index.html : aucun script ni style inline, aucun gestionnaire on*', () => {
@@ -64,5 +93,7 @@ describe('T-SEC04 service worker : précache de l’app shell seul, /api et imag
     expect(cfg).toContain("handler: 'NetworkOnly'")
     expect(cfg).toContain("fetchOptions: { cache: 'no-store' }")
     expect(cfg).toContain('injectRegister: false')
+    // Trusted Types : aucun importScripts dans sw.js (runtime Workbox inclus).
+    expect(cfg).toContain('inlineWorkboxRuntime: true')
   })
 })

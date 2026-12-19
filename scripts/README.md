@@ -85,14 +85,21 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
    lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
    `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ;
 5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin), `hsts.cli`,
-   `add-api.cli` (hôte des applications), `api-properties.cli`, `iam-datasources.cli` (prod :
+   les en-têtes de la PWA sur www (`frontend/security/www-headers.<env>.cli` ; prod : `@MIT_DOMAIN@` remplacé par
+   `MIT_DOMAIN` ; un filtre existant reçoit la valeur courante), `add-api.cli` (hôtes api et iam), `cors.cli`
+   (origine `https://www.<domaine>` seulement sur api et iam, `repr-digest` autorisé, en-têtes exposés),
+   `api-properties.cli`, `iam-datasources.cli` (prod :
    `iam-datasources-prod.cli`), `iam-keys.cli`,
    `iam-properties.cli`, et recharge ;
 6. prod : arrête l'instance lancée par `nohup` et confie WildFly au service systemd `medimage-wildfly` (créé par
    `prod/bootstrap-server.sh`), qui le redémarre après un redémarrage de la machine.
 
-`deploy.sh` déploie `api-1.0.war` et `iam-1.0.war` (`deploy --force`), copie `frontend/dist/` dans le site www (ou
-publie une page de remplacement signalée comme telle), recharge, puis vérifie et **échoue au premier écart** :
+`deploy.sh` vérifie d'abord le build de la PWA (`frontend/dist/`, avec `index.html` et `sw.js` ; sinon arrêt) et la
+liste des établissements (`MIT_ETABLISSEMENTS_FILE` ; défaut : `scripts/dev/etablissements.json` en dev,
+`frontend/etablissements.json` de la version livrée en prod), déploie `api-1.0.war` et `iam-1.0.war`
+(`deploy --force`), copie `frontend/dist/` et la liste (`etablissements.json`) dans le site www, réapplique les en-têtes
+de la PWA, `cors.cli` et `iam-properties.cli` (idempotents : un serveur installé avant les reçoit aussi, dont
+`medimage.iam.allowed-origins`), recharge, puis vérifie et **échoue au premier écart** :
 
 | Vérification | Attendu |
 |---|---|
@@ -102,6 +109,9 @@ publie une page de remplacement signalée comme telle), recharge, puis vérifie 
 | `https://iam.<domaine>/.well-known/oauth-authorization-server` (RFC 8414) | `200`, `issuer` exactement `https://iam.<domaine>` (égal à `medimage.iam.issuer` de `<env>.properties`), `authorization_endpoint`, `token_endpoint`, `revocation_endpoint` et `jwks_uri` sur `iam.<domaine>` |
 | hôtes distincts | `404` pour les chemins d'iam sur `api.<domaine>` (`/health`, `/.well-known/jwks.json`, `/.well-known/oauth-authorization-server`, `/oauth/token`, `/iam/health`), pour ceux d'api sur `iam.<domaine>` (`/api/health`, `/api/whoami`) et pour les deux sur le domaine nu |
 | en-têtes | `Strict-Transport-Security` **exactement** égal à `hsts.value` de `<env>.properties` (api, iam, www, admin) ; `Cache-Control: no-store` (`api.<domaine>/api/health`, `iam.<domaine>/health`) ; sur api, iam, www et admin : `X-Content-Type-Options: nosniff`, ni `X-Powered-By` ni `Server` (durcissements, voir `wildfly/MODIFICATIONS.md`) |
+| www (PWA) | `Content-Security-Policy` une seule fois, avec `frame-ancestors 'none'`, `require-trusted-types-for 'script'`, `connect-src` vers api et iam du domaine, sans `unsafe-inline` ni `unsafe-eval` ; `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy` et `Cross-Origin-Resource-Policy: same-origin` ; la vraie PWA (point de montage, script `/assets/index-…`), pas la page de remplacement ; `sw.js` en `200` ; `/etablissements.json` identique à la liste déployée et valide |
+| CORS (api : `/api/health`, iam : `/oauth/token`) | préflight `OPTIONS` depuis `https://www.<domaine>` (`POST`, `authorization, content-type, repr-digest`) : `200` ou `204`, `Access-Control-Allow-Origin` égal à l'origine, `Access-Control-Allow-Credentials: true`, `repr-digest` autorisé, `retry-after`, `x-correlation-id` et `www-authenticate` exposés ; depuis `admin.<domaine>`, un sous-domaine voisin ou un site étranger : aucun `Access-Control-Allow-Origin` |
+| origines permises par iam (`/oauth/token`, rafraîchissement sans cookie) | depuis `admin.<domaine>` : `403` (origine refusée) ; depuis `https://www.<domaine>` : `400` (origine acceptée, aucun jeton) |
 | `http://api.<domaine>/…` | redirection vers `https://` |
 | TLS | 1.2 refusé (curl et `openssl s_client -tls1_2`), 1.3 négocié |
 | `GET https://api.<domaine>/api/whoami` sans jeton | `401` en `application/problem+json`, sans trace d'appel ; un `404` (endpoint du prompt 12 pas encore livré) donne seulement l'avertissement « endpoint whoami absent (prompt 12) », toute autre réponse échoue (`TODO(prompt-12)` : rendre le contrôle strict) |
