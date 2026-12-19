@@ -18,14 +18,26 @@ test('T-SEC04 service worker : précache sans image ni réponse d’API ; hors l
   await expect
     .poll(async () => page.evaluate(async () => (await caches.keys()).some((k) => k.startsWith('workbox-precache'))))
     .toBe(true)
+  const origin = new URL(page.url()).origin
   const cached = await page.evaluate(async () => {
     const out: string[] = []
-    for (const n of await caches.keys()) for (const r of await (await caches.open(n)).keys()) out.push(new URL(r.url).pathname)
+    for (const n of await caches.keys()) for (const r of await (await caches.open(n)).keys()) out.push(r.url)
     return out
   })
+  // URL complète (origine comprise) : une réponse d'api.<domaine> ou d'iam.<domaine> en cache est aussi interdite.
+  const isShell = (u: URL) =>
+    u.origin === origin && (u.pathname === '/' || /^\/[A-Za-z0-9/_.-]*\.(?:js|css|html|webmanifest)$/.test(u.pathname))
+  const isForbidden = (u: URL) =>
+    u.origin !== origin || u.pathname.startsWith('/api/') || /\.(?:png|jpe?g|gif|webp|svg|dcm)$/i.test(u.pathname)
+  // Le contrôle lui-même : il doit reconnaître une réponse d'API et une image.
+  for (const bad of [`${origin}/api/images`, `${origin}/api/reception/1/apercu`, 'https://api.exemple.test/api/x',
+    `${origin}/assets/apercu.PNG`, `${origin}/copie.dcm`]) {
+    expect(isForbidden(new URL(bad)), bad).toBe(true)
+    expect(isShell(new URL(bad)), bad).toBe(false)
+  }
   expect(cached.length).toBeGreaterThan(0)
-  for (const p of cached) expect(p).toMatch(/\.(js|css|html|webmanifest)$|^\/$/)
-  expect(cached.filter((p) => /\/api\/|\.(png|jpe?g|svg|dcm)$/.test(p))).toEqual([])
+  for (const u of cached) expect(isShell(new URL(u)), u).toBe(true)
+  expect(cached.filter((u) => isForbidden(new URL(u)))).toEqual([])
 
   // Hors ligne : l'app shell s'affiche, aucune donnée métier n'est disponible.
   await context.setOffline(true)

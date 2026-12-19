@@ -93,26 +93,34 @@ public final class SafeLog {
         LOGGER.log(level, format(message, cause, args));
     }
 
-    /** Ligne finale, sur une seule ligne. Visible du package pour les tests. */
+    /**
+     * Ligne finale, sur une seule ligne. Visible du package pour les tests. Tout ce qui vient d'une donnée passe par
+     * {@link #escape(String)} (directement ou par {@link #value(Object)}) avant d'être ajouté : l'identifiant de
+     * corrélation (déjà validé par {@link Correlation}, échappé quand même), chaque morceau littéral du message et
+     * chaque valeur. Ce neutraliseur est déclaré à CodeQL comme barrière {@code log-injection}
+     * ({@code .github/codeql/extensions/medimage-java-models}).
+     */
     static String format(String message, Throwable cause, Object... args) {
         StringBuilder out = new StringBuilder(128);
-        out.append("[corr=").append(Correlation.current()).append("] ");
+        out.append("[corr=").append(escape(truncate(Correlation.current()))).append("] ");
         String template = message == null ? "" : message;
+        int literalStart = 0;
         int i = 0;
         while (i < template.length()) {
-            char c = template.charAt(i);
-            if (c == '{') {
+            if (template.charAt(i) == '{') {
                 int close = template.indexOf('}', i + 1);
                 if (close > i + 1 && close - i <= 4 && isDigits(template, i + 1, close)) {
+                    out.append(escape(template.substring(literalStart, i)));
                     int index = Integer.parseInt(template, i + 1, close, 10);
                     out.append(args != null && index < args.length ? value(args[index]) : "{" + index + "}");
                     i = close + 1;
+                    literalStart = i;
                     continue;
                 }
             }
-            escapeChar(out, c);
             i++;
         }
+        out.append(escape(template.substring(literalStart)));
         if (cause != null) {
             out.append(" | cause : ").append(renderCause(cause));
         }

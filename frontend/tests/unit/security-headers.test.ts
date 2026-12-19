@@ -60,15 +60,57 @@ describe('T-SEC-W01 CSP stricte et en-têtes fournis à Undertow', () => {
     expect(cli.match(/^else$/gm)?.length).toBe(undertowHeaders({ api: '', iam: '' }).length)
   })
 
-  it('index.html : aucun script ni style inline, aucun gestionnaire on*', () => {
-    const html = read('index.html')
-    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
-    expect(scripts.length).toBe(1)
-    for (const [, attrs, body] of scripts) {
-      expect(attrs).toMatch(/src=/)
-      expect(body?.trim()).toBe('')
+  /**
+   * Analyse HTML (DOMParser, comme le navigateur : casse, espaces et attributs sans guillemets compris) : problèmes de
+   * CSP d'un document. Un seul script, externe, de même origine, de type module, sans contenu ; aucun élément style,
+   * aucun attribut style ni gestionnaire on*, aucune URL javascript:, ni iframe, object, embed ou base.
+   */
+  function inlineProblems(html: string): string[] {
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const problems: string[] = []
+    const scripts = [...doc.querySelectorAll('script')]
+    if (scripts.length !== 1) problems.push(`${scripts.length} éléments script au lieu d'un`)
+    for (const s of scripts) {
+      const src = s.getAttribute('src')
+      if (!src || !src.startsWith('/') || src.startsWith('//')) problems.push(`script sans src de même origine : ${src}`)
+      if (s.getAttribute('type') !== 'module') problems.push('script qui n’est pas un module')
+      if ((s.textContent ?? '').trim() !== '') problems.push('script inline')
     }
-    expect(html).not.toMatch(/<style|style=|\son[a-z]+=/i)
+    if (doc.querySelectorAll('style').length > 0) problems.push('élément style')
+    if (doc.querySelectorAll('iframe, object, embed, base').length > 0) problems.push('iframe, object, embed ou base')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        if (attr.name.startsWith('on')) problems.push(`gestionnaire ${attr.name} sur ${el.tagName}`)
+        if (attr.name === 'style') problems.push(`attribut style sur ${el.tagName}`)
+        if (attr.value.trim().toLowerCase().startsWith('javascript:')) problems.push(`URL javascript: sur ${el.tagName}`)
+      }
+    }
+    return problems
+  }
+
+  it('index.html : aucun script ni style inline, aucun gestionnaire on* (analyse HTML)', () => {
+    expect(inlineProblems(read('index.html'))).toEqual([])
+  })
+
+  it('analyse HTML : détecte majuscules, espaces, attributs sans guillemets et scripts en trop', () => {
+    const ok = '<!doctype html><html><head></head><body><script type="module" src="/src/main.tsx"></script></body></html>'
+    expect(inlineProblems(ok)).toEqual([])
+    const hostile = [
+      ok.replace('</body>', '<SCRIPT>alert(1)</SCRIPT></body>'),
+      ok.replace('</body>', '<script >alert(1)</script ></body>'),
+      ok.replace('></script>', '>alert(1)</script>'),
+      ok.replace('src="/src/main.tsx"', 'src="https://cdn.exemple.test/x.js"'),
+      ok.replace('src="/src/main.tsx"', 'src="//cdn.exemple.test/x.js"'),
+      ok.replace('type="module" ', ''),
+      ok.replace('<body>', '<body ONLOAD=alert(1)>'),
+      ok.replace('<body>', '<body><div OnClick="x()">x</div>'),
+      ok.replace('<head>', '<head><STYLE>p{}</STYLE>'),
+      ok.replace('<body>', '<body><p STYLE=color:red>x</p>'),
+      ok.replace('<body>', '<body><a href=" JavaScript:alert(1)">x</a>'),
+      ok.replace('<body>', '<body><iframe src="/x"></iframe>'),
+      ok.replace('<head>', '<head><base href="https://evil.example/">'),
+    ]
+    for (const h of hostile) expect(inlineProblems(h), h).not.toEqual([])
   })
 })
 

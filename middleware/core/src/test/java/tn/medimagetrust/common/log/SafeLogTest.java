@@ -32,6 +32,32 @@ class SafeLogTest {
     }
 
     @Test
+    @DisplayName("Neutraliseur déclaré à CodeQL : CR, LF et les onze contrôles bidirectionnels, dans une valeur et dans "
+            + "le message, sont échappés dans la ligne réellement écrite (une seule ligne, aucun caractère brut)")
+    void crLfAndBidiNeutralizedInWrittenLine() {
+        String bidi = "\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069";
+        String hostile = "a\rb\nc" + bidi + "d";
+        try (LogCapture capture = new LogCapture()) {
+            Correlation.set("corr-test-0001");
+            try {
+                SafeLog.warn("refus\r\n" + bidi + " : {0}", hostile);
+            } finally {
+                Correlation.clear();
+            }
+            List<String> lines = capture.lines();
+            assertEquals(1, lines.size(), "une seule entrée");
+            String line = lines.get(0);
+            assertSingleLine(line);
+            for (char c : ("\r\n" + bidi).toCharArray()) {
+                assertFalse(line.indexOf(c) >= 0, String.format("U+%04X écrit tel quel : %s", (int) c, line));
+            }
+            assertTrue(line.startsWith("[corr=corr-test-0001] refus\\r\\n\\u061C\\u200E"), line);
+            assertTrue(line.contains("a\\rb\\nc\\u061C\\u200E\\u200F\\u202A\\u202B\\u202C\\u202D\\u202E\\u2066"
+                    + "\\u2067\\u2068\\u2069d"), line);
+        }
+    }
+
+    @Test
     @DisplayName("Une entrée contenant \\r\\nFAUX ÉVÉNEMENT reste sur une seule ligne")
     void crlfInjection() {
         try (LogCapture capture = new LogCapture()) {

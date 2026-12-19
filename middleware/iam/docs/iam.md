@@ -74,12 +74,16 @@ s'il est bien formé) et `iss`, sans corps, avec `Cache-Control: no-store` et `R
 `client_id` ou `redirect_uri` non enregistrés : aucune redirection, `400 {"error":"invalid_request"}` affiché par
 iam. Paramètre en double : même réponse JSON, avant toute vérification.
 
-Construction des redirections (succès et refus) : la `redirect_uri` reçue n'est comparée qu'à l'égalité exacte
-(caractère pour caractère : casse, port, fragment, chemin, encodage) avec les valeurs enregistrées ; ensuite seule la
-valeur **enregistrée** sert. Une seule fonction, `HttpSupport.authorizeRedirect`, construit le `Location` : elle part
+Construction des redirections (succès et refus) : le client est cherché par `client_id` dans le registre des clients
+(`OAuthSettings.client`) ; la `redirect_uri` reçue n'est comparée qu'à l'égalité exacte (caractère pour caractère :
+casse, port, fragment, chemin, encodage) avec les adresses enregistrées de ce client ; ensuite seule l'adresse
+**enregistrée** sert (l'instance de la configuration, jamais la chaîne reçue). Le `state` renvoyé n'est jamais la valeur
+brute : seulement la valeur rendue par `OAuthService.validState` (forme `[A-Za-z0-9._~-]{16,128}`, caractères non
+réservés d'une URL). Une seule fonction, `HttpSupport.authorizeRedirect`, construit le `Location` : elle part
 de cette valeur et ajoute `code`, `error`, `state` et `iss` par `UriBuilder.queryParam` (gabarit fixe par nom, valeurs
 passées par `buildFromMap`, donc encodées en entier : `&`, `=`, `#`, retour à la ligne, accolades) ; aucun autre nom de
-paramètre n'est accepté, aucune concaténation de chaînes. api ne pose aucune redirection.
+paramètre n'est accepté, aucune concaténation de chaînes ; chaque valeur est de plus contrôlée contre la forme de son
+nom juste avant la construction (sinon exception, aucune redirection). api ne pose aucune redirection.
 
 Origines permises (`medimage.iam.allowed-origins`, contrôle anti-CSRF du rafraîchissement, de `/oauth/revoke` et de
 `/logout`) : `https://www.<domaine>` seulement, l'origine de la PWA, comme le CORS de `scripts/wildfly/cors.cli`.

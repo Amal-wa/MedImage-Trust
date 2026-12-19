@@ -69,6 +69,37 @@ public record OAuthSettings(String issuer, String clientId, Set<String> redirect
         trustedProxies = Set.copyOf(trustedProxies);
     }
 
+    /**
+     * Client enregistré dans la configuration : identifiant et liste exacte de ses {@code redirect_uri}. Seules ces
+     * valeurs, côté serveur, servent aux redirections de {@code /oauth/authorize}.
+     */
+    public record RegisteredClient(String clientId, List<String> redirectUris) {
+        public RegisteredClient {
+            redirectUris = List.copyOf(redirectUris);
+        }
+
+        /**
+         * {@code redirect_uri} enregistrée égale, caractère pour caractère, à la valeur reçue (casse, port, chemin,
+         * encodage, fragment compris). Rend l'instance de la configuration, jamais la chaîne reçue ; vide sinon.
+         */
+        public Optional<String> registeredRedirect(String received) {
+            for (String registered : redirectUris) {
+                if (registered.equals(received)) {
+                    return Optional.of(registered);
+                }
+            }
+            return Optional.empty();
+        }
+    }
+
+    /** Registre des clients : recherche par {@code client_id} (égalité exacte). Un seul client : la PWA. */
+    public Optional<RegisteredClient> client(String id) {
+        if (!clientId.equals(id)) {
+            return Optional.empty();
+        }
+        return Optional.of(new RegisteredClient(clientId, redirectUris.stream().sorted().toList()));
+    }
+
     /** Lecture des propriétés ; vide (et une ligne de journal) si un réglage manque ou est invalide. */
     public static Optional<OAuthSettings> load(Function<String, String> props) {
         try {
