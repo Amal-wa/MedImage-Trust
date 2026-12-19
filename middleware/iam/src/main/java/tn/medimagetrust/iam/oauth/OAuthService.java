@@ -206,12 +206,16 @@ public final class OAuthService {
      * sont faits ; la connexion est vérifiée même si la requête est invalide (sans consommer le second facteur).
      */
     public AuthorizeResult authorize(AuthorizeRequest r, String clientIp) {
-        boolean clientOk = settings.clientId().equals(r.clientId());
-        // Valeur de la configuration, jamais celle reçue ; vide si la redirect_uri n'est pas enregistrée telle quelle.
-        Optional<String> redirect = registeredRedirect(r.redirectUri());
+        // Registre des clients, recherche par client_id ; puis redirect_uri enregistrée de ce client (valeur de la
+        // configuration, jamais celle reçue), vide si la valeur reçue n'en est pas une, caractère pour caractère.
+        Optional<OAuthSettings.RegisteredClient> client = settings.client(r.clientId());
+        boolean clientOk = client.isPresent();
+        Optional<String> redirect = client.flatMap(c -> c.registeredRedirect(r.redirectUri()));
         boolean pkceOk = "code".equals(r.responseType()) & Pkce.S256.equals(r.codeChallengeMethod())
                 & Pkce.isChallenge(r.codeChallenge());
-        boolean stateOk = r.state() != null && STATE.matcher(r.state()).matches();
+        // Seule source du state renvoyé dans une redirection : la valeur validée, jamais r.state() directement.
+        Optional<String> state = validState(r.state());
+        boolean stateOk = state.isPresent();
         // Client et redirect_uri enregistrés : un refus peut être renvoyé au client par redirection.
         boolean redirectable = clientOk & redirect.isPresent();
         boolean admissible = redirectable & pkceOk & stateOk;
@@ -235,9 +239,9 @@ public final class OAuthService {
             decision = new CodeDecision.Refuse(new AuthorizeResult.Error(OAuthError.INVALID_REQUEST));
         }
         return switch (decision) {
-            case CodeDecision.Grant g -> issueCode(g, r);
+            case CodeDecision.Grant g -> issueCode(g, r, state.orElseThrow());
             case CodeDecision.Refuse x -> redirectable
-                    ? errorRedirect(redirect.orElseThrow(), x.result(), stateOk ? r.state() : null)
+                    ? errorRedirect(redirect.orElseThrow(), x.result(), state.orElse(null))
                     : x.result();
         };
     }
@@ -270,8 +274,19 @@ public final class OAuthService {
         return new AuthorizeResult.ErrorRedirect(redirectUri, params, error, retryAfter);
     }
 
-    /** Émission du code : seulement après une décision d'accord. */
-    private AuthorizeResult issueCode(CodeDecision.Grant g, AuthorizeRequest r) {
+    /**
+     * {@code state} reçu, rendu seulement s'il a la forme permise ({@code [A-Za-z0-9._~-]{16,128}} : caractères non
+     * réservés d'une URL, aucun séparateur) ; vide sinon. C'est la seule source du {@code state} renvoyé.
+     */
+    public static Optional<String> validState(String received) {
+        if (received != null && STATE.matcher(received).matches()) {
+            return Optional.of(received);
+        }
+        return Optional.empty();
+    }
+
+    /** Émission du code : seulement après une décision d'accord (requête admissible, donc state validé). */
+    private AuthorizeResult issueCode(CodeDecision.Grant g, AuthorizeRequest r, String state) {
         LoginService.Result.Success s = g.login();
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         String code = grants.sealCode(new GrantTokens.Code(s.account().tenant().toString(), s.account().id(),
@@ -280,22 +295,9 @@ public final class OAuthService {
                 now, now.plus(CODE_TTL)));
         Map<String, String> params = new LinkedHashMap<>();
         params.put("code", code);
-        params.put("state", r.state());
+        params.put("state", state);
         params.put("iss", settings.issuer());
         return new AuthorizeResult.Redirect(g.redirectUri(), params);
-    }
-
-    /**
-     * {@code redirect_uri} de la configuration égale (caractère pour caractère) à la valeur reçue ; c'est l'instance de
-     * la configuration qui est rendue, et seule elle sert ensuite aux redirections (succès et refus).
-     */
-    private Optional<String> registeredRedirect(String received) {
-        for (String registered : settings.redirectUris()) {
-            if (registered.equals(received)) {
-                return Optional.of(registered);
-            }
-        }
-        return Optional.empty();
     }
 
     // ----------------------------------------------------------------- /oauth/token

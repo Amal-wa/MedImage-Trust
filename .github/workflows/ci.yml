@@ -192,6 +192,9 @@ jobs:
   codeql:
     # Deux langages : Java (middleware/) et JavaScript/TypeScript (frontend/), sans compilation (build-mode none).
     # Une analyse et une catégorie par langage (/language:<langage>, valeur par défaut d'analyze).
+    # Modèles du dépôt : pack .github/codeql/extensions/medimage-java-models (barrière log-injection sur SafeLog,
+    # CodeQL ≥ 2.25.2). GitHub détecte et utilise les packs de ce dossier, aussi en configuration avancée ; l'entrée
+    # packs: de l'action ne vise que des packs publiés. L'étape ci-dessous fait échouer le job si le pack manque.
     name: CodeQL (Java, JavaScript/TypeScript)
     runs-on: ubuntu-latest
     permissions:
@@ -199,6 +202,11 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7
+      - name: Modèles CodeQL du dépôt (.github/codeql/extensions)
+        run: |
+          pack=.github/codeql/extensions/medimage-java-models
+          test -f "$pack/codeql-pack.yml" && grep -q '^library: true$' "$pack/codeql-pack.yml"
+          grep -h 'barrierModel\|"log-injection"' "$pack"/models/*.yml
       - uses: github/codeql-action/init@v4
         with:
           languages: java-kotlin, javascript-typescript

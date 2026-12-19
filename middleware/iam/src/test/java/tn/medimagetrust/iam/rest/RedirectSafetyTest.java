@@ -130,24 +130,66 @@ class RedirectSafetyTest {
     }
 
     @Test
-    @DisplayName("Fonction unique de redirection : valeurs hostiles encodées, un paramètre chacune, sans fragment")
-    void builderEncodesEveryValue() {
+    @DisplayName("Fonction unique de redirection : valeurs permises encodées, un paramètre chacune, sans fragment")
+    void builderEncodesValues() {
         Map<String, String> params = new LinkedHashMap<>();
-        params.put("code", "v4.local.abc");
-        params.put("state", HOSTILE);
+        params.put("code", "v4.local.abc-DEF_123");
+        params.put("state", "etat~de.test_0123-456789");
         params.put("iss", IamFixture.ISSUER);
         Response r = HttpSupport.authorizeRedirect(IamFixture.REDIRECT, params, null);
         assertEquals(303, r.getStatus());
         String location = r.getHeaderString("Location");
         assertTrue(location.startsWith(IamFixture.REDIRECT + "?"), location);
-        assertTrue(!location.contains("\r") && !location.contains("\n") && !location.contains("#"), location);
         assertEquals(List.of("code", "state", "iss"), paramNames(r));
-        assertEquals(HOSTILE, TestSupport.locationParam(r, "state"), "valeur rendue à l'identique après décodage");
-        assertEquals("v4.local.abc", TestSupport.locationParam(r, "code"));
+        assertEquals("etat~de.test_0123-456789", TestSupport.locationParam(r, "state"));
+        assertEquals("v4.local.abc-DEF_123", TestSupport.locationParam(r, "code"));
         assertEquals(IamFixture.ISSUER, TestSupport.locationParam(r, "iss"));
+        assertTrue(location.contains("iss=https%3A%2F%2F"), "iss encodé : " + location);
         assertNull(URI.create(location).getRawFragment());
         assertEquals("no-store", r.getHeaderString("Cache-Control"));
         assertNull(r.getHeaderString("Retry-After"));
+    }
+
+    @Test
+    @DisplayName("Fonction unique de redirection : toute valeur hostile (&, =, #, retour à la ligne, accolades, autre "
+            + "hôte) est refusée avant la construction, aucune redirection")
+    void builderRefusesHostileValues() {
+        Map<String, Map<String, String>> cases = new LinkedHashMap<>();
+        cases.put("state hostile", Map.of("state", HOSTILE));
+        cases.put("state avec &", Map.of("state", "etat-de-test-0123&code=x"));
+        cases.put("state avec #", Map.of("state", "etat-de-test-0123#x"));
+        cases.put("state avec retour à la ligne", Map.of("state", "etat-de-test-0123\r\nX: y"));
+        cases.put("state avec accolades", Map.of("state", "etat-de-test-{code}"));
+        cases.put("code avec &", Map.of("code", "v4.local.abc&state=x"));
+        cases.put("error avec =", Map.of("error", "access_denied=1"));
+        cases.put("iss d'un autre hôte avec chemin", Map.of("iss", "https://evil.example/x"));
+        cases.put("iss en http", Map.of("iss", "http://iam.medimage.test"));
+        cases.put("valeur nulle", java.util.Collections.singletonMap("state", null));
+        cases.forEach((label, params) -> assertThrows(IllegalArgumentException.class,
+                () -> HttpSupport.authorizeRedirect(IamFixture.REDIRECT, params, null), label));
+    }
+
+    @Test
+    @DisplayName("Registre des clients : recherche par client_id ; la redirect_uri rendue est l'instance de la "
+            + "configuration, jamais la chaîne reçue ; validState ne rend qu'un state bien formé")
+    void registryReturnsConfiguredInstance() {
+        tn.medimagetrust.iam.oauth.OAuthSettings settings = f.components.services().orElseThrow().settings();
+        String received = new String(IamFixture.REDIRECT.toCharArray()); // même texte, autre objet (comme la requête)
+        String result = settings.client(IamFixture.CLIENT_ID).orElseThrow().registeredRedirect(received)
+                .orElseThrow();
+        assertEquals(IamFixture.REDIRECT, result);
+        assertTrue(result != received, "valeur de la configuration, pas la chaîne reçue");
+        assertTrue(settings.redirectUris().stream().anyMatch(configured -> configured == result),
+                "instance de la configuration");
+        assertTrue(settings.client("autre-client").isEmpty(), "client inconnu");
+        assertTrue(settings.client(null).isEmpty(), "client absent");
+        assertTrue(settings.client(IamFixture.CLIENT_ID).orElseThrow()
+                .registeredRedirect(IamFixture.REDIRECT + "#x").isEmpty());
+        for (String bad : new String[] {null, "", "court", HOSTILE, "etat-de-test-0123&code=x",
+            "etat-de-test-0123\nx"}) {
+            assertTrue(tn.medimagetrust.iam.oauth.OAuthService.validState(bad).isEmpty(), String.valueOf(bad));
+        }
+        assertEquals(STATE, tn.medimagetrust.iam.oauth.OAuthService.validState(STATE).orElseThrow());
     }
 
     @Test
