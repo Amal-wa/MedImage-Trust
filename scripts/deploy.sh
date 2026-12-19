@@ -8,7 +8,10 @@
 # Variables : MIT_BASE (défaut /opt/medimage), MIT_WILDFLY_HOME (défaut $MIT_BASE/wildfly), MIT_DOMAIN (prod),
 # MIT_API_WAR et MIT_IAM_WAR (défaut : middleware/api/target/api-1.0.war et middleware/iam/target/iam-1.0.war),
 # MIT_IAM_CLI_LIB (défaut : middleware/iam/target/cli-lib, outil de migration du magasin de clés d'iam),
-# MIT_FRONTEND_DIST (défaut : frontend/dist).
+# MIT_FRONTEND_DIST (défaut : frontend/dist ; build de production de la PWA, obligatoire),
+# MIT_ETABLISSEMENTS_FILE (liste des établissements proposés à la connexion, publiée en /etablissements.json ;
+# défaut : scripts/dev/etablissements.json en dev, frontend/etablissements.json de la version livrée en prod, écrit
+# par le job deploy-prod depuis la variable MIT_ETABLISSEMENTS de l'environnement GitHub « prod »).
 # Le test de fumée échoue au premier écart (code de sortie 1).
 set -euo pipefail
 
@@ -34,6 +37,12 @@ HOME_WF="${MIT_WILDFLY_HOME:-${MIT_BASE}/wildfly}"
 API_WAR="${MIT_API_WAR:-${MIT_REPO}/middleware/api/target/api-1.0.war}"
 IAM_WAR="${MIT_IAM_WAR:-${MIT_REPO}/middleware/iam/target/iam-1.0.war}"
 DIST="${MIT_FRONTEND_DIST:-${MIT_REPO}/frontend/dist}"
+if [[ "$ENV_NAME" == "dev" ]]; then
+    ETAB_FILE="${MIT_ETABLISSEMENTS_FILE:-${MIT_REPO}/scripts/dev/etablissements.json}"
+else
+    ETAB_FILE="${MIT_ETABLISSEMENTS_FILE:-${MIT_REPO}/frontend/etablissements.json}"
+fi
+WWW_ORIGIN="https://www.${DOMAIN}"
 
 # Options curl : en dev, on fait confiance au seul certificat autosigné ; en prod, aux autorités du système.
 CURL_TLS=()
@@ -57,18 +66,22 @@ deploy_wars() {
     done
 }
 
+# Avant tout déploiement : build de production de la PWA et liste des établissements présents et valides.
+check_frontend_inputs() {
+    local reason
+    [[ -f "${DIST}/index.html" && -f "${DIST}/sw.js" ]] \
+        || die "build de la PWA absent ou incomplet : $DIST (construire d'abord : npm --prefix frontend ci && npm --prefix frontend run build)"
+    [[ -f "$ETAB_FILE" ]] || die "liste des établissements absente : $ETAB_FILE (MIT_ETABLISSEMENTS_FILE ; voir docs/mise-en-production.md)"
+    reason="$(validate_etablissements "$ETAB_FILE")" || die "liste des établissements invalide ($ETAB_FILE) : $reason"
+}
+
 deploy_frontend() {
     local target="${MIT_SITES_DIR}/www"
     mkdir -p "$target"
-    if [[ -d "$DIST" && -n "$(ls -A "$DIST" 2>/dev/null)" ]]; then
-        log "copie de la PWA ($DIST) dans $target"
-        find "$target" -mindepth 1 -delete
-        cp -R "${DIST}/." "$target/"
-    else
-        log "AVERTISSEMENT : $DIST absent ou vide ; page de remplacement publiée (signalée comme telle)"
-        find "$target" -mindepth 1 -delete
-        placeholder_page "${target}/index.html" "www"
-    fi
+    log "copie de la PWA ($DIST) dans $target, liste des établissements ($ETAB_FILE)"
+    find "$target" -mindepth 1 -delete
+    cp -R "${DIST}/." "$target/"
+    install -m 644 "$ETAB_FILE" "${target}/etablissements.json"
     [[ -f "${MIT_SITES_DIR}/admin/index.html" ]] || placeholder_page "${MIT_SITES_DIR}/admin/index.html" "admin"
 }
 
@@ -127,6 +140,101 @@ check_headers() {
     check_common_headers www "$www_headers"
     check_common_headers admin "$admin_headers"
     log "OK : HSTS « ${HSTS_EXPECTED} » (api, iam, www, admin), Cache-Control: no-store (api, iam) ; nosniff, ni X-Powered-By ni Server (api, iam, www, admin)"
+}
+
+# En-têtes de la PWA sur www (SEC-W01, frontend/security/www-headers.<env>.cli) : CSP présente une seule fois, avec
+# frame-ancestors 'none', Trusted Types, les origines api et iam de l'environnement, sans 'unsafe-inline' ni
+# 'unsafe-eval' ; Referrer-Policy, COOP et CORP exacts.
+check_www_headers() {
+    local headers csp
+    headers="$(headers_of "${WWW_ORIGIN}/")"
+    [[ "$(grep -c '^content-security-policy:' <<<"$headers")" == "1" ]] \
+        || fail "Content-Security-Policy absente ou en double sur www"
+    csp="$(grep '^content-security-policy:' <<<"$headers")"
+    grep -Fq "frame-ancestors 'none'" <<<"$csp" || fail "CSP de www sans frame-ancestors 'none' : $csp"
+    grep -Fq "require-trusted-types-for 'script'" <<<"$csp" || fail "CSP de www sans Trusted Types : $csp"
+    grep -Fq "connect-src 'self' https://api.${DOMAIN} https://iam.${DOMAIN}" <<<"$csp" \
+        || fail "CSP de www : connect-src ne nomme pas api.${DOMAIN} et iam.${DOMAIN} : $csp"
+    if grep -Eq "unsafe-inline|unsafe-eval" <<<"$csp"; then
+        fail "CSP de www avec unsafe-inline ou unsafe-eval : $csp"
+    fi
+    grep -Eq '^referrer-policy: *no-referrer$' <<<"$headers" || fail "Referrer-Policy: no-referrer absent sur www"
+    grep -Eq '^cross-origin-opener-policy: *same-origin$' <<<"$headers" || fail "Cross-Origin-Opener-Policy absent sur www"
+    grep -Eq '^cross-origin-resource-policy: *same-origin$' <<<"$headers" || fail "Cross-Origin-Resource-Policy absent sur www"
+    log "OK : www : CSP (frame-ancestors 'none', Trusted Types, sans unsafe-inline), Referrer-Policy, COOP, CORP"
+}
+
+# La vraie PWA est servie sur www (F-M1), et non la page de remplacement : point de montage React, script du build,
+# service worker ; la liste des établissements publiée est celle du déploiement, valide (F-L8).
+check_pwa() {
+    local body served code
+    body="$(curl -fsS "${CURL_TLS[@]}" --max-time 10 "${WWW_ORIGIN}/")" || fail "${WWW_ORIGIN}/ ne répond pas"
+    if grep -q "Page de remplacement" <<<"$body"; then
+        fail "${WWW_ORIGIN}/ sert la page de remplacement au lieu de la PWA"
+    fi
+    grep -q '<div id="root"></div>' <<<"$body" || fail "${WWW_ORIGIN}/ : point de montage de la PWA absent"
+    grep -Eq '<script type="module"[^>]* src="/assets/index-[A-Za-z0-9_-]+\.js"' <<<"$body" \
+        || fail "${WWW_ORIGIN}/ : script du build de la PWA absent"
+    code="$(status_of "${WWW_ORIGIN}/sw.js")"
+    [[ "$code" == "200" ]] || fail "${WWW_ORIGIN}/sw.js répond $code au lieu de 200"
+    served="$(mktemp)"
+    curl -fsS "${CURL_TLS[@]}" --max-time 10 -o "$served" "${WWW_ORIGIN}/etablissements.json" \
+        || { rm -f "$served"; fail "${WWW_ORIGIN}/etablissements.json ne répond pas"; }
+    cmp -s "$served" "$ETAB_FILE" || { rm -f "$served"; fail "${WWW_ORIGIN}/etablissements.json diffère de $ETAB_FILE"; }
+    validate_etablissements "$served" >/dev/null || { rm -f "$served"; fail "${WWW_ORIGIN}/etablissements.json invalide"; }
+    rm -f "$served"
+    log "OK : www sert la PWA (build, service worker) et la liste des établissements du déploiement"
+}
+
+# En-têtes d'un préflight CORS (minuscules, avec la ligne d'état) : URL $1, origine $2, méthode demandée $3, en-têtes
+# demandés $4.
+preflight_of() {
+    curl -sS "${CURL_TLS[@]}" --max-time 10 -o /dev/null -D - -X OPTIONS -H "Origin: $2" \
+        -H "Access-Control-Request-Method: $3" -H "Access-Control-Request-Headers: $4" "$1" \
+        | tr -d '\r' | tr '[:upper:]' '[:lower:]'
+}
+
+# Origines permises par iam (medimage.iam.allowed-origins) : un rafraîchissement depuis admin.<domaine> est refusé
+# par le contrôle d'origine (403), le même depuis www passe ce contrôle (400 invalid_grant : aucun cookie envoyé).
+check_iam_origins() {
+    local url="https://${IAM_HOST}/oauth/token" client origin expected code
+    client="$(read_prop "${MIT_CLI_DIR}/${ENV_NAME}.properties" medimage.iam.client-id)"
+    for origin in "https://admin.${DOMAIN}" "$WWW_ORIGIN"; do
+        expected=400
+        [[ "$origin" == "$WWW_ORIGIN" ]] || expected=403
+        code="$(curl -sS "${CURL_TLS[@]}" --max-time 10 -o /dev/null -w '%{http_code}' -H "Origin: ${origin}" \
+            --data-urlencode "grant_type=refresh_token" --data-urlencode "client_id=${client}" "$url" 2>/dev/null)" \
+            || code="000"
+        [[ "$code" == "$expected" ]] || fail "rafraîchissement depuis ${origin} : $code au lieu de $expected"
+    done
+    log "OK : iam : origine ${WWW_ORIGIN} seule permise (admin.${DOMAIN} : 403)"
+}
+
+# CORS de la PWA sur api et iam (F-M2, scripts/wildfly/cors.cli) : le préflight d'un upload depuis www passe (2xx,
+# origine exacte, cookies, repr-digest autorisé ; retry-after, x-correlation-id et www-authenticate exposés) ; depuis une
+# autre origine (admin, sous-domaine voisin, site étranger), aucun en-tête CORS : le navigateur refuse.
+check_cors() {
+    local url headers origin
+    for url in "https://${API_HOST}/api/health" "https://${IAM_HOST}/oauth/token"; do
+        headers="$(preflight_of "$url" "$WWW_ORIGIN" POST "authorization,content-type,repr-digest")"
+        grep -Eq '^http/[0-9.]+ 20[04]' <<<"$headers" || fail "préflight depuis www vers $url : $(head -n 1 <<<"$headers")"
+        grep -Fxq "access-control-allow-origin: ${WWW_ORIGIN,,}" <<<"$headers" \
+            || fail "préflight depuis www vers $url : Access-Control-Allow-Origin absent ou différent"
+        grep -Eq '^access-control-allow-credentials: *true$' <<<"$headers" \
+            || fail "préflight depuis www vers $url : Access-Control-Allow-Credentials absent"
+        grep -Eq '^access-control-allow-headers:.*repr-digest' <<<"$headers" \
+            || fail "préflight depuis www vers $url : repr-digest non autorisé"
+        grep -Eq '^access-control-expose-headers:.*retry-after.*x-correlation-id.*www-authenticate' <<<"$headers" \
+            || fail "réponse vers $url : retry-after, x-correlation-id ou www-authenticate non exposés"
+        for origin in "https://admin.${DOMAIN}" "https://wwwx${DOMAIN}" "https://www.${DOMAIN}.example" \
+            "https://medimage-cors-test.example"; do
+            headers="$(preflight_of "$url" "$origin" POST "authorization,content-type,repr-digest")"
+            if grep -q '^access-control-allow-origin:' <<<"$headers"; then
+                fail "préflight depuis $origin vers $url accepté : $(grep '^access-control-allow-origin:' <<<"$headers")"
+            fi
+        done
+    done
+    log "OK : CORS : préflight d'upload depuis ${WWW_ORIGIN} accepté sur api et iam ; autres origines refusées"
 }
 
 # Jeu de clés publiques d'iam (prompt 13), sur l'hôte iam.<domaine> : 200, au moins une clé Ed25519 dont le kid
@@ -337,8 +445,11 @@ main() {
     log "déploiement ${ENV_NAME} sur $HOME_WF (domaine ${DOMAIN})"
     # Magasin de clés d'iam au format d'iam sans état avant le test de fumée (idempotent ; rien à faire en général).
     migrate_iam_keys "$HOME_WF" "$ENV_NAME"
+    check_frontend_inputs
     deploy_wars
     deploy_frontend
+    # En-têtes de la PWA et CORS (idempotents) : un serveur installé avant ces réglages les reçoit aussi.
+    apply_web_config "$HOME_WF" "$ENV_NAME"
     reload_wildfly "$HOME_WF"
 
     log "test de fumée"
@@ -349,6 +460,10 @@ main() {
     check_metadata
     check_host_isolation
     check_headers
+    check_www_headers
+    check_pwa
+    check_cors
+    check_iam_origins
     check_redirect
     check_tls
     check_whoami

@@ -1,13 +1,17 @@
-import { useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
 import { Navigate, useLocation } from 'react-router'
-import { ETABLISSEMENTS } from '../config'
+import { loadEtablissements, type Etablissement } from '../config/etablissements'
 import { passwordLengthProblem } from '../auth/password'
+import { clearTransit } from '../auth/pkceTransit'
 import { startLogin, takeEndReason } from '../auth/session'
 import { useSession } from '../auth/useSession'
 import { Notice } from '../ui/Notice'
 import { RetryAfter } from '../ui/RetryAfter'
 
-/** CU01 : établissement, identifiant, mot de passe (haché avant envoi, SEC02) et TOTP ou code de secours. */
+/**
+ * CU01 : établissement, identifiant, mot de passe (envoyé tel que saisi, en POST, sous TLS : SEC02) et TOTP ou code
+ * de secours. Au montage, tout transit PKCE resté d'une connexion abandonnée est effacé (F-L1).
+ */
 interface LoginState {
   erreur?: 'refused' | 'state' | 'busy' | 'unavailable'
   retryAfter?: number
@@ -25,7 +29,8 @@ export function Login() {
   const location = useLocation()
   const navState = (location.state ?? {}) as LoginState
   const [endReason] = useState(() => takeEndReason())
-  const [tenant, setTenant] = useState(ETABLISSEMENTS[0]?.id ?? '')
+  const [etablissements, setEtablissements] = useState<readonly Etablissement[] | 'erreur' | null>(null)
+  const [tenant, setTenant] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [mode, setMode] = useState<'totp' | 'secours'>('totp')
@@ -35,11 +40,29 @@ export function Login() {
   const [sending, setSending] = useState(false)
   const id = useId()
 
+  useEffect(() => {
+    clearTransit()
+    let live = true
+    loadEtablissements().then(
+      (list) => {
+        if (!live) return
+        setEtablissements(list)
+        setTenant((t) => t || (list[0]?.id ?? ''))
+      },
+      () => live && setEtablissements('erreur'),
+    )
+    return () => {
+      live = false
+    }
+  }, [])
+
   if (session) return <Navigate to="/" replace />
+  const ready = Array.isArray(etablissements)
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
     const lengthProblem = passwordLengthProblem(password)
+    if (!tenant) return setProblem('Choisissez votre établissement.')
     if (!username.trim()) return setProblem('Saisissez votre identifiant.')
     if (lengthProblem) return setProblem(lengthProblem)
     if (mode === 'totp' && !/^\d{6}$/.test(totp)) return setProblem('Le code TOTP compte 6 chiffres.')
@@ -72,18 +95,19 @@ export function Login() {
         </Notice>
       )}
       {problem && <Notice kind="erreur">{problem}</Notice>}
-      <form onSubmit={onSubmit} noValidate aria-describedby={`${id}-info`}>
-        <p id={`${id}-info`} className="hint">
-          Le mot de passe est haché dans le navigateur (SHA3-224) avant l’envoi.
-        </p>
+      {etablissements === 'erreur' && (
+        <Notice kind="erreur">La liste des établissements est indisponible. Réessayez plus tard.</Notice>
+      )}
+      <form onSubmit={onSubmit} noValidate>
         <div className="field">
           <label htmlFor={`${id}-etab`}>Établissement</label>
-          <select id={`${id}-etab`} value={tenant} onChange={(e) => setTenant(e.target.value)}>
-            {ETABLISSEMENTS.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.libelle}
-              </option>
-            ))}
+          <select id={`${id}-etab`} value={tenant} onChange={(e) => setTenant(e.target.value)} disabled={!ready}>
+            {ready &&
+              etablissements.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.libelle}
+                </option>
+              ))}
           </select>
         </div>
         <div className="field">
@@ -135,7 +159,7 @@ export function Login() {
             <input id={`${id}-sec`} autoComplete="off" value={recovery} onChange={(e) => setRecovery(e.target.value)} />
           </div>
         )}
-        <button type="submit" disabled={sending}>
+        <button type="submit" disabled={sending || !ready}>
           {sending ? 'Connexion…' : 'Se connecter'}
         </button>
       </form>

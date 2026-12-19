@@ -1,4 +1,5 @@
-# Mises à jour de dépendances : bibliothèques Maven du middleware et actions GitHub épinglées.
+# Mises à jour de dépendances : bibliothèques Maven du middleware, paquets npm de la PWA (frontend/) et actions GitHub
+# épinglées.
 #
 # Mises à jour de version : regroupées en une seule PR par écosystème et par semaine (groups, applies-to:
 # version-updates), au plus 3 PR ouvertes. Mises à jour de sécurité : jamais regroupées, une PR immédiate par alerte
@@ -19,6 +20,16 @@ updates:
       - dependency-name: "org.hibernate.orm:*"
     groups:
       maven-hebdomadaire:
+        applies-to: version-updates
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+    groups:
+      npm-hebdomadaire:
         applies-to: version-updates
         patterns: ["*"]
   - package-ecosystem: github-actions

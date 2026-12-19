@@ -31,6 +31,7 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,6 +48,8 @@ class BypassAttemptsTest {
 
     private static final AtomicInteger IP = new AtomicInteger(1);
     private static final Pattern CODE = Pattern.compile("(?:^|&)code=([^&]+)");
+    /** Forme du {@code state} acceptée par iam (OAuthService). */
+    private static final Pattern WELL_FORMED_STATE = Pattern.compile("[A-Za-z0-9._~-]{16,128}");
 
     private IamFixture f;
     private OAuthResource oauth;
@@ -118,6 +121,15 @@ class BypassAttemptsTest {
         return m;
     }
 
+    private static String valueOf(List<String[]> pairs, String name) {
+        for (String[] p : pairs) {
+            if (p[0].equals(name)) {
+                return p[1];
+            }
+        }
+        return null;
+    }
+
     private Response authorize(List<String[]> pairs) {
         return oauth.authorize(form(pairs), TestSupport.connection(freshIp()));
     }
@@ -126,10 +138,16 @@ class BypassAttemptsTest {
         return f.audit.events.stream().filter(e -> e.type() == AuditEventType.LOGIN_SUCCESS).count();
     }
 
-    /** Aucun code : ni redirection, ni code stocké, ni connexion réussie journalisée. */
+    /**
+     * Aucun code : ni code dans une redirection (une redirection n'est permise que vers la {@code redirect_uri}
+     * enregistrée, avec {@code error}), ni code stocké, ni connexion réussie journalisée.
+     */
     private void assertNoCode(Response r, int codesBefore, long successesBefore, String label) {
-        assertNotEquals(303, r.getStatus(), label);
-        assertNull(r.getHeaderString("Location"), label);
+        if (r.getStatus() == 303) {
+            assertNotNull(TestSupport.authorizeError(r), label);
+        } else {
+            assertNull(r.getHeaderString("Location"), label);
+        }
         assertEquals(codesBefore, f.store.authCodeCount(), label + " : aucun code stocké");
         assertEquals(successesBefore, successes(), label + " : aucune connexion réussie");
     }
@@ -156,15 +174,28 @@ class BypassAttemptsTest {
         assertEquals(before, f.hasher.computations(), label);
     }
 
-    /** Requête OAuth invalide avec le bon mot de passe et le bon TOTP : invalid_request, connexion vérifiée. */
-    private void assertInvalidRequest(List<String[]> pairs, String label) {
+    /**
+     * Requête OAuth invalide avec le bon mot de passe et le bon TOTP : invalid_request, connexion vérifiée. Client ou
+     * {@code redirect_uri} non enregistrés ({@code redirected} faux) : erreur JSON, jamais de redirection. Sinon :
+     * redirection vers la {@code redirect_uri} enregistrée avec {@code error=invalid_request}, et le {@code state}
+     * reçu seulement s'il est bien formé.
+     */
+    private void assertInvalidRequest(List<String[]> pairs, String label, boolean redirected) {
         long invalid = f.audit.events.stream().filter(e -> "invalid_request".equals(e.reason())).count();
         int codes = f.store.authCodeCount();
         long ok = successes();
         long before = f.hasher.computations();
         Response r = authorize(pairs);
-        assertEquals(400, r.getStatus(), label);
-        assertEquals("{\"error\":\"invalid_request\"}", r.getEntity(), label);
+        if (redirected) {
+            assertEquals("invalid_request", TestSupport.authorizeError(r), label);
+            String sent = valueOf(pairs, "state");
+            String expected = sent != null && WELL_FORMED_STATE.matcher(sent).matches() ? sent : null;
+            assertEquals(expected, TestSupport.locationParam(r, "state"), label + " : state");
+        } else {
+            assertEquals(400, r.getStatus(), label);
+            assertEquals("{\"error\":\"invalid_request\"}", r.getEntity(), label);
+            assertNull(r.getHeaderString("Location"), label + " : aucune redirection");
+        }
         assertNoCode(r, codes, ok, label);
         assertEquals(before + 1, f.hasher.computations(), label + " : connexion vérifiée, un Argon2id");
         assertEquals(invalid + 1, f.audit.events.stream().filter(e -> "invalid_request".equals(e.reason())).count(),
@@ -229,7 +260,8 @@ class BypassAttemptsTest {
 
     @Test
     @DisplayName("Alerte 9 (OAuthService, client et redirect_uri) : client_id ou redirect_uri absent, vide, en double, "
-            + "autre casse ou autre valeur, avec le bon mot de passe et le bon TOTP : invalid_request, aucun code")
+            + "autre casse ou autre valeur, avec le bon mot de passe et le bon TOTP : invalid_request en JSON, jamais "
+            + "de redirection, aucun code")
     void alert9ClientAndRedirectVariants() {
         List<String[]> valid = validAuthorize(alice, verifier());
         Map<String, List<String[]>> cases = new LinkedHashMap<>();
@@ -245,7 +277,7 @@ class BypassAttemptsTest {
                 with(valid, "redirect_uri", IamFixture.REDIRECT.toUpperCase(Locale.ROOT)));
         cases.put("redirect_uri avec requête", with(valid, "redirect_uri", IamFixture.REDIRECT + "?x=1"));
         cases.put("redirect_uri étrangère", with(valid, "redirect_uri", "https://evil.example/connexion/retour"));
-        cases.forEach((label, pairs) -> assertInvalidRequest(pairs, label));
+        cases.forEach((label, pairs) -> assertInvalidRequest(pairs, label, false));
         assertDuplicateRefused(twice(valid, "client_id", IamFixture.CLIENT_ID), "client_id en double");
         assertDuplicateRefused(twice(valid, "redirect_uri", "https://evil.example/"), "redirect_uri en double");
         assertEquals(303, authorize(valid).getStatus(), "TOTP non consommé : la même saisie, valide, aboutit");
@@ -253,7 +285,8 @@ class BypassAttemptsTest {
 
     @Test
     @DisplayName("Alerte 10 (OAuthService, response_type, PKCE et state) : absent, vide, en double, autre casse, plain "
-            + "ou trop court, avec le bon mot de passe et le bon TOTP : invalid_request, aucun code")
+            + "ou trop court, avec le bon mot de passe et le bon TOTP : invalid_request renvoyé à la redirect_uri "
+            + "enregistrée, aucun code")
     void alert10PkceAndStateVariants() {
         String v = verifier();
         List<String[]> valid = validAuthorize(alice, v);
@@ -274,7 +307,7 @@ class BypassAttemptsTest {
         cases.put("state absent", without(valid, "state"));
         cases.put("state vide", with(valid, "state", ""));
         cases.put("state trop court", with(valid, "state", "court"));
-        cases.forEach((label, pairs) -> assertInvalidRequest(pairs, label));
+        cases.forEach((label, pairs) -> assertInvalidRequest(pairs, label, true));
         assertDuplicateRefused(twice(valid, "response_type", "code"), "response_type en double");
         assertDuplicateRefused(twice(valid, "code_challenge_method", "plain"), "méthode en double");
         assertDuplicateRefused(twice(valid, "code_challenge", challenge), "challenge en double");

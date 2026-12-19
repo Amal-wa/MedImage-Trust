@@ -59,6 +59,8 @@ Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que la cor
 1. **Échappements perdus dans la regex CORS.** `\\.` et `\\d` arrivent dans le modèle sous la forme `.` et `d` :
    `^(https://(?:.+.)?medimage.localhost(?::d{1,5})?…`. Le point accepte n'importe quel caractère et une origine avec
    un port explicite (`https://x.medimage.localhost:8443`) est refusée. Sans effet pour nos origines sur le port 443.
+   Sur api et iam, `cors.cli` remplace ce motif par l'égalité exacte avec `https://www.<domaine>` ; il reste sur www
+   et admin (requêtes de même origine).
 2. **`add-api.cli` ne pose pas `Cache-Control`** sur les hôtes api et iam : `Cache-Control: no-store` y est posé par
    l'application (`NoStoreFilter`), ce que vérifie le test de fumée. (`nosniff`, absent lui aussi des scripts fournis, est
    ajouté par un durcissement, voir plus haut.)
@@ -74,6 +76,7 @@ Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que la cor
 |---|---|
 | `tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron en TLSv1.3 seulement, sur l'écouteur HTTPS |
 | `limits.cli` | `max-post-size` et `read-timeout` de l'écouteur HTTPS ; `managed-executor-service` `medimage-imaging` |
+| `cors.cli` | CORS de la PWA sur les hôtes api et iam, sans toucher aux copies (comme `hsts.cli`) : remplace la valeur des filtres `Access-Control-Allow-Headers` (`repr-digest` en plus) et `Access-Control-Expose-Headers` (`retry-after`, `x-correlation-id`, `www-authenticate` en plus), et le prédicat des sept `filter-ref` CORS d'`api-host` et d'`iam-host` par `equals(%{i,Origin},'https://www.<domaine>')` : origine de la PWA seulement, égalité exacte (le constat 1 ne s'applique plus à ces deux hôtes). Idempotent (`write-attribute`), appliqué par `install-wildfly.sh` et à chaque `deploy.sh`. **Vérifié** sur WildFly 42.0.0.Final (conteneur local, après `default-host.cli` et `add-api.cli` intacts) : `https://www.medimage.localhost` reçoit les en-têtes ; `admin.`, `wwwxmedimage.localhost` et un site étranger n'en reçoivent aucun ; www garde le motif des scripts fournis |
 | `hsts.cli` | remplace la valeur du filtre `hsts-header` (créé par `default-host.cli`, valeur fixe du script fourni) par `hsts.value` de l'environnement ; `default-host.cli` reste inchangé |
 | `api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |
 | `dev.properties`, `prod.properties` | toutes les propriétés lues par les `.cli` |

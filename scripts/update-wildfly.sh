@@ -40,9 +40,11 @@ OLD_VERSION="${OLD_VERSION#wildfly-}"
 
 # Dernière version publiée (hors préversions) d'après l'API GitHub.
 latest_version() {
-    curl -fsSL -H 'Accept: application/vnd.github+json' \
-        https://api.github.com/repos/wildfly/wildfly/releases/latest \
-        | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/'
+    local json
+    json="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+        https://api.github.com/repos/wildfly/wildfly/releases/latest)" || return 1
+    # Première ligne « tag_name » seulement (sans grep -m dans un tube : SC2337 sous pipefail).
+    sed -n -E '/"tag_name"/{s/.*"tag_name": *"([^"]+)".*/\1/p;q;}' <<<"$json"
 }
 
 # Vrai si la version $1 est strictement plus récente que $2 (ordre des versions de sort -V).

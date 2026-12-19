@@ -1,7 +1,6 @@
 import { getConfig } from '../config'
 import { ApiError, kindForStatus, parseRetryAfter } from '../api/errors'
 import { revokeAllObjectUrls } from '../ui/objectUrls'
-import { hashPassword } from './password'
 import { createPkce } from './pkce'
 import { clearTransit, putTransit, takeTransit } from './pkceTransit'
 import { clearAccessToken, getAccessToken, getSession, setAccessToken } from './tokenStore'
@@ -119,8 +118,8 @@ export const submitForm: FormSubmitter = (action, fields) => {
 }
 
 /**
- * Étape 1 : PKCE S256, puis formulaire POST vers iam /oauth/authorize. Le mot de passe part haché
- * (hashPassword, SEC02) dans le corps du formulaire, jamais dans l'URL.
+ * Étape 1 : PKCE S256, puis formulaire POST vers iam /oauth/authorize. Le mot de passe part tel que saisi, dans le
+ * corps du formulaire, sous TLS (SEC02) : jamais dans l'URL, un journal ni le stockage du navigateur.
  */
 export async function startLogin(input: LoginInput, submit: FormSubmitter = submitForm): Promise<void> {
   const cfg = getConfig()
@@ -135,7 +134,7 @@ export async function startLogin(input: LoginInput, submit: FormSubmitter = subm
     code_challenge_method: 'S256',
     tenant: input.tenant,
     username: input.username,
-    password: hashPassword(input.password),
+    password: input.password,
   }
   if (input.recoveryCode) fields.recovery_code = input.recoveryCode
   else fields.totp = input.totp ?? ''
@@ -146,15 +145,20 @@ export type CallbackResult =
   | { ok: true }
   | { ok: false; reason: 'refused' | 'state' | 'busy' | 'unavailable'; retryAfter?: number }
 
-/** Étape 2, sur /connexion/retour : contrôle du state, échange du code (PKCE) contre le jeton d'accès. */
+/**
+ * Étape 2, sur /connexion/retour. Le transit PKCE est lu puis effacé dans tous les cas. Le state est contrôlé avant
+ * tout, erreur comprise (RFC 6749 §4.1.2.1 : iam renvoie error et state) : une réponse dont le state ne correspond
+ * pas est écartée. Erreur d'iam : message générique, sans détail. Sinon, échange du code (PKCE) contre le jeton.
+ */
 export async function completeLogin(search: string): Promise<CallbackResult> {
   const params = new URLSearchParams(search)
   const transit = takeTransit()
-  const error = params.get('error')
-  if (error) return { ok: false, reason: error === 'temporarily_unavailable' ? 'busy' : 'refused' }
-  const code = params.get('code')
   const state = params.get('state')
-  if (!transit || !code || !state || state !== transit.state) return { ok: false, reason: 'state' }
+  if (!transit || !state || state !== transit.state) return { ok: false, reason: 'state' }
+  const error = params.get('error')
+  if (error !== null) return { ok: false, reason: error === 'temporarily_unavailable' ? 'busy' : 'refused' }
+  const code = params.get('code')
+  if (!code) return { ok: false, reason: 'state' }
   const cfg = getConfig()
   let res: Response
   try {
@@ -208,9 +212,9 @@ export function needsReauth(now: number = Date.now()): boolean {
   return s.claims.authTime === undefined || now - s.claims.authTime > REAUTH_MAX_AGE_MS
 }
 
-/** POST /reauth (mot de passe haché + TOTP ou code de secours) : nouveau jeton avec auth_time à jour. */
+/** POST /reauth (mot de passe tel que saisi + TOTP ou code de secours) : nouveau jeton avec auth_time à jour. */
 export async function reauthenticate(password: string, second: { totp?: string; recoveryCode?: string }): Promise<void> {
-  const form: Record<string, string> = { password: hashPassword(password) }
+  const form: Record<string, string> = { password }
   if (second.recoveryCode) form.recovery_code = second.recoveryCode
   else form.totp = second.totp ?? ''
   const res = await iamPost('/reauth', form, true)
@@ -237,14 +241,25 @@ export async function purgeLocal(): Promise<void> {
   }
 }
 
-/** Déconnexion : révocation côté iam (jeton et famille de rafraîchissement, cookies effacés), puis purge. */
-export async function logout(): Promise<void> {
-  try {
-    if (getAccessToken()) await iamPost('/oauth/revoke', {}, true)
-  } catch {
-    // iam injoignable : la purge locale a lieu quand même ; le jeton expire en 5 min au plus
-  } finally {
-    lastEndReason = 'logout'
-    await purgeLocal()
-  }
+/**
+ * Déconnexion : révocation côté iam, toujours tentée, même sans jeton d'accès en mémoire. iam révoque le jeton
+ * présenté et la famille du cookie de rafraîchissement (credentials: 'include', Origin posée par le navigateur), puis
+ * efface les cookies. La purge locale suit dans tous les cas. Appels simultanés (plusieurs 401) : une seule
+ * révocation. `reason` : motif affiché par l'écran de connexion.
+ */
+let logoutInFlight: Promise<void> | null = null
+
+export function logout(reason: 'logout' | 'expired' = 'logout'): Promise<void> {
+  logoutInFlight ??= (async () => {
+    try {
+      await iamPost('/oauth/revoke', {}, true)
+    } catch {
+      // iam injoignable : la purge locale a lieu quand même ; le jeton expire en 5 min au plus
+    } finally {
+      lastEndReason = reason
+      await purgeLocal()
+      logoutInFlight = null
+    }
+  })()
+  return logoutInFlight
 }

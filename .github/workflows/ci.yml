@@ -3,7 +3,7 @@ name: CI
 
 # Un seul run par commit : push sur main seulement (après fusion), pull_request vers toute branche (le run de la PR
 # remplace celui du push de la branche), lancement manuel. Les noms de jobs (checks requis du ruleset protection-main)
-# ne changent pas.
+# ne changent pas, sauf CodeQL, renommé avec l'ajout de JavaScript/TypeScript (ruleset à mettre à jour : docs/ci-cd.md).
 on:
   push:
     branches: [main]
@@ -114,6 +114,66 @@ jobs:
           MIT_BASE: ${{ runner.temp }}/medimage
         run: bash scripts/ci/check-hibernate-wildfly.sh
 
+  frontend:
+    # PWA (frontend/) : dépendances verrouillées installées sans scripts, ESLint (règles de sécurité : aucune insertion
+    # d'HTML, aucun stockage), types, tests unitaires, build de production et build mock, puis Playwright sur les mocks et
+    # sur le build de production (CSP avec Trusted Types, service worker). Produit l'artefact frontend-dist.
+    name: PWA (lint, types, tests, build, e2e)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          # engines : node >= 24.15 (jsdom 31), imposé par engine-strict=true (.npmrc).
+          node-version: '24'
+          check-latest: true
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Dépendances (package-lock.json, sans scripts d'installation)
+        run: npm ci --ignore-scripts
+      - name: ESLint
+        run: npm run lint
+      - name: Types
+        run: npm run typecheck
+      - name: Tests unitaires
+        run: npm test
+      - name: Build de production
+        run: npm run build
+      - name: Build mock (Playwright)
+        run: npm run build:mock
+      - name: Chromium de Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Playwright (mocks et build de production)
+        env:
+          CI: 'true'
+        run: npx playwright test
+      - name: Aucun établissement synthétique dans le build de production
+        run: |
+          if grep -rl -e 'synthétique' -e '11111111-1111-4111-8111-111111111111' dist; then
+            echo "::error::données synthétiques dans frontend/dist"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-rapport
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   gitleaks:
     name: gitleaks (secrets dans tout l'historique)
     runs-on: ubuntu-latest
@@ -130,7 +190,9 @@ jobs:
           GITLEAKS_CONFIG: .gitleaks.toml
 
   codeql:
-    name: CodeQL (Java)
+    # Deux langages : Java (middleware/) et JavaScript/TypeScript (frontend/), sans compilation (build-mode none).
+    # Une analyse et une catégorie par langage (/language:<langage>, valeur par défaut d'analyze).
+    name: CodeQL (Java, JavaScript/TypeScript)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -139,12 +201,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: github/codeql-action/init@v4
         with:
-          languages: java-kotlin
+          languages: java-kotlin, javascript-typescript
           build-mode: none
           queries: security-extended
       - uses: github/codeql-action/analyze@v4
-        with:
-          category: /language:java-kotlin
 
   dependency-review:
     name: revue des dépendances (PR)
@@ -175,6 +235,13 @@ jobs:
           # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
           show-download-progress: true
       - uses: ./.github/actions/maven-cache
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          check-latest: true
+      - name: Nomenclature npm de la PWA (package-lock.json, sans installation)
+        working-directory: frontend
+        run: npm sbom --package-lock-only --sbom-format cyclonedx --sbom-type application > bom.json
       - name: Nomenclature agrégée des modules (outil de migration compris)
         # Version du plugin épinglée dans le pluginManagement de middleware/pom.xml (2.9.3). En ligne : ce goal refuse
         # le mode hors ligne (« Goal requires online mode ») ; le préchargement l'a déjà exécuté, rien n'est téléchargé.
@@ -185,6 +252,7 @@ jobs:
           path: |
             middleware/target/bom.json
             middleware/target/bom.xml
+            frontend/bom.json
 
   shellcheck:
     name: ShellCheck

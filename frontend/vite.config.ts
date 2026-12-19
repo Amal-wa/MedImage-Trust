@@ -6,13 +6,13 @@ import { mockIamPlugin } from './mock-server/iamPlugin.ts'
 import { previewHeaders, type Origins } from './security/headers.ts'
 import { isNetworkOnly, PRECACHE_GLOBS } from './src/sw/policy.ts'
 
-/** Ports fixes : la CSP de `vite preview` nomme les origines api et iam déduites de l'hôte. */
+/** Ports fixes : la CSP de `vite preview` nomme les origines api et iam déduites de l'hôte (https, F-L9). */
 export const PREVIEW_PORT = 4173
 export const MOCK_PREVIEW_PORT = 4174
 
 function previewOrigins(env: Record<string, string>, port: number): Origins {
   const pick = (v: string | undefined, sub: string) =>
-    v === 'self' ? "'self'" : v || `http://${sub}.localhost:${port}`
+    v === 'self' ? "'self'" : v || `https://${sub}.localhost:${port}`
   return { api: pick(env.VITE_API_ORIGIN, 'api'), iam: pick(env.VITE_IAM_ORIGIN, 'iam') }
 }
 
@@ -50,6 +50,8 @@ export default defineConfig(({ mode }) => {
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           cleanupOutdatedCaches: true,
+          // Runtime Workbox inclus dans sw.js : aucun importScripts, que Trusted Types refuserait (CSP de sw.js).
+          inlineWorkboxRuntime: true,
           clientsClaim: true,
           skipWaiting: true,
           // /api, iam, toute autre origine et toutes les images : réseau seul, jamais mis en cache (no-store).

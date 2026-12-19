@@ -6,7 +6,7 @@ import { passwordLengthProblem } from './password'
 import { cancelReauth, isReauthOpen, resolveReauth, subscribeReauth } from './reauth'
 import { reauthenticate } from './session'
 
-/** Fenêtre modale de ré-authentification (SEC02) : mot de passe (haché) et TOTP ou code de secours. */
+/** Fenêtre modale de ré-authentification (SEC02) : mot de passe et TOTP ou code de secours. */
 export function ReauthDialog() {
   const open = useSyncExternalStore(subscribeReauth, isReauthOpen, isReauthOpen)
   const ref = useRef<HTMLDialogElement>(null)
