@@ -6,6 +6,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.NewCookie;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriBuilder;
 import tn.medimagetrust.common.security.FingerprintCookie;
 import tn.medimagetrust.iam.oauth.OAuthError;
 import tn.medimagetrust.iam.oauth.OAuthService;
@@ -16,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -26,6 +28,10 @@ final class HttpSupport {
 
     /** Cookie du jeton de rafraîchissement (préfixe {@code __Host-} : Secure, Path=/, sans Domain). */
     static final String REFRESH_COOKIE = "__Host-mit-refresh";
+
+    /** Paramètres permis dans une redirection de {@code /oauth/authorize}, et leur gabarit fixe (UriBuilder). */
+    static final Map<String, String> REDIRECT_PARAMS = Map.of("code", "{code}", "error", "{error}", "state", "{state}",
+            "iss", "{iss}");
 
     private HttpSupport() {
     }
@@ -53,11 +59,25 @@ final class HttpSupport {
     }
 
     /**
-     * Refus de {@code /oauth/authorize} renvoyé au client : 303 vers la {@code redirect_uri} enregistrée, sans cache ni
-     * référent. {@code Retry-After} (secondes, arrondi au-dessus) pour le ralentissement par adresse.
+     * Seule fonction qui construit une redirection de {@code /oauth/authorize} (succès avec {@code code} et refus avec
+     * {@code error}) : 303 vers la {@code redirect_uri} <b>enregistrée</b> du client (valeur de la configuration, rendue
+     * par {@code OAuthService} après la comparaison exacte avec la valeur reçue ; jamais la chaîne de la requête). Les
+     * paramètres sont ajoutés par {@link UriBuilder#queryParam}, dans l'ordre, sous la forme d'un gabarit fixe par nom
+     * ({@link #REDIRECT_PARAMS}) ; les valeurs ne passent que par {@link UriBuilder#buildFromMap}, qui les encode en
+     * entier ({@code &}, {@code =}, {@code #}, retour à la ligne, accolades, {@code %} : aucune valeur ne peut ajouter
+     * un paramètre ni un fragment, ni être lue comme un gabarit). Nom inconnu : refus. Sans cache ni référent ;
+     * {@code Retry-After} (secondes, arrondi au-dessus) pour le ralentissement par adresse.
      */
-    static Response errorRedirect(String location, Duration retryAfter) {
-        Response.ResponseBuilder b = Response.seeOther(java.net.URI.create(location))
+    static Response authorizeRedirect(String registeredRedirectUri, Map<String, String> params, Duration retryAfter) {
+        UriBuilder location = UriBuilder.fromUri(registeredRedirectUri);
+        for (String name : params.keySet()) {
+            String template = REDIRECT_PARAMS.get(name);
+            if (template == null) {
+                throw new IllegalArgumentException("paramètre de redirection inconnu");
+            }
+            location.queryParam(name, template);
+        }
+        Response.ResponseBuilder b = Response.seeOther(location.buildFromMap(params))
                 .header(HttpHeaders.CACHE_CONTROL, "no-store").header("Pragma", "no-cache")
                 .header("Referrer-Policy", "no-referrer");
         if (retryAfter != null) {

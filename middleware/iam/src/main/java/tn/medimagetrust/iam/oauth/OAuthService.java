@@ -15,13 +15,14 @@ import tn.medimagetrust.iam.keys.SigningKeyProvider;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.store.IamStore;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -84,8 +85,16 @@ public final class OAuthService {
 
     /** Résultat de {@code /oauth/authorize}. */
     public sealed interface AuthorizeResult {
-        /** Succès : redirection 303 vers la {@code redirect_uri} avec {@code code}, {@code state} et {@code iss}. */
-        record Redirect(String location) implements AuthorizeResult {
+        /**
+         * Succès : redirection 303 vers la {@code redirect_uri} <b>enregistrée</b> ({@code registeredRedirectUri}, valeur
+         * de la configuration, jamais la chaîne reçue), avec les paramètres {@code code}, {@code state} et {@code iss}
+         * (dans cet ordre). L'URL est construite et encodée par la couche HTTP (une seule fonction), pas ici.
+         */
+        record Redirect(String registeredRedirectUri, Map<String, String> params) implements AuthorizeResult {
+            public Redirect {
+                params = Collections.unmodifiableMap(new LinkedHashMap<>(params));
+            }
+
             @Override
             public String toString() {
                 return "Redirect[code masqué]";
@@ -108,7 +117,11 @@ public final class OAuthService {
          * configuration avec {@code error}, {@code state} (s'il est bien formé) et {@code iss} (RFC 6749 §4.1.2.1,
          * RFC 9207). {@code retryAfter} : délai du ralentissement par adresse, sinon null.
          */
-        record ErrorRedirect(String location, OAuthError error, Duration retryAfter) implements AuthorizeResult {
+        record ErrorRedirect(String registeredRedirectUri, Map<String, String> params, OAuthError error,
+                             Duration retryAfter) implements AuthorizeResult {
+            public ErrorRedirect {
+                params = Collections.unmodifiableMap(new LinkedHashMap<>(params));
+            }
         }
     }
 
@@ -248,9 +261,13 @@ public final class OAuthService {
             }
             case AuthorizeResult.Redirect x -> throw new IllegalStateException("redirection de succès dans un refus");
         }
-        String location = redirectUri + (redirectUri.contains("?") ? "&" : "?") + "error=" + error.code()
-                + (state == null ? "" : "&state=" + enc(state)) + "&iss=" + enc(settings.issuer());
-        return new AuthorizeResult.ErrorRedirect(location, error, retryAfter);
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("error", error.code());
+        if (state != null) {
+            params.put("state", state);
+        }
+        params.put("iss", settings.issuer());
+        return new AuthorizeResult.ErrorRedirect(redirectUri, params, error, retryAfter);
     }
 
     /** Émission du code : seulement après une décision d'accord. */
@@ -261,11 +278,17 @@ public final class OAuthService {
                 settings.clientId(),
                 g.redirectUri(), r.codeChallenge(), issuer.randomId(16), issuer.randomId(16), s.authTime(), s.amr(),
                 now, now.plus(CODE_TTL)));
-        return new AuthorizeResult.Redirect(g.redirectUri() + (g.redirectUri().contains("?") ? "&" : "?")
-                + "code=" + code + "&state=" + enc(r.state()) + "&iss=" + enc(settings.issuer()));
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("code", code);
+        params.put("state", r.state());
+        params.put("iss", settings.issuer());
+        return new AuthorizeResult.Redirect(g.redirectUri(), params);
     }
 
-    /** {@code redirect_uri} de la configuration égale (caractère pour caractère) à la valeur reçue. */
+    /**
+     * {@code redirect_uri} de la configuration égale (caractère pour caractère) à la valeur reçue ; c'est l'instance de
+     * la configuration qui est rendue, et seule elle sert ensuite aux redirections (succès et refus).
+     */
     private Optional<String> registeredRedirect(String received) {
         for (String registered : settings.redirectUris()) {
             if (registered.equals(received)) {
@@ -483,9 +506,5 @@ public final class OAuthService {
     private Instant familyEnd(Instant authTime) {
         return authTime.plus(settings.refreshMax()).plus(AccessTokenVerifier.MAX_LIFETIME)
                 .plus(AccessTokenVerifier.CLOCK_SKEW);
-    }
-
-    private static String enc(String s) {
-        return URLEncoder.encode(s, StandardCharsets.UTF_8);
     }
 }

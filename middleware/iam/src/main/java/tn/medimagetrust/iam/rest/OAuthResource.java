@@ -16,7 +16,6 @@ import tn.medimagetrust.iam.IamComponents;
 import tn.medimagetrust.iam.oauth.OAuthError;
 import tn.medimagetrust.iam.oauth.OAuthService;
 
-import java.net.URI;
 import java.time.Clock;
 import java.util.Optional;
 
@@ -83,11 +82,11 @@ public class OAuthResource {
         }
         try {
             return switch (s.get().oauth().authorize(r, HttpSupport.clientIp(request, s.get().settings()))) {
-                case OAuthService.AuthorizeResult.Redirect ok -> Response.seeOther(URI.create(ok.location()))
-                        .header(HttpHeaders.CACHE_CONTROL, "no-store").header("Pragma", "no-cache")
-                        .header("Referrer-Policy", "no-referrer").build();
-                case OAuthService.AuthorizeResult.ErrorRedirect e -> HttpSupport.errorRedirect(e.location(),
-                        e.retryAfter());
+                // Succès et refus : même fonction, redirect_uri enregistrée, paramètres encodés par UriBuilder.
+                case OAuthService.AuthorizeResult.Redirect ok ->
+                        HttpSupport.authorizeRedirect(ok.registeredRedirectUri(), ok.params(), null);
+                case OAuthService.AuthorizeResult.ErrorRedirect e ->
+                        HttpSupport.authorizeRedirect(e.registeredRedirectUri(), e.params(), e.retryAfter());
                 case OAuthService.AuthorizeResult.Error e -> HttpSupport.error(e.error());
                 case OAuthService.AuthorizeResult.Throttled t -> HttpSupport.tooManyRequests(t.retryAfter());
             };

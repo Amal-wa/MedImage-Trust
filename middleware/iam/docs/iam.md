@@ -74,6 +74,13 @@ s'il est bien formé) et `iss`, sans corps, avec `Cache-Control: no-store` et `R
 `client_id` ou `redirect_uri` non enregistrés : aucune redirection, `400 {"error":"invalid_request"}` affiché par
 iam. Paramètre en double : même réponse JSON, avant toute vérification.
 
+Construction des redirections (succès et refus) : la `redirect_uri` reçue n'est comparée qu'à l'égalité exacte
+(caractère pour caractère : casse, port, fragment, chemin, encodage) avec les valeurs enregistrées ; ensuite seule la
+valeur **enregistrée** sert. Une seule fonction, `HttpSupport.authorizeRedirect`, construit le `Location` : elle part
+de cette valeur et ajoute `code`, `error`, `state` et `iss` par `UriBuilder.queryParam` (gabarit fixe par nom, valeurs
+passées par `buildFromMap`, donc encodées en entier : `&`, `=`, `#`, retour à la ligne, accolades) ; aucun autre nom de
+paramètre n'est accepté, aucune concaténation de chaînes. api ne pose aucune redirection.
+
 Origines permises (`medimage.iam.allowed-origins`, contrôle anti-CSRF du rafraîchissement, de `/oauth/revoke` et de
 `/logout`) : `https://www.<domaine>` seulement, l'origine de la PWA, comme le CORS de `scripts/wildfly/cors.cli`.
 Toute autre origine, `https://admin.<domaine>` comprise, reçoit `403`. **Une origine admin sera ajoutée avec
@@ -492,6 +499,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `WebXmlTest` | filtre de rôles RESTEasy ; filtre sans session sur `/*`, configuration de session minimale |
 | `EndToEndTest` | chaîne complète et tous les refus génériques (redirection avec `error`, `state` fixe : réponses identiques) ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
 | `AllowedOriginsTest` | `dev.properties` et `prod.properties` (MIT_DOMAIN remplacé) : `medimage.iam.allowed-origins` vaut exactement `https://www.<domaine>` ; www permise ; admin, domaine nu, api, iam, `http://www` et un suffixe étranger refusés par le contrôle d'origine ; `iam-properties.cli` remplace une valeur déjà présente |
+| `RedirectSafetyTest` | `redirect_uri` à un caractère près, avec fragment, autre casse, port, chemin en plus, autre encodage, requête ajoutée, identifiants, http : 400 JSON sans redirection ni code (identifiants justes) ; `state` avec `&`, `=`, `#` ou retour à la ligne : refusé, jamais repris, seuls `error` et `iss` ; fonction unique : valeurs hostiles encodées, un paramètre chacune, sans fragment ; requête enregistrée gardée ; nom inconnu refusé |
 | `AuthorizeErrorRedirectTest` | refus de `/oauth/authorize` : redirection vers la `redirect_uri` enregistrée (y compris la seconde) avec `error=access_denied`, le `state` et `iss`, sans code ni cache ; `client_id` ou `redirect_uri` non enregistrés : JSON sans redirection ; `state` mal formé jamais repris ; mot de passe faux, TOTP faux, compte inconnu, tenant inconnu, tenant suspendu : même réponse, un Argon2id chacun |
 | `BypassAttemptsTest` | une méthode par alerte CodeQL `java/user-controlled-bypass` de la PR #27 : paramètres absents, vides, en double, autre casse, compte inconnu ou en attente, second facteur absent, code, verifier, `redirect_uri`, client et cookie modifiés : aucun code ni jeton ; TOTP non consommé par une requête invalide ; code et jeton consommés par un essai faux |
 | `TenantIsolationTest` | tenant absent, inconnu, suspendu, plateforme, « default » ou mal formé : même refus qu'un mauvais mot de passe (statut, en-têtes dont `Location`), un Argon2id, aucun code ; compte de A déclarant B refusé ; même identifiant dans deux tenants, chacun son `tid` ; jeton de A sur une ressource de B : 404 ; déconnexion et rejeu de famille dans A sans effet sur B ; tenant suspendu : rafraîchissement refusé |
