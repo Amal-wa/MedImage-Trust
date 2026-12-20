@@ -33,4 +33,10 @@ public interface ThrottleStore {
 
     /** Enregistre un succès : le compteur est remis à zéro. */
     void success(Scope scope, String key);
+
+    /**
+     * Pseudonyme d'une valeur pour les journaux : début (16 chiffres hexadécimaux) du même HMAC que la clé des
+     * compteurs ; jamais la valeur en clair. Même valeur, même pseudonyme : on suit une adresse sans la connaître.
+     */
+    String pseudonym(Scope scope, String value);
 }

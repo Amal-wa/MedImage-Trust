@@ -276,6 +276,11 @@ class MigrateKeyStoreTest {
         public void success(Scope scope, String key) {
             delegate.success(scope, key(scope, key));
         }
+
+        @Override
+        public String pseudonym(Scope scope, String value) {
+            return key(scope, value).substring(0, 16);
+        }
     }
 
     // ----------------------------------------------------------------- outils

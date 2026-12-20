@@ -111,6 +111,7 @@ public final class LoginService {
     private final ThrottleStore throttle;
     private final Supplier<Optional<AuditSink>> audit;
     private final Clock clock;
+    private final RefusalLog refusals;
 
     public LoginService(IamStore store, PasswordHasher hasher, TotpSecretCipher cipher, ThrottleStore throttle,
                         Supplier<Optional<AuditSink>> audit, Clock clock) {
@@ -120,6 +121,12 @@ public final class LoginService {
         this.throttle = Objects.requireNonNull(throttle, "throttle");
         this.audit = Objects.requireNonNull(audit, "audit");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.refusals = new RefusalLog(throttle, audit, clock);
+    }
+
+    /** Journal des refus (aussi utilisé par {@link OAuthService} et la couche HTTP). */
+    public RefusalLog refusals() {
+        return refusals;
     }
 
     /**
@@ -147,25 +154,37 @@ public final class LoginService {
     public Result login(String tenant, String login, String password, String totp, String recoveryCode,
                         String clientIp, boolean admissible) {
         Instant now = clock.instant();
+        Attempt attempt = new Attempt(RefusalLog.Endpoint.AUTHORIZE, tenant, login, clientIp);
         Optional<Duration> ipWait = throttle.waitRemaining(ThrottleStore.Scope.IP, clientIp, now);
         if (ipWait.isPresent()) {
+            refusals.refused(attempt.endpoint(), RefusalReason.THROTTLED, null, tenant, login, null, clientIp);
             return new Result.IpThrottled(ipWait.get()); // avant tout calcul : protection contre le déni de service
         }
         byte[] input = PasswordPolicy.hashInput(password);
         if (input == null) {
-            return badLength(clientIp, now); // ne dépend que de la saisie : refus sans Argon2id (décision documentée)
+            return badLength(attempt, now); // ne dépend que de la saisie : refus sans Argon2id (décision documentée)
         }
         try {
-            Optional<UUID> known = activeTenant(TenantIds.parse(tenant));
+            Optional<UUID> declared = TenantIds.parse(tenant);
+            Optional<IamStore.TenantInfo> info = declared.filter(t -> !TenantIds.PLATFORM.equals(t))
+                    .flatMap(store::findTenant);
+            Optional<UUID> known = info.filter(IamStore.TenantInfo::active).map(IamStore.TenantInfo::id);
+            // Raison du journal seulement : inconnu (absent, mal formé, plateforme) ou suspendu ; même chemin ensuite.
+            RefusalReason tenantRefusal = known.isPresent() ? null
+                    : info.isPresent() ? RefusalReason.TENANT_SUSPENDED : RefusalReason.TENANT_UNKNOWN;
             // Tenant refusé : recherche dans la plateforme, où aucun compte n'existe (même chemin qu'un compte inconnu).
             UUID searched = known.orElse(TenantIds.PLATFORM);
             String wellFormed = login != null && LOGIN.matcher(login).matches() ? login : NO_LOGIN;
             Optional<Account> account = store.findAccountByLogin(searched, wellFormed); // toujours cherché
             return decide(searched, account, String.valueOf(tenant) + "/" + login, input, totp, recoveryCode,
-                    clientIp, now, admissible);
+                    clientIp, now, admissible, attempt, tenantRefusal);
         } finally {
             Arrays.fill(input, (byte) 0);
         }
+    }
+
+    /** Contexte d'une tentative, pour le journal des refus (jamais de mot de passe ni de code). */
+    private record Attempt(RefusalLog.Endpoint endpoint, String declaredTenant, String login, String clientIp) {
     }
 
     /**
@@ -176,20 +195,24 @@ public final class LoginService {
     public Result reauthenticate(UUID tenant, UUID accountId, String password, String totp, String recoveryCode,
                                  String clientIp) {
         Instant now = clock.instant();
+        Attempt attempt = new Attempt(RefusalLog.Endpoint.REAUTH, String.valueOf(tenant), null, clientIp);
         Optional<Duration> ipWait = throttle.waitRemaining(ThrottleStore.Scope.IP, clientIp, now);
         if (ipWait.isPresent()) {
+            refusals.refused(attempt.endpoint(), RefusalReason.THROTTLED, null, attempt.declaredTenant(), null,
+                    String.valueOf(accountId), clientIp);
             return new Result.IpThrottled(ipWait.get());
         }
         byte[] input = PasswordPolicy.hashInput(password);
         if (input == null) {
-            return badLength(clientIp, now);
+            return badLength(attempt, now);
         }
         try {
             Optional<UUID> known = activeTenant(Optional.ofNullable(tenant));
+            RefusalReason tenantRefusal = known.isPresent() ? null : RefusalReason.TENANT_SUSPENDED;
             UUID searched = known.orElse(TenantIds.PLATFORM);
             Optional<Account> account = store.findAccount(searched, accountId);
             return decide(searched, account, tenant + "/" + accountId, input, totp, recoveryCode, clientIp, now,
-                    true);
+                    true, attempt, tenantRefusal);
         } finally {
             Arrays.fill(input, (byte) 0);
         }
@@ -204,31 +227,36 @@ public final class LoginService {
     }
 
     /** Longueur hors de 12 à 128 : refus générique, sans Argon2id ni recherche du compte ; échec pour l'IP. */
-    private Result badLength(String clientIp, Instant now) {
-        throttle.failure(ThrottleStore.Scope.IP, clientIp, now);
-        record(TenantIds.PLATFORM, AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
+    private Result badLength(Attempt attempt, Instant now) {
+        throttle.failure(ThrottleStore.Scope.IP, attempt.clientIp(), now);
+        refusals.refused(attempt.endpoint(), RefusalReason.BAD_LENGTH, null, attempt.declaredTenant(), attempt.login(),
+                null, attempt.clientIp());
         return new Result.Refused();
     }
 
     /**
      * Décision unique, à refus par défaut. Toutes les vérifications sont faites (Argon2id une fois, sur le compte ou
-     * sur une entrée factice) ; seul le chemin où tout est valide passe à l'accord.
+     * sur une entrée factice) ; seul le chemin où tout est valide passe à l'accord. Un refus écrit sa raison précise
+     * ({@link RefusalLog} : journal et audit), jamais renvoyée au client.
      */
     private Result decide(UUID tenant, Optional<Account> found, String login, byte[] input, String totp,
-                          String recoveryCode, String clientIp, Instant now, boolean admissible) {
+                          String recoveryCode, String clientIp, Instant now, boolean admissible, Attempt attempt,
+                          RefusalReason tenantRefusal) {
         // Un compte d'un autre tenant ne peut pas être rendu par le magasin ; contrôle redondant, à refus.
         Account account = found.filter(a -> a.tenant().equals(tenant)).orElse(null);
         // Un seul Argon2id : PHC du compte, ou PHC nul (compte inconnu) qui calcule l'entrée factice au même coût.
         PasswordHasher.Verification v = hasher.verify(input, account == null ? null : account.passwordPhc());
         boolean waiting = account != null && ThrottlePolicy.waitRemaining(account.throttle(), now).isPresent();
         boolean passwordOk = account != null && v.matches();
-        boolean eligible = admissible && passwordOk && !waiting;
+        boolean disabled = account != null && account.disabled();
+        boolean eligible = admissible && passwordOk && !waiting && !disabled;
         // Second facteur seulement pour une requête recevable avec le bon mot de passe : rien n'est consommé sinon.
-        List<String> amr = eligible ? secondFactor(account, totp, recoveryCode, now) : null;
-        boolean granted = eligible && amr != null;
+        SecondFactor second = eligible ? secondFactor(account, totp, recoveryCode, now) : null;
+        boolean granted = eligible && second.amr() != null;
 
         Result decision = new Result.Refused(); // par défaut : refus
         if (granted) {
+            List<String> amr = second.amr();
             if (v.needsRehash()) {
                 // Paramètres stockés plus faibles que les paramètres courants : condensat recalculé (seul moment où
                 // le serveur dispose du mot de passe).
@@ -242,51 +270,71 @@ public final class LoginService {
         } else {
             throttle.failure(ThrottleStore.Scope.IP, clientIp, now);
             String actor = account == null ? null : account.id().toString();
+            RefusalReason reason;
             if (!admissible) {
-                record(tenant, AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "invalid_request");
+                reason = RefusalReason.BAD_REQUEST;
             } else if (account == null) {
                 String key = loginKey(login);
                 if (throttle.waitRemaining(ThrottleStore.Scope.LOGIN, key, now).isEmpty()) {
                     throttle.failure(ThrottleStore.Scope.LOGIN, key, now);
                 }
-                record(tenant, AuditEventType.LOGIN_FAILURE, null, AuditOutcome.FAILURE, "bad_credentials");
+                reason = tenantRefusal != null ? tenantRefusal : RefusalReason.UNKNOWN_LOGIN;
+            } else if (disabled) {
+                reason = RefusalReason.ACCOUNT_DISABLED;
             } else if (waiting) {
-                record(tenant, AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "throttled");
+                reason = RefusalReason.LOCKED;
             } else if (!passwordOk) {
                 store.recordFailure(tenant, account.id(), now); // atomique : ligne du compte verrouillée
-                record(tenant, AuditEventType.LOGIN_FAILURE, actor, AuditOutcome.FAILURE, "bad_credentials");
+                reason = RefusalReason.BAD_PASSWORD;
             } else {
                 store.recordFailure(tenant, account.id(), now);
-                record(tenant, AuditEventType.MFA_FAILURE, actor, AuditOutcome.FAILURE, "mfa_refused");
+                reason = second.refusal();
             }
+            UUID chain = account == null ? null : tenant;
+            refusals.refused(attempt.endpoint(), reason, chain, attempt.declaredTenant(), attempt.login(), actor,
+                    clientIp);
         }
         return decision;
     }
 
-    /** Second facteur : TOTP (avec anti-rejeu atomique) ou code de secours (usage unique) ; null si refusé. */
-    private List<String> secondFactor(Account account, String totp, String recoveryCode, Instant now) {
+    /** Résultat du second facteur : {@code amr} si accepté, sinon la raison du refus. */
+    private record SecondFactor(List<String> amr, RefusalReason refusal) {
+        static SecondFactor refused(RefusalReason reason) {
+            return new SecondFactor(null, reason);
+        }
+    }
+
+    /** Second facteur : TOTP (avec anti-rejeu atomique) ou code de secours (usage unique). */
+    private SecondFactor secondFactor(Account account, String totp, String recoveryCode, Instant now) {
         byte[] sealed = account.totpSecretEnc();
         if (sealed == null) {
-            return null; // second facteur obligatoire pour tous les rôles
+            return SecondFactor.refused(RefusalReason.ACCOUNT_PENDING); // second facteur obligatoire pour tous
         }
         if (totp != null) {
             byte[] secret = cipher.open(account.id(), sealed);
             try {
                 OptionalLong step = Totp.verify(secret, totp, now, account.totpLastStep());
                 if (step.isEmpty()) {
-                    return null;
+                    // Raison du journal : le même code est-il juste sans l'anti-rejeu ? Alors c'est un rejeu.
+                    boolean replay = Totp.verify(secret, totp, now, -1).isPresent();
+                    return SecondFactor.refused(replay ? RefusalReason.TOTP_REPLAY : RefusalReason.BAD_TOTP);
                 }
                 boolean recorded = account.totpConfirmed()
                         ? store.advanceTotpStep(account.tenant(), account.id(), step.getAsLong())
                         : store.confirmTotp(account.tenant(), account.id(), step.getAsLong());
-                return recorded ? AMR_TOTP : null;
+                return recorded ? new SecondFactor(AMR_TOTP, null) : SecondFactor.refused(RefusalReason.TOTP_REPLAY);
             } finally {
                 Arrays.fill(secret, (byte) 0);
             }
         }
+        if (!account.totpConfirmed()) {
+            // Première connexion : seul un code TOTP juste confirme le secret ; un code de secours n'y suffit pas.
+            return SecondFactor.refused(recoveryCode == null ? RefusalReason.ACCOUNT_PENDING
+                    : RefusalReason.RECOVERY_ON_PENDING);
+        }
         String code = RecoveryCodes.canonical(recoveryCode);
-        if (code == null || !account.totpConfirmed()) {
-            return null;
+        if (code == null) {
+            return SecondFactor.refused(RefusalReason.BAD_RECOVERY);
         }
         byte[] codeInput = RecoveryCodes.hashInput(code);
         long matched = -1;
@@ -295,7 +343,8 @@ public final class LoginService {
                 matched = stored.id();
             }
         }
-        return matched >= 0 && store.useRecoveryCode(account.tenant(), matched, now) ? AMR_RECOVERY : null;
+        boolean used = matched >= 0 && store.useRecoveryCode(account.tenant(), matched, now);
+        return used ? new SecondFactor(AMR_RECOVERY, null) : SecondFactor.refused(RefusalReason.BAD_RECOVERY);
     }
 
     /** Événement dans la chaîne du tenant (plateforme si le tenant déclaré a été refusé). */

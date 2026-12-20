@@ -145,9 +145,9 @@ public final class AuditChainFormat {
     public static String chainType(AuditEvent e) {
         return switch (e.type()) {
             case LOGIN_SUCCESS -> "AUTH_SUCCESS";
-            case LOGIN_FAILURE, MFA_FAILURE -> "AUTH_FAILURE";
+            case LOGIN_FAILURE, MFA_FAILURE, LOGIN_REFUSED, TOKEN_REFUSED -> "AUTH_FAILURE";
             case TOKEN_REVOKED -> "LOGOUT";
-            case PRIVILEGE_CHANGE -> "ROLE_CHANGE";
+            case PRIVILEGE_CHANGE, ACCOUNT_ADMIN -> "ROLE_CHANGE";
             case EMISSION -> "COPY_ISSUED";
             case DOWNLOAD -> "COPY_DOWNLOADED";
             case VERIFICATION -> "VERIFICATION_PERFORMED";

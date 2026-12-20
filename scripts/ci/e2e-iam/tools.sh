@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Banc de bout en bout (scripts/ci/e2e-iam) : outils lancés dans le conteneur « tools » (ubuntu, JDK de l'image
+# WildFly), par run.sh.
+#
+# Usage :
+#   tools.sh migrate
+#       migrations Flyway (outil db-migrate de middleware/db, comme deploy) avec le propriétaire medimage_owner ;
+#   tools.sh account <fichier> <options de CreateAccount…>
+#       compte de test créé par l'outil réel CreateAccount, dans un terminal (« script ») : mot de passe tiré ici,
+#       saisi deux fois sans écho ; sortie gardée dans /opt/medimage/e2e/<fichier>.out (600), jamais affichée ;
+#   tools.sh secrets
+#       JSON des comptes (tenant, identifiant, mot de passe, secret TOTP, codes de secours) sur la sortie standard,
+#       pour run.sh, qui l'écrit hors du dépôt (600). Rien de tout cela n'est commité ni journalisé.
+set -euo pipefail
+
+MIT_SCRIPT="e2e-iam"
+export MIT_BASE=/opt/medimage
+# shellcheck source=../../lib/common.sh
+source /repo/scripts/lib/common.sh
+# shellcheck source=../../lib/db.sh
+source /repo/scripts/lib/db.sh
+
+E2E_DIR="${MIT_BASE}/e2e"
+URL="$(read_prop "${MIT_CLI_DIR}/dev.properties" db.url)"
+mkdir -p "$E2E_DIR"
+chmod 700 "$E2E_DIR"
+
+# Classes d'iam (WAR extrait une fois), bibliothèques de l'outil et pilote PostgreSQL du module WildFly.
+classpath() {
+    local version jdbc
+    version="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_JDBC_VERSION)"
+    jdbc="$(ls "${MIT_BASE}"/wildfly-*/modules/org/postgresql/main/postgresql-"${version}".jar)"
+    if [[ ! -d "${E2E_DIR}/war/WEB-INF/classes" ]]; then
+        mkdir -p "${E2E_DIR}/war"
+        (cd "${E2E_DIR}/war" && "${JAVA_HOME}/bin/jar" xf /repo/middleware/iam/target/iam-1.0.war WEB-INF/classes WEB-INF/lib)
+    fi
+    printf '%s' "${E2E_DIR}/war/WEB-INF/classes:${E2E_DIR}/war/WEB-INF/lib/*:/repo/middleware/iam/target/cli-lib/*:${jdbc}"
+}
+
+case "${1:-}" in
+    migrate)
+        conn="$(umask 077 && mktemp)"
+        printf 'flyway.url=%s\nflyway.user=medimage_owner\nflyway.password=%s\n' \
+            "$URL" "$(cat "${MIT_IAM_DIR}/db-owner.pass")" > "$conn"
+        MIT_DB_CONNECTION="$conn"
+        export JAVA_HOME
+        db_validate /repo
+        db_migrate /repo
+        info="$(db_check_info /repo)" || { rm -f "$conn"; die "info : $info"; }
+        rm -f "$conn"
+        log "OK : migrations appliquées ($info)"
+        ;;
+    account)
+        name="${2:?fichier}"
+        shift 2
+        [[ "$name" =~ ^[a-z0-9-]{1,32}$ ]] || die "nom de fichier refusé : $name"
+        pass="${E2E_DIR}/${name}.pass"
+        # Mot de passe de test tiré à chaque lancement (24 caractères hexadécimaux, préfixe pour la règle de longueur).
+        (umask 077 && printf 'E2e-%s\n' "$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$pass")
+        cp_="$(classpath)"
+        command="stty -echo; MEDIMAGE_IAM_KEYSTORE_PASSWORD=\$(cat ${MIT_IAM_DIR}/keystore.pass) ${JAVA_HOME}/bin/java"
+        command+=" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dmedimage.iam.keystore.path=${MIT_IAM_DIR}/iam-keys.p12 -cp '${cp_}' tn.medimagetrust.iam.cli.CreateAccount"
+        command+=" --jdbc-url ${URL} --db-user medimage_admin --db-password-file ${MIT_IAM_DIR}/db-admin.pass"
+        for arg in "$@"; do
+            [[ "$arg" =~ ^[A-Za-z0-9._:,\ -]+$ ]] || die "argument refusé : $arg"
+            command+=" '${arg}'"
+        done
+        status=0
+        # Saisie différée : l'écho du terminal est coupé avant que le mot de passe n'arrive.
+        { sleep 4; cat "$pass"; sleep 1; cat "$pass"; } \
+            | (umask 077 && script -qefc "$command" /dev/null > "${E2E_DIR}/${name}.out") || status=$?
+        (( status == 0 )) || { sed -n '/Compte créé\|Tenant\|refus\|Usage\|Erreur\|Exception/p' "${E2E_DIR}/${name}.out" | head -5 >&2; die "CreateAccount : code ${status}"; }
+        grep -q '^otpauth://\|  otpauth://' "${E2E_DIR}/${name}.out" || die "CreateAccount : aucune URI otpauth"
+        log "OK : compte de test « ${name} » créé par CreateAccount"
+        ;;
+    secrets)
+        first=1
+        printf '{'
+        for out in "${E2E_DIR}"/*.out; do
+            name="$(basename "$out" .out)"
+            clean="$(tr -d '\r' < "$out")"
+            tenant="$(sed -n 's/^Compte créé dans le tenant \([0-9a-f-]\{36\}\)\..*/\1/p' <<<"$clean")"
+            secret="$(sed -n 's/.*otpauth:\/\/[^ ]*[?&]secret=\([A-Z2-7]*\).*/\1/p' <<<"$clean")"
+            codes="$(sed -n '/^Codes de secours/,/^La première connexion/{/^  /p}' <<<"$clean" | tr -d ' ' | paste -sd, -)"
+            [[ -n "$tenant" && -n "$secret" && -n "$codes" ]] || die "sortie de CreateAccount illisible pour ${name}"
+            (( first )) || printf ','
+            first=0
+            printf '"%s":{"tenant":"%s","password":"%s","totpSecret":"%s","recoveryCodes":["%s"]}' \
+                "$name" "$tenant" "$(cat "${E2E_DIR}/${name}.pass")" "$secret" "${codes//,/\",\"}"
+        done
+        printf '}\n'
+        ;;
+    *)
+        die "usage : $0 <migrate|account|secrets>"
+        ;;
+esac

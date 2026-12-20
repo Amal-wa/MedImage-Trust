@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { loadEtablissements, type Etablissement } from '../config/etablissements'
-import { passwordLengthProblem } from '../auth/password'
+import { canonicalRecoveryCode, LOGIN_RULE, normalizeLogin, TOTP_RULE } from '../auth/credentials'
 import { clearTransit } from '../auth/pkceTransit'
 import { startLogin, takeEndReason } from '../auth/session'
 import { useSession } from '../auth/useSession'
@@ -61,12 +61,18 @@ export function Login() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
-    const lengthProblem = passwordLengthProblem(password)
+    const login = normalizeLogin(username)
+    const recoveryCode = canonicalRecoveryCode(recovery)
     if (!tenant) return setProblem('Choisissez votre établissement.')
-    if (!username.trim()) return setProblem('Saisissez votre identifiant.')
-    if (lengthProblem) return setProblem(lengthProblem)
-    if (mode === 'totp' && !/^\d{6}$/.test(totp)) return setProblem('Le code TOTP compte 6 chiffres.')
-    if (mode === 'secours' && !/^[A-Za-z0-9-]{6,32}$/.test(recovery)) return setProblem('Code de secours invalide.')
+    if (!login) return setProblem('Saisissez votre identifiant.')
+    if (!LOGIN_RULE.test(login)) {
+      return setProblem('L’identifiant compte 3 à 64 caractères : lettres, chiffres, point, souligné ou tiret.')
+    }
+    if (!password) return setProblem('Saisissez votre mot de passe.')
+    if (mode === 'totp' && !TOTP_RULE.test(totp)) return setProblem('Le code TOTP compte 6 chiffres.')
+    if (mode === 'secours' && !recoveryCode) {
+      return setProblem('Le code de secours compte 10 caractères (lettres et chiffres, tirets et espaces ignorés).')
+    }
     setProblem(null)
     setSending(true)
     const pw = password
@@ -74,8 +80,8 @@ export function Login() {
     try {
       await startLogin(
         mode === 'totp'
-          ? { tenant, username: username.trim(), password: pw, totp }
-          : { tenant, username: username.trim(), password: pw, recoveryCode: recovery },
+          ? { tenant, username: login, password: pw, totp }
+          : { tenant, username: login, password: pw, recoveryCode: recoveryCode ?? '' },
       )
     } catch {
       setSending(false)
@@ -131,8 +137,12 @@ export function Login() {
             required
           />
         </div>
-        <fieldset className="field">
+        <fieldset className="field" aria-describedby={`${id}-premiere`}>
           <legend>Second facteur</legend>
+          <p id={`${id}-premiere`} className="hint">
+            Première connexion : saisissez un code TOTP de votre application d’authentification. Les codes de secours
+            ne servent qu’après cette première connexion.
+          </p>
           <label>
             <input type="radio" name="second" checked={mode === 'totp'} onChange={() => setMode('totp')} /> Code TOTP
           </label>

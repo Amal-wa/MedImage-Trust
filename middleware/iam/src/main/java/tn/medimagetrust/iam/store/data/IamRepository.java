@@ -79,6 +79,13 @@ public interface IamRepository {
             + "totpLastStep = :step where id = :id and totpPendingEnc = :expected")
     int activatePendingTotp(UUID id, byte[] expected, byte[] active, long step);
 
+    @Query("update Account set disabled = :disabled where id = :id")
+    int setDisabled(UUID id, boolean disabled);
+
+    /** Nouveau secret TOTP en attente de confirmation (première connexion) ; enrôlement en cours abandonné. */
+    @Query("update Account set totpSecretEnc = :sealed, totpConfirmed = false, totpPendingEnc = null where id = :id")
+    int resetSecondFactor(UUID id, byte[] sealed);
+
     // ----------------------------------------------------------------- codes de secours
 
     @Query("update RecoveryCode set usedAt = :now where accountId = :account and usedAt is null")

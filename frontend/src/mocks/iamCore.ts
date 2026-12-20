@@ -12,7 +12,10 @@ import type { Role } from '../api/types.ts'
  */
 export const DEMO_PASSWORD = 'Synthetique-2026!'
 export const DEMO_TOTP = '123456'
-export const DEMO_RECOVERY = 'SECOURS-0001'
+/** Code de secours de démonstration, au format d'iam (10 caractères de l'alphabet sans I, L, O, 0, 1). */
+export const DEMO_RECOVERY = 'ABCDE-FGHJK'
+/** Suffixe de test : authentification datée de 10 min (ré-authentification, SEC02). Permis par la règle d'iam. */
+export const STALE_SUFFIX = '.ancien'
 export const CLIENT_ID = 'medimage-pwa'
 export const REFRESH_COOKIE = 'mit-refresh-mock'
 export const MOCK_ISSUER = 'https://iam.medimage.localhost'
@@ -20,9 +23,9 @@ export const MOCK_ISSUER = 'https://iam.medimage.localhost'
 const STATE = /^[A-Za-z0-9._~-]{16,128}$/
 
 export const TENANTS = {
-  H1: '11111111-1111-4111-8111-111111111111',
-  H2: '22222222-2222-4222-8222-222222222222',
-  L1: '33333333-3333-4333-8333-333333333333',
+  H1: 'a1111111-1111-4111-8111-11111111111a',
+  H2: 'b2222222-2222-4222-8222-22222222222b',
+  L1: 'c3333333-3333-4333-8333-33333333333c',
 } as const
 
 export interface MockUser {
@@ -30,6 +33,8 @@ export interface MockUser {
   roles: Role[]
   tenant: string
   etab: string
+  /** TOTP non confirmé au départ (compte en attente). */
+  pending?: boolean
 }
 
 export const MOCK_USERS: Record<string, MockUser> = {
@@ -38,6 +43,27 @@ export const MOCK_USERS: Record<string, MockUser> = {
   chercheur: { sub: 'psd-cher-l1', roles: ['chercheur'], tenant: TENANTS.L1, etab: 'L1' },
   securite: { sub: 'psd-rs-h1', roles: ['responsable_securite'], tenant: TENANTS.H1, etab: 'H1' },
   admin: { sub: 'psd-adm-h1', roles: ['administrateur'], tenant: TENANTS.H1, etab: 'H1' },
+  /** Compte en attente : son TOTP n'est pas encore confirmé (première connexion par un code TOTP juste). */
+  nouveau: { sub: 'psd-new-h1', roles: ['clinicien'], tenant: TENANTS.H1, etab: 'H1', pending: true },
+}
+
+/** redirect_uri enregistrées par défaut : serveurs des mocks et jsdom (Vitest). */
+export const DEFAULT_REDIRECT_URIS: readonly string[] = [
+  'http://localhost:4174/connexion/retour',
+  'http://localhost:5174/connexion/retour',
+  'http://localhost:3000/connexion/retour',
+]
+
+/** Formats d'iam (contrat : frontend/contract/iam-authorize.json, vérifié des deux côtés). */
+const LOGIN = /^[a-z0-9][a-z0-9._-]{2,63}$/
+const TENANT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const TOTP = /^[0-9]{6}$/
+
+/** Forme canonique d'un code de secours, comme RecoveryCodes.canonical d'iam ; null sinon. */
+export function canonicalRecovery(input: string | null): string | null {
+  if (input === null || input.length > 32) return null
+  const s = input.replace(/[ -]/g, '').toUpperCase()
+  return /^[A-HJKMNP-Z2-9]{10}$/.test(s) ? s : null
 }
 
 const ACCESS_TTL_MS = 5 * 60 * 1000
@@ -125,17 +151,26 @@ export class MockIam {
   private readonly codes = new Map<string, CodeEntry>()
   private readonly refreshes = new Map<string, RefreshEntry>()
   private readonly sessions = new Map<string, { user: MockUser; authTime: number }>()
+  /** Comptes en attente dont le TOTP a été confirmé par une première connexion. */
+  private readonly confirmed = new Set<string>()
   private readonly expectedPassword = DEMO_PASSWORD.normalize('NFKC')
   /** Nombre de tentatives refusées, pour simuler le ralentissement (429 au-delà de 5). */
   private failures = 0
 
-  constructor(private readonly now: () => number = Date.now) {}
+  /**
+   * @param redirectUris redirect_uri enregistrées (égalité exacte, comme iam) : par défaut, celles des serveurs des
+   *                     mocks (vite preview 4174, vite dev 5174) et de jsdom (Vitest, http://localhost:3000)
+   */
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly redirectUris: readonly string[] = DEFAULT_REDIRECT_URIS,
+  ) {}
 
   authorize(form: URLSearchParams): IamResponse {
     const p = (k: string) => form.get(k) ?? ''
     const redirectUri = p('redirect_uri')
     // Client ou redirect_uri non enregistrés : jamais de redirection, erreur affichée par iam.
-    if (p('client_id') !== CLIENT_ID || !/^https?:\/\/[^/]+\/connexion\/retour$/.test(redirectUri)) {
+    if (p('client_id') !== CLIENT_ID || !this.redirectUris.includes(redirectUri)) {
       return oauthError(400, 'invalid_request')
     }
     const stateOk = STATE.test(p('state'))
@@ -159,14 +194,23 @@ export class MockIam {
       return back({ error: 'invalid_request' })
     }
     if (this.failures >= 5) return back({ error: 'temporarily_unavailable' })
-    // Suffixe de test « +ancien » : authentification datée de 10 min (ré-authentification, SEC02).
-    const stale = p('username').endsWith('+ancien')
-    const user = MOCK_USERS[p('username').replace(/\+ancien$/, '')]
-    const secondOk = form.has('recovery_code') ? p('recovery_code') === DEMO_RECOVERY : p('totp') === DEMO_TOTP
-    if (!user || user.tenant !== p('tenant') || p('password').normalize('NFKC') !== this.expectedPassword || !secondOk) {
+    // Comme iam : identifiant et tenant au format exact, sinon compte introuvable.
+    const login = LOGIN.test(p('username')) ? p('username') : ''
+    const stale = login.endsWith(STALE_SUFFIX)
+    const name = stale ? login.slice(0, -STALE_SUFFIX.length) : login
+    const user = TENANT_UUID.test(p('tenant')) ? MOCK_USERS[name] : undefined
+    const passwordOk = !!user && user.tenant === p('tenant') && p('password').normalize('NFKC') === this.expectedPassword
+    const confirmed = !!user && !(user.pending && !this.confirmed.has(name))
+    // Comme iam : TOTP s'il est présent (même vide), sinon code de secours, accepté seulement après la première
+    // connexion (TOTP confirmé).
+    const secondOk = form.has('totp')
+      ? TOTP.test(p('totp')) && p('totp') === DEMO_TOTP
+      : confirmed && canonicalRecovery(form.get('recovery_code')) === canonicalRecovery(DEMO_RECOVERY)
+    if (!passwordOk || !secondOk) {
       this.failures++
       return back({ error: 'access_denied' })
     }
+    if (form.has('totp')) this.confirmed.add(name)
     this.failures = 0
     const code = random(24)
     const authTime = stale ? this.now() - STALE_AUTH_MS : this.now()
@@ -202,9 +246,9 @@ export class MockIam {
   reauth(bearer: string | null, form: URLSearchParams): IamResponse {
     const s = bearer ? this.sessions.get(bearer) : undefined
     if (!s) return oauthError(401, 'access_denied')
-    const secondOk = form.has('recovery_code')
-      ? form.get('recovery_code') === DEMO_RECOVERY
-      : form.get('totp') === DEMO_TOTP
+    const secondOk = form.has('totp')
+      ? form.get('totp') === DEMO_TOTP
+      : canonicalRecovery(form.get('recovery_code')) === canonicalRecovery(DEMO_RECOVERY)
     if ((form.get('password') ?? '').normalize('NFKC') !== this.expectedPassword || !secondOk) {
       return oauthError(400, 'invalid_grant')
     }

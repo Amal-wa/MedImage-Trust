@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiJson } from '../../src/api/client'
 import { ApiError } from '../../src/api/errors'
 import { readClaims } from '../../src/auth/claims'
-import { passwordLengthProblem } from '../../src/auth/password'
+import { canonicalRecoveryCode, LOGIN_RULE, normalizeLogin } from '../../src/auth/credentials'
 import { s256 } from '../../src/auth/pkce'
 import { ReauthCancelled, cancelReauth, isReauthOpen, resolveReauth, withRecentAuth } from '../../src/auth/reauth'
 import {
@@ -24,11 +24,30 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('T-SEC02 mot de passe envoyé tel que saisi, comme iam l’attend', () => {
-  it('contrôle la longueur de 12 à 128 caractères (points de code après NFKC)', () => {
-    expect(passwordLengthProblem('court')).not.toBeNull()
-    expect(passwordLengthProblem('a'.repeat(12))).toBeNull()
-    expect(passwordLengthProblem('a'.repeat(129))).not.toBeNull()
+describe('T-SEC02 saisie alignée sur iam (contrat de /oauth/authorize)', () => {
+  it('identifiant : espaces retirés et minuscules (iam : ^[a-z0-9][a-z0-9._-]{2,63}$)', () => {
+    expect(normalizeLogin('  Clinicien-H1 ')).toBe('clinicien-h1')
+    expect(LOGIN_RULE.test(normalizeLogin('Admin.H1'))).toBe(true)
+    expect(LOGIN_RULE.test(normalizeLogin('jean dupont'))).toBe(false)
+  })
+  it('code de secours : forme canonique d’iam (majuscules, sans espace ni tiret, 10 caractères permis)', () => {
+    expect(canonicalRecoveryCode('abcde-fghjk')).toBe('ABCDEFGHJK')
+    expect(canonicalRecoveryCode(' ABCDE FGHJK ')).toBe('ABCDEFGHJK')
+    expect(canonicalRecoveryCode('SECOURS-0001')).toBeNull() // O, 0 et 1 hors de l'alphabet d'iam
+    expect(canonicalRecoveryCode('ABCDE')).toBeNull()
+  })
+  it('mot de passe : aucune règle de longueur à la connexion, envoyé tel que saisi ; identifiant et code normalisés', async () => {
+    let fields: Record<string, string> = {}
+    await startLogin(
+      { tenant: MOCK_USERS.clinicien!.tenant, username: ' Clinicien ', password: 'court', recoveryCode: 'abcde fghjk' },
+      (_a, f) => {
+        fields = f
+      },
+    )
+    expect(fields.password).toBe('court')
+    expect(fields.username).toBe('clinicien')
+    expect(fields.recovery_code).toBe('ABCDEFGHJK')
+    expect(fields.totp).toBeUndefined()
   })
 })
 
@@ -210,7 +229,7 @@ describe('T-SEC02 réponse 401 : déconnexion complète, sans boucle de rafraîc
 
 describe('T-SEC02 nouvelle authentification avant une action critique (RFC 9470)', () => {
   it('auth_time de plus de 5 min : la fenêtre s’ouvre avant l’action', async () => {
-    await loginAs('clinicien+ancien')
+    await loginAs('clinicien.ancien')
     expect(needsReauth()).toBe(true)
     const action = vi.fn(async () => 'fait')
     const p = withRecentAuth(action)
@@ -230,7 +249,7 @@ describe('T-SEC02 nouvelle authentification avant une action critique (RFC 9470)
   })
 
   it('/reauth envoie le mot de passe tel que saisi avec le jeton, et renouvelle auth_time', async () => {
-    await loginAs('clinicien+ancien')
+    await loginAs('clinicien.ancien')
     const seen = recordRequests()
     await reauthenticate(DEMO_PASSWORD, { totp: DEMO_TOTP })
     const call = seen.find((s) => s.url === `${cfg.iamOrigin}/reauth`)
@@ -253,7 +272,7 @@ describe('T-SEC02 nouvelle authentification avant une action critique (RFC 9470)
   })
 
   it('annulation : l’action n’est pas exécutée', async () => {
-    await loginAs('clinicien+ancien')
+    await loginAs('clinicien.ancien')
     const action = vi.fn(async () => 1)
     const p = withRecentAuth(action)
     await vi.waitFor(() => expect(isReauthOpen()).toBe(true))
@@ -263,7 +282,7 @@ describe('T-SEC02 nouvelle authentification avant une action critique (RFC 9470)
   })
 
   it('le serveur simulé refuse une action critique si auth_time > 5 min', async () => {
-    await loginAs('clinicien+ancien')
+    await loginAs('clinicien.ancien')
     await expect(
       apiJson('/emissions', { method: 'POST', json: { imageId: 'x', destinataireId: 'y', modeDegradeAccepte: false } }),
     ).rejects.toMatchObject({ kind: 'reauth_required' })

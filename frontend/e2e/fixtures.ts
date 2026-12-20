@@ -11,8 +11,8 @@ export const TENANT: Record<string, string> = {
 }
 
 /** Connexion par le formulaire réel : navigation POST vers iam (simulé), retour, échange du code. */
-export async function login(page: Page, user: keyof typeof TENANT | `${string}+ancien`): Promise<void> {
-  const base = user.replace('+ancien', '')
+export async function login(page: Page, user: keyof typeof TENANT | `${string}.ancien`): Promise<void> {
+  const base = user.replace('.ancien', '')
   await page.goto('/connexion')
   await page.getByLabel('Établissement').selectOption({ label: TENANT[base] ?? '' })
   await page.getByLabel('Identifiant').fill(user)

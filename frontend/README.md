@@ -28,7 +28,7 @@ un navigateur déjà installé sur le poste. La CI (job `frontend`) lance toute 
 
 ### Comptes de démonstration (mode mock uniquement)
 
-Mot de passe `Synthetique-2026!`, TOTP `123456` (code de secours `SECOURS-0001`) :
+Mot de passe `Synthetique-2026!`, TOTP `123456` (code de secours `ABCDE-FGHJK`, au format d'iam) :
 
 | Identifiant | Établissement | Rôle |
 |---|---|---|
@@ -37,8 +37,9 @@ Mot de passe `Synthetique-2026!`, TOTP `123456` (code de secours `SECOURS-0001`)
 | `chercheur` | Laboratoire L1 (synthétique) | chercheur |
 | `securite` | Hôpital H1 (synthétique) | responsable sécurité |
 | `admin` | Hôpital H1 (synthétique) | administrateur |
+| `nouveau` | Hôpital H1 (synthétique) | clinicien, compte en attente : la première connexion exige le TOTP, un code de secours est refusé |
 
-Suffixe `+ancien` (ex. `clinicien+ancien`) : session dont l'authentification date de 10 min, pour voir la
+Suffixe `.ancien` (ex. `clinicien.ancien`) : session dont l'authentification date de 10 min, pour voir la
 ré-authentification. Les scénarios de fichier sont choisis par un marqueur ASCII en tête du fichier importé :
 `sature` (429 + Retry-After), `erreur` (500), `non-marquable`, `altere` (SHA-256 serveur différent), `falsifie`,
 `revoquee`, `fuite`, `recadree`, `sans-jeton` (voir l'en-tête de `src/mocks/apiHandlers.ts`).
@@ -136,6 +137,45 @@ page qu'une route inexistante. L'affichage n'est qu'un confort : l'autorisation 
 8. Vérification de la signature PASETO : non faite dans le navigateur ; les revendications ne servent qu'à
    l'affichage (rôles, `auth_time`, expiration). Le serveur vérifie le jeton à chaque appel.
 9. TOTP à l'enrôlement, création de mot de passe et ALTCHA hors de cette branche.
+
+## Contrat de connexion avec iam
+
+iam (`middleware/iam`) est la référence ; ce tableau est repris dans [`../middleware/iam/docs/iam.md`](../middleware/iam/docs/iam.md), section « Contrat avec la PWA ».
+
+| Élément | La PWA envoie | iam attend (référence) | Écart trouvé → correction |
+|---|---|---|---|
+| Page de départ | `https://www.<domaine>/connexion` | origine `https://www.<domaine>` seulement (`redirect_uri`, `Origin`, CORS) | PWA ouverte sur le domaine nu : `redirect_uri` étrangère, iam répond `400 invalid_request` sans retour → la PWA redirige d'abord vers `https://www.<domaine>` (`canonicalLocation`, `src/config.ts`) |
+| URL, méthode | navigation de formulaire `POST https://iam.<domaine>/oauth/authorize` | idem, `application/x-www-form-urlencoded`, chaque paramètre une fois | aucun |
+| `response_type`, `client_id` | `code`, `medimage-pwa` | `code` ; client enregistré | aucun |
+| `redirect_uri` | `https://www.<domaine>/connexion/retour` | égalité exacte avec l'adresse enregistrée | domaine nu (ci-dessus) ; le mock acceptait toute adresse finissant par `/connexion/retour` → liste exacte |
+| `state` | 43 caractères base64url | `[A-Za-z0-9._~-]{16,128}` | aucun |
+| `code_challenge`, `code_challenge_method` | SHA-256 du vérificateur, `S256` | `S256` seulement | aucun |
+| `tenant` | `id` choisi dans `etablissements.json` (`MIT_ETABLISSEMENTS`) | UUID canonique en minuscules, tenant connu et actif | la documentation disait « saisir l'identifiant du tenant » : la PWA ne propose que la liste → ajouter le tenant à `MIT_ETABLISSEMENTS`, redéployer |
+| `username` | saisie, espaces retirés, minuscules (`normalizeLogin`) | `^[a-z0-9][a-z0-9._-]{2,63}$`, sans normalisation | « Admin » ou « admin » suivi d'un espace refusés par iam → normalisation avant l'envoi, message de format |
+| `password` | tel que saisi ; seul contrôle : champ requis | 12 à 128 points de code après NFKC ; hors bornes : refus sans Argon2id | contrôle de longueur retiré de la PWA (iam seul juge) |
+| `totp` | 6 chiffres | `[0-9]{6}` ; champ présent, même vide : seul le TOTP est vérifié | aucun |
+| `recovery_code` | forme canonique (`canonicalRecoveryCode`) : majuscules, sans espace ni tiret | 10 caractères de `ABCDEFGHJKMNPQRSTUVWXYZ23456789` ; refusé tant que le TOTP n'est pas confirmé | la PWA refusait un code saisi avec espaces ; rien ne disait qu'une première connexion exige un TOTP, et le mock acceptait un code de secours en première connexion → texte fixe à l'écran, mock aligné (compte `nouveau` en attente) |
+| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus | aucun ; la PWA vérifie `state`, pas encore `iss` (un seul serveur d'autorisation) |
+| `POST /oauth/token` (code) | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, `client_id` ; `credentials: include` | idem ; pose `__Host-mit-refresh` (iam) et `__Secure-Fgp` (`Domain=<domaine>`) | aucun |
+| `POST /oauth/token` (rafraîchissement) | `grant_type=refresh_token`, `client_id`, cookie | cookie `__Host-mit-refresh` seul (jamais dans le corps), `Origin` www | aucun |
+| `POST /oauth/revoke` | Bearer, `credentials: include` | `Origin` www exigée ; révoque le jeton et la famille, efface les cookies | aucun |
+| Erreur affichée | « Identification refusée. Vérifiez vos informations et réessayez. » pour tout refus | même réponse pour toute cause | aucun |
+
+Le contrat de `POST /oauth/authorize` est aussi un fichier : `frontend/contract/iam-authorize.json` (28 cas : champs,
+formats, compte confirmé ou en attente, résultat attendu). Il est joué contre le vrai iam
+(`middleware/iam/src/test/java/tn/medimagetrust/iam/rest/IamAuthorizeContractTest.java`) et contre l'iam simulé de la
+PWA (`frontend/tests/unit/iam-contract.test.ts`) : si l'un s'écarte, son test échoue. La connexion réelle est prouvée
+de bout en bout par le job `e2e-iam` (`scripts/ci/e2e-iam`, scénarios `frontend/e2e-iam`). En local : `bash ../scripts/ci/e2e-iam/run.sh all` (Docker, port 443 libre, WAR et `dist` construits).
+
+Flux de première connexion (compte créé par `CreateAccount`, `add-account.sh` ou `reset-mfa.sh`, TOTP en attente) :
+
+1. la personne enregistre l'URI `otpauth://` dans son application d'authentification, et les codes de secours dans
+   un gestionnaire de mots de passe ;
+2. sur `https://www.<domaine>/connexion` : établissement, identifiant, mot de passe et **code TOTP** du moment ;
+3. iam vérifie le mot de passe puis le TOTP contre le secret en attente ; un code juste confirme le secret
+   (`totp_confirmed` passe à vrai) et retient son pas (`totp_last_step`, anti-rejeu) ;
+4. un code de secours est refusé tant que le secret n'est pas confirmé (raison `RECOVERY_ON_PENDING`) ; ensuite, il
+   sert une seule fois.
 
 ## Écarts avec le contrat, la spécification ou le middleware
 

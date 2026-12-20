@@ -3,7 +3,7 @@ import { dicom, login, nav, PASSWORD, TOTP } from './fixtures'
 
 /** P5 : réidentification autorisée (CU05). SEC02 : nouvelle authentification si la dernière a plus de 5 min. */
 test('P5 réidentification : ré-authentification puis référence affichée', async ({ page }) => {
-  await login(page, 'clinicien+ancien')
+  await login(page, 'clinicien.ancien')
   await nav(page, 'Extraction du lien')
   await page.getByLabel(/Copie DICOM/).setInputFiles(dicom())
   await page.getByRole('button', { name: /Extraire/ }).click()

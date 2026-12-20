@@ -154,7 +154,7 @@ jobs:
         run: npx playwright test
       - name: Aucun établissement synthétique dans le build de production
         run: |
-          if grep -rl -e 'synthétique' -e '11111111-1111-4111-8111-111111111111' dist; then
+          if grep -rl -e 'synthétique' -e 'a1111111-1111-4111-8111-11111111111a' dist; then
             echo "::error::données synthétiques dans frontend/dist"
             exit 1
           fi
@@ -432,6 +432,48 @@ jobs:
           print(f'tests PostgreSQL : {runs}, sautés : {skipped}')
           sys.exit(0 if runs > 0 and skipped == 0 else 1)
           EOF
+
+  e2e-iam:
+    # Connexion de bout en bout PWA ↔ vrai iam (scripts/ci/e2e-iam) : PostgreSQL 18, WildFly 42 configuré par les
+    # fonctions de scripts/lib/common.sh (dev), migrations Flyway (db-migrate), api et iam déployés, PWA de production
+    # servie par WildFly. Comptes de test créés par l'outil réel CreateAccount pendant le job ; secrets TOTP et codes de
+    # secours lus dans sa sortie (fichier hors du dépôt, $RUNNER_TEMP), jamais affichés ni publiés en artefact.
+    # Scénarios Playwright : première connexion par TOTP (totp_confirmed), rejeu TOTP, codes de secours, refus
+    # génériques, déconnexion (famille révoquée). Images Docker épinglées par empreinte (compose.yml).
+    name: iam de bout en bout (WildFly, PostgreSQL, Playwright)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: WAR d'api et d'iam, outils d'iam (cli-lib) et de migration (hors ligne)
+        run: mvn -B -o -f middleware/pom.xml -DskipTests package
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          check-latest: true
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: PWA de production (dépendances sans scripts d'installation)
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Chromium de Playwright
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Banc, scénarios Playwright contre le vrai iam, arrêt (volumes et secrets supprimés)
+        env:
+          CI: 'true'
+        run: bash scripts/ci/e2e-iam/run.sh all
 
   attack-bench:
     name: banc de robustesse (attribution, PSNR, faux positifs)

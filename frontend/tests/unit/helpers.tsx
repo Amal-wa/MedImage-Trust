@@ -31,8 +31,8 @@ export function hasRefreshCookie(): boolean {
 export type MockUserName = keyof typeof MOCK_USERS
 
 /** Connexion complète par le flux réel : PKCE, formulaire vers /oauth/authorize, retour, échange du code. */
-export async function loginAs(user: MockUserName | `${MockUserName}+ancien`): Promise<void> {
-  const base = user.replace('+ancien', '') as MockUserName
+export async function loginAs(user: MockUserName | `${MockUserName}.ancien`): Promise<void> {
+  const base = user.replace('.ancien', '') as MockUserName
   let fields: Record<string, string> = {}
   await startLogin(
     { tenant: MOCK_USERS[base]!.tenant, username: user, password: DEMO_PASSWORD, totp: DEMO_TOTP },

@@ -22,10 +22,19 @@ import java.util.UUID;
  * @param roles          rôles
  * @param etab           établissement
  * @param throttle       compteurs de ralentissement
+ * @param disabled       vrai si un administrateur a désactivé le compte : plus aucune connexion ni jeton
  */
 public record Account(UUID tenant, UUID id, String login, String passwordPhc, byte[] totpSecretEnc,
                       boolean totpConfirmed, byte[] totpPendingEnc, long totpLastStep, List<String> roles, String etab,
-                      ThrottlePolicy.State throttle) {
+                      ThrottlePolicy.State throttle, boolean disabled) {
+
+    /** Compte actif (non désactivé). */
+    public Account(UUID tenant, UUID id, String login, String passwordPhc, byte[] totpSecretEnc, boolean totpConfirmed,
+                   byte[] totpPendingEnc, long totpLastStep, List<String> roles, String etab,
+                   ThrottlePolicy.State throttle) {
+        this(tenant, id, login, passwordPhc, totpSecretEnc, totpConfirmed, totpPendingEnc, totpLastStep, roles, etab,
+                throttle, false);
+    }
 
     public Account {
         Objects.requireNonNull(tenant, "tenant");
@@ -55,7 +64,7 @@ public record Account(UUID tenant, UUID id, String login, String passwordPhc, by
     /** Ni condensat ni secret dans les journaux. */
     @Override
     public String toString() {
-        return "Account[" + tenant + "/" + id + ", " + roles + ", " + etab + "]";
+        return "Account[" + tenant + "/" + id + ", " + roles + ", " + etab + (disabled ? ", désactivé" : "") + "]";
     }
 
     @Override

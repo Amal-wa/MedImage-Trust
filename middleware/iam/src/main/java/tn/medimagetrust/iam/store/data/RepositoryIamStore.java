@@ -97,9 +97,32 @@ public final class RepositoryIamStore implements IamStore {
         AccountEntity e = new AccountEntity(a.id(), a.login(), a.passwordPhc(), a.totpSecretEnc(), a.totpConfirmed(),
                 a.totpPendingEnc(), a.totpLastStep(), a.roles().toArray(String[]::new), a.etab(), s.failedCount(),
                 s.windowStart(), s.lockoutLevel(), s.lockedUntil());
+        e.disabled = a.disabled();
         tx(a.tenant(), r -> {
             r.insert(e);
             return null;
+        });
+    }
+
+    @Override
+    public boolean setDisabled(UUID tenant, UUID id, boolean disabled) {
+        return tx(tenant, r -> r.setDisabled(id, disabled)) == 1;
+    }
+
+    @Override
+    public boolean resetSecondFactor(UUID tenant, UUID id, byte[] sealedSecret, List<String> recoveryPhcs,
+                                     Instant now) {
+        List<RecoveryCodeEntity> fresh = new ArrayList<>();
+        for (String phc : recoveryPhcs) {
+            fresh.add(new RecoveryCodeEntity(id, phc));
+        }
+        return tx(tenant, r -> {
+            if (r.resetSecondFactor(id, sealedSecret) != 1) {
+                return false;
+            }
+            r.invalidateRecoveryCodes(id, now);
+            r.insertAll(fresh);
+            return true;
         });
     }
 
@@ -202,6 +225,6 @@ public final class RepositoryIamStore implements IamStore {
     private static Account account(AccountEntity e) {
         return new Account(e.tenantId, e.id, e.login, e.passwordPhc, e.totpSecretEnc, e.totpConfirmed, e.totpPendingEnc,
                 e.totpLastStep, List.of(e.roles), e.etab,
-                new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil));
+                new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil), e.disabled);
     }
 }

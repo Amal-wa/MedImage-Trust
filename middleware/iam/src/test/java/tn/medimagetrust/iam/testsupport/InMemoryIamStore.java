@@ -89,7 +89,31 @@ public final class InMemoryIamStore implements IamStore {
 
     private Account with(Account a, String phc, byte[] secret, boolean confirmed, byte[] pending, long step,
                          ThrottlePolicy.State throttle) {
-        return new Account(a.tenant(), a.id(), a.login(), phc, secret, confirmed, pending, step, a.roles(), a.etab(), throttle);
+        return new Account(a.tenant(), a.id(), a.login(), phc, secret, confirmed, pending, step, a.roles(), a.etab(), throttle,
+                a.disabled());
+    }
+
+    @Override
+    public synchronized boolean setDisabled(UUID tenant, UUID id, boolean disabled) {
+        Account a = in(tenant, id);
+        if (a == null) {
+            return false;
+        }
+        accounts.put(id, new Account(a.tenant(), a.id(), a.login(), a.passwordPhc(), a.totpSecretEnc(),
+                a.totpConfirmed(), a.totpPendingEnc(), a.totpLastStep(), a.roles(), a.etab(), a.throttle(), disabled));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean resetSecondFactor(UUID tenant, UUID id, byte[] sealedSecret, List<String> recoveryPhcs,
+                                                  Instant now) {
+        Account a = in(tenant, id);
+        if (a == null) {
+            return false;
+        }
+        accounts.put(id, with(a, a.passwordPhc(), sealedSecret, false, null, a.totpLastStep(), a.throttle()));
+        replaceRecoveryCodes(tenant, id, recoveryPhcs, now);
+        return true;
     }
 
     @Override
