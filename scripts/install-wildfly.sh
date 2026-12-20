@@ -43,50 +43,6 @@ WILDFLY_VERSION="$(read_prop "$VERSIONS" WILDFLY_VERSION)"
 WILDFLY_URL="$(read_prop "$VERSIONS" WILDFLY_URL)"
 WILDFLY_SHA256="$(read_prop "$VERSIONS" WILDFLY_SHA256)"
 
-# Prépare le magasin TLS PKCS#12 de l'environnement et son mot de passe (fichier 600, hors dépôt).
-prepare_tls() {
-    mkdir -p "$MIT_TLS_DIR"
-    chmod 700 "$MIT_TLS_DIR"
-    local ks="${MIT_TLS_DIR}/medimage.p12" pass_file="${MIT_TLS_DIR}/keystore.pass"
-    if [[ ! -s "$pass_file" ]]; then
-        # Mot de passe aléatoire hexadécimal : sans caractère spécial qui gênerait jboss-cli.
-        ( umask 077 && openssl rand -hex 24 > "$pass_file" )
-    fi
-    local pass
-    pass="$(cat "$pass_file")"
-
-    if [[ "$ENV_NAME" == "dev" ]]; then
-        if [[ ! -f "$ks" ]]; then
-            log "dev : certificat autosigné pour *.${DOMAIN} (keytool)"
-            keytool -genkeypair -alias medimage -keyalg EC -groupname secp256r1 -sigalg SHA256withECDSA \
-                -validity 365 -dname "CN=*.${DOMAIN}, O=MedImage-Trust (dev)" \
-                -ext "SAN=dns:*.${DOMAIN},dns:${DOMAIN}" \
-                -keystore "$ks" -storetype PKCS12 -storepass "$pass" -keypass "$pass" -noprompt
-        fi
-        # Certificat public (PEM) pour curl --cacert, et magasin de confiance Java pour LoadBench.
-        keytool -exportcert -rfc -alias medimage -keystore "$ks" -storetype PKCS12 -storepass "$pass" \
-            -file "${MIT_TLS_DIR}/medimage-dev.crt"
-        rm -f "${MIT_TLS_DIR}/truststore.p12"
-        # Le magasin de confiance ne contient qu'un certificat public : son mot de passe n'est pas un secret.
-        keytool -importcert -noprompt -alias medimage-dev -file "${MIT_TLS_DIR}/medimage-dev.crt" \
-            -keystore "${MIT_TLS_DIR}/truststore.p12" -storetype PKCS12 -storepass changeit
-    else
-        local live="${MIT_LETSENCRYPT_DIR:-/etc/letsencrypt/live/${DOMAIN}}"
-        if [[ -r "${live}/fullchain.pem" && -r "${live}/privkey.pem" ]]; then
-            log "prod : conversion du certificat Let's Encrypt ${DOMAIN} et *.${DOMAIN} en PKCS#12"
-            openssl pkcs12 -export -in "${live}/fullchain.pem" -inkey "${live}/privkey.pem" -name medimage \
-                -out "$ks" -passout "file:${pass_file}"
-        elif [[ -s "$ks" ]]; then
-            # Cas normal en prod : /etc/letsencrypt/live est réservé à root ; bootstrap-server.sh (puis le crochet de
-            # renouvellement de certbot) a déjà converti le certificat avec ce même mot de passe.
-            log "prod : magasin $ks déjà préparé par bootstrap-server.sh (crochet de certbot)"
-        else
-            die "certificat illisible dans $live et magasin $ks absent (lancer d'abord scripts/prod/bootstrap-server.sh)"
-        fi
-    fi
-    chmod 600 "$ks" "$pass_file"
-}
-
 main() {
     if [[ "$ENV_NAME" == "prod" ]] && systemd_unit_present && systemctl is-active --quiet "$MIT_SERVICE"; then
         die "$MIT_SERVICE est actif : l'arrêter d'abord (sudo -n /usr/bin/systemctl stop $MIT_SERVICE) ; pour une nouvelle version de WildFly, utiliser update-wildfly.sh"
@@ -95,7 +51,7 @@ main() {
     log "installation de WildFly ${WILDFLY_VERSION} pour l'environnement ${ENV_NAME} (domaine ${DOMAIN})"
     local home
     home="$(install_version "$WILDFLY_VERSION" "$WILDFLY_URL" "$WILDFLY_SHA256")"
-    prepare_tls
+    prepare_tls "$ENV_NAME"
     prepare_iam "$ENV_NAME"
     migrate_iam_keys "$home" "$ENV_NAME"
     prepare_sites

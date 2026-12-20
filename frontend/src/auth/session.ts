@@ -1,6 +1,7 @@
 import { getConfig } from '../config'
 import { ApiError, kindForStatus, parseRetryAfter } from '../api/errors'
 import { revokeAllObjectUrls } from '../ui/objectUrls'
+import { canonicalRecoveryCode, normalizeLogin } from './credentials'
 import { createPkce } from './pkce'
 import { clearTransit, putTransit, takeTransit } from './pkceTransit'
 import { clearAccessToken, getAccessToken, getSession, setAccessToken } from './tokenStore'
@@ -123,6 +124,8 @@ export const submitForm: FormSubmitter = (action, fields) => {
  */
 export async function startLogin(input: LoginInput, submit: FormSubmitter = submitForm): Promise<void> {
   const cfg = getConfig()
+  // Contrat iam (auth/credentials.ts) : identifiant en minuscules, code de secours sous sa forme canonique.
+  const recoveryCode = input.recoveryCode ? (canonicalRecoveryCode(input.recoveryCode) ?? input.recoveryCode) : null
   const pkce = await createPkce()
   putTransit({ verifier: pkce.verifier, state: pkce.state })
   const fields: Record<string, string> = {
@@ -133,10 +136,10 @@ export async function startLogin(input: LoginInput, submit: FormSubmitter = subm
     code_challenge: pkce.challenge,
     code_challenge_method: 'S256',
     tenant: input.tenant,
-    username: input.username,
+    username: normalizeLogin(input.username),
     password: input.password,
   }
-  if (input.recoveryCode) fields.recovery_code = input.recoveryCode
+  if (recoveryCode) fields.recovery_code = recoveryCode
   else fields.totp = input.totp ?? ''
   submit(`${cfg.iamOrigin}/oauth/authorize`, fields)
 }

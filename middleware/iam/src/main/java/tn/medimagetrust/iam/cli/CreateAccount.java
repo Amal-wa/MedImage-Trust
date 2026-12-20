@@ -63,8 +63,11 @@ import java.util.regex.Pattern;
  *   <li>Clé AES du TOTP : magasin PKCS#12 d'iam ({@code -Dmedimage.iam.keystore.path}, mot de passe dans
  *       {@code MEDIMAGE_IAM_KEYSTORE_PASSWORD}).</li>
  *   <li>Le compte de base de données doit être membre de {@code iam_admin} (création de compte).</li>
- *   <li>Code de sortie : 0 compte créé ; 2 usage ; 3 refus (saisies différentes, mot de passe refusé, tenant inconnu,
- *       suspendu ou déjà existant) : rien n'est écrit. Un script peut donc s'arrêter au premier refus.</li>
+ *   <li>Code de sortie : 0 compte créé (ou aide affichée) ; 2 usage, avec la raison précise de chaque option refusée
+ *       (identifiant hors {@link #LOGIN_RULE}, établissement hors {@link #ETAB_RULE}, rôle inconnu, tenant mal formé) ;
+ *       3 refus (saisies différentes, mot de passe refusé, tenant inconnu, suspendu ou déjà existant, identifiant déjà
+ *       pris, base injoignable ou droits insuffisants) : rien n'est écrit. Un script peut donc s'arrêter au premier
+ *       refus. {@code --help} décrit les formats.</li>
  *   <li>Accès aux données par le même dépôt Jakarta Data que le WAR ({@link RepositoryIamStore}), sur l'unité
  *       {@code iam} décrite par {@link IamPersistence} (transactions locales) : aucune connexion JDBC ouverte à la
  *       main. Hibernate est pris dans {@code middleware/iam/target/cli-lib} (même version que WildFly).</li>
@@ -74,6 +77,31 @@ public final class CreateAccount {
 
     /** Nom de tenant : même règle que la contrainte SQL de la table {@code tenant}. */
     private static final Pattern TENANT_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}");
+    /** Identifiant de connexion : même règle que la contrainte SQL de {@code account.login} (et que la connexion). */
+    static final String LOGIN_RULE = "^[a-z0-9][a-z0-9._-]{2,63}$";
+    /** Établissement : même règle que la contrainte SQL de {@code account.etab}. */
+    static final String ETAB_RULE = "^[A-Za-z0-9._:-]{1,32}$";
+    private static final Pattern LOGIN = Pattern.compile(LOGIN_RULE);
+    private static final Pattern ETAB = Pattern.compile(ETAB_RULE);
+
+    /** Aide de {@code --help} : options et formats, identiques aux contraintes de la base. */
+    static final String HELP = String.join("\n",
+            "Création d'un compte iam (mot de passe saisi au clavier, deux fois, sans écho).",
+            "",
+            "Options :",
+            "  --jdbc-url <url>            base PostgreSQL, par exemple jdbc:postgresql://localhost:5432/medimage",
+            "  --db-user <compte>          compte de base membre de iam_admin (medimage_admin en prod)",
+            "  --db-password-file <f>      mot de passe de la base, première ligne d'un fichier 600 (sinon saisi)",
+            "  --tenant <uuid>             tenant existant et actif : UUID canonique en minuscules",
+            "  --create-tenant <nom>       ou : nouveau tenant, nom ^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$",
+            "  --login <identifiant>       " + LOGIN_RULE + " (minuscules, chiffres, . _ -)",
+            "  --etab <établissement>      " + ETAB_RULE,
+            "  --roles <rôle[,rôle]>       parmi : " + String.join(", ", Roles.ALL),
+            "  --help                      cette aide",
+            "",
+            "Sortie : identifiant du tenant et du compte, puis une seule fois l'URI otpauth:// du secret TOTP et les",
+            "10 codes de secours. La première connexion exige un code TOTP juste (pas un code de secours).",
+            "Codes de sortie : 0 compte créé ; 2 usage ; 3 refus (rien n'est écrit).");
 
     /** Code de sortie : compte créé. */
     static final int CREATED = 0;
@@ -137,11 +165,73 @@ public final class CreateAccount {
                 : tenantText == null && TENANT_NAME.matcher(newTenantName).matches();
         if (url == null || dbUser == null || login == null || etab == null || roles.isEmpty() || !tenantChoice
                 || !Roles.ALL.containsAll(roles) || args.length % 2 != 0
-                || (dbPasswordFile != null && dbPasswordFile.isBlank())) {
+                || (dbPasswordFile != null && dbPasswordFile.isBlank()) || !LOGIN.matcher(login).matches()
+                || !ETAB.matcher(etab).matches()) {
             return Optional.empty();
         }
         return Optional.of(new Options(url, dbUser, login, etab, tenant, newTenantName, List.copyOf(roles),
                 Optional.ofNullable(dbPasswordFile).map(Path::of)));
+    }
+
+    /**
+     * Raisons précises du refus des options, une par ligne (vide si elles sont valides). Chaque message donne la règle
+     * attendue ; aucune erreur de saisie n'est jamais présentée comme une base indisponible.
+     */
+    static List<String> problems(String[] args) {
+        List<String> out = new ArrayList<>();
+        if (args.length % 2 != 0) {
+            out.add("Options incomplètes : chaque option attend une valeur (--help pour l'aide).");
+            return out;
+        }
+        java.util.Map<String, String> v = new java.util.HashMap<>();
+        List<String> roles = new ArrayList<>();
+        for (int i = 0; i + 1 < args.length; i += 2) {
+            switch (args[i]) {
+                case "--jdbc-url", "--db-user", "--db-password-file", "--login", "--etab", "--tenant",
+                     "--create-tenant" -> v.put(args[i], args[i + 1]);
+                case "--roles" -> roles.addAll(Arrays.asList(args[i + 1].split(",")));
+                default -> out.add("Option inconnue : " + args[i] + " (--help pour l'aide).");
+            }
+        }
+        for (String required : new String[] {"--jdbc-url", "--db-user", "--login", "--etab"}) {
+            if (v.get(required) == null || v.get(required).isBlank()) {
+                out.add("Option manquante : " + required + ".");
+            }
+        }
+        String login = v.get("--login");
+        if (login != null && !LOGIN.matcher(login).matches()) {
+            out.add("Identifiant refusé : il doit respecter " + LOGIN_RULE
+                    + " (3 à 64 caractères : minuscules, chiffres, point, souligné, tiret ; il commence par une "
+                    + "minuscule ou un chiffre).");
+        }
+        String etab = v.get("--etab");
+        if (etab != null && !ETAB.matcher(etab).matches()) {
+            out.add("Établissement refusé : il doit respecter " + ETAB_RULE
+                    + " (1 à 32 caractères : lettres, chiffres, point, souligné, deux-points, tiret).");
+        }
+        if (roles.isEmpty()) {
+            out.add("Option manquante : --roles.");
+        }
+        for (String role : roles) {
+            if (!Roles.ALL.contains(role)) {
+                out.add("Rôle inconnu : « " + role + " » ; rôles permis : " + String.join(", ", Roles.ALL) + ".");
+            }
+        }
+        String tenant = v.get("--tenant");
+        String newTenant = v.get("--create-tenant");
+        if ((tenant == null) == (newTenant == null)) {
+            out.add("Choisir exactement une option : --tenant <uuid> ou --create-tenant <nom>.");
+        } else if (tenant != null && TenantIds.parse(tenant).isEmpty()) {
+            out.add("Tenant refusé : --tenant attend un UUID canonique en minuscules (jamais le tenant plateforme), "
+                    + "par exemple 6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04.");
+        } else if (newTenant != null && !TENANT_NAME.matcher(newTenant).matches()) {
+            out.add("Nom de tenant refusé : il doit respecter ^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$.");
+        }
+        String dbPasswordFile = v.get("--db-password-file");
+        if (dbPasswordFile != null && dbPasswordFile.isBlank()) {
+            out.add("Option vide : --db-password-file.");
+        }
+        return out;
     }
 
     /**
@@ -204,13 +294,17 @@ public final class CreateAccount {
             out.println("Tenant créé : " + o.newTenantName() + ", identifiant " + created);
             return Optional.of(created);
         }
-        Optional<UUID> found = o.tenant()
-                .filter(t -> !TenantIds.PLATFORM.equals(t))
-                .filter(t -> store.findTenant(t).filter(IamStore.TenantInfo::active).isPresent());
-        if (found.isEmpty()) {
-            out.println("Tenant inconnu ou suspendu : compte non créé.");
+        Optional<IamStore.TenantInfo> info = o.tenant().filter(t -> !TenantIds.PLATFORM.equals(t))
+                .flatMap(store::findTenant);
+        if (info.isEmpty()) {
+            out.println("Tenant inconnu : " + o.tenant().map(UUID::toString).orElse("-") + ". Compte non créé.");
+            return Optional.empty();
         }
-        return found;
+        if (!info.get().active()) {
+            out.println("Tenant suspendu : " + info.get().id() + " (" + info.get().name() + "). Compte non créé.");
+            return Optional.empty();
+        }
+        return Optional.of(info.get().id());
     }
 
     /**
@@ -222,6 +316,10 @@ public final class CreateAccount {
                                     PasswordHasher hasher, SecureRandom random, PrintWriter out) {
         Optional<UUID> tenant = tenantFor(store, o, out);
         if (tenant.isEmpty()) {
+            return Optional.empty();
+        }
+        if (store.findAccountByLogin(tenant.get(), o.login()).isPresent()) {
+            out.println("Identifiant déjà pris dans ce tenant : " + o.login() + ". Compte non créé.");
             return Optional.empty();
         }
         UUID id = UUID.randomUUID();
@@ -249,11 +347,18 @@ public final class CreateAccount {
     /** Déroulé de l'outil sur un terminal interactif ; rend le code de sortie. */
     static int run(Console console, String[] args) {
         PrintWriter out = console.writer();
-        Optional<Options> parsed = options(args);
+        if (Arrays.asList(args).contains("--help") || Arrays.asList(args).contains("-h")) {
+            out.println(HELP);
+            out.flush();
+            return CREATED;
+        }
+        List<String> problems = problems(args);
+        Optional<Options> parsed = problems.isEmpty() ? options(args) : Optional.empty();
         if (parsed.isEmpty()) {
+            problems.forEach(out::println);
             out.println("Usage : --jdbc-url <url> --db-user <compte> [--db-password-file <fichier 600>] "
                     + "(--tenant <uuid> | --create-tenant <nom>) --login <identifiant> --etab <établissement> "
-                    + "--roles <rôle[,rôle]>  (rôles : " + String.join(", ", Roles.ALL) + ")");
+                    + "--roles <rôle[,rôle]>  (--help pour les formats)");
             out.flush();
             return USAGE;
         }
@@ -299,7 +404,17 @@ public final class CreateAccount {
         Optional<Created> created = Optional.empty();
         try (EntityManagerFactory emf = IamPersistence.open(o.url(), dbUser, new String(dbPassword), Map.of())) {
             RepositoryIamStore store = new RepositoryIamStore(() -> emf);
-            created = create(store, o, passwordPhc, cipher, hasher, random, out);
+            try {
+                created = create(store, o, passwordPhc, cipher, hasher, random, out);
+            } catch (RepositoryIamStore.IamStoreException e) {
+                // Saisies déjà validées : reste une base injoignable, un mot de passe de base refusé ou des droits
+                // insuffisants (compte de base hors de iam_admin), ou un identifiant déjà pris dans ce tenant.
+                out.println("Écriture refusée par la base : base injoignable, mot de passe de la base refusé, compte "
+                        + dbUser + " sans le rôle iam_admin, ou identifiant « " + login + " » déjà pris dans ce "
+                        + "tenant. Rien n'est créé.");
+                out.flush();
+                return REFUSED;
+            }
             if (created.isEmpty()) {
                 out.flush();
                 return REFUSED;

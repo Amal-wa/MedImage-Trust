@@ -41,3 +41,27 @@ export function getConfig(): AppConfig {
     redirectUri: `${window.location.origin}/connexion/retour`,
   }
 }
+
+/** Parties d'une adresse de page utiles à la redirection canonique. */
+export interface PageLocation {
+  readonly hostname: string
+  readonly port: string
+  readonly pathname: string
+  readonly search: string
+  readonly hash: string
+}
+
+/**
+ * Origine canonique de la PWA : https://www.<domaine>. iam n'accepte que cette origine (redirect_uri enregistrée
+ * https://www.<domaine>/connexion/retour, medimage.iam.allowed-origins, CORS d'api et d'iam). Une page ouverte sur le
+ * domaine nu (ou un autre nom du même site) ne pourrait pas se connecter : elle est renvoyée vers www, même chemin.
+ * Rien à faire sur www, sur un nom sans point (localhost) ou une adresse IP, ni en mode mock.
+ */
+export function canonicalLocation(loc: PageLocation, mock: boolean = MOCK): string | null {
+  const host = loc.hostname.toLowerCase()
+  if (mock || host.startsWith('www.') || !host.includes('.') || /^[0-9.]+$/.test(host) || host.includes(':')) {
+    return null
+  }
+  const port = loc.port ? `:${loc.port}` : ''
+  return `https://www.${host}${port}${loc.pathname}${loc.search}${loc.hash}`
+}

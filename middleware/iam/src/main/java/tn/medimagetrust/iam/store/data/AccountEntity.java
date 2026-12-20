@@ -70,6 +70,10 @@ public class AccountEntity {
     @Column(name = "locked_until")
     Instant lockedUntil;
 
+    /** Compte désactivé par un administrateur (V6__iam_account_admin.sql). */
+    @Column(name = "disabled", nullable = false)
+    boolean disabled;
+
     /** Pour Jakarta Persistence. */
     protected AccountEntity() {
     }

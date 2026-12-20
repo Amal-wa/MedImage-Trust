@@ -107,14 +107,20 @@ class AuditAdaptersTest {
             Map.entry(AuditEventType.REAUTH_REQUIRED, new EventType[] {EventType.ACCESS_DENIED, EventType.ACCESS_DENIED}),
             Map.entry(AuditEventType.SUSPICIOUS_FILE,
                     new EventType[] {EventType.FILE_IMPORTED, EventType.FILE_REJECTED}),
-            Map.entry(AuditEventType.KEY_ROTATION, new EventType[] {EventType.KEY_ROTATION, EventType.KEY_ROTATION})));
+            Map.entry(AuditEventType.KEY_ROTATION, new EventType[] {EventType.KEY_ROTATION, EventType.KEY_ROTATION}),
+            Map.entry(AuditEventType.LOGIN_REFUSED, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
+            Map.entry(AuditEventType.TOKEN_REFUSED, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
+            Map.entry(AuditEventType.ACCOUNT_ADMIN, new EventType[] {EventType.ROLE_CHANGE, EventType.ROLE_CHANGE})));
 
     /**
      * Seuls regroupements admis (plusieurs types communs → un type de la chaîne) : variantes d'un même fait, comptées
      * ensemble par les alertes. Tout autre regroupement est une perte d'information et fait échouer le test.
      */
     private static final Map<EventType, Set<AuditEventType>> ALLOWED_GROUPS = Map.of(
-            EventType.AUTH_FAILURE, EnumSet.of(AuditEventType.LOGIN_FAILURE, AuditEventType.MFA_FAILURE),
+            EventType.AUTH_FAILURE, EnumSet.of(AuditEventType.LOGIN_FAILURE, AuditEventType.MFA_FAILURE,
+                    AuditEventType.LOGIN_REFUSED, AuditEventType.TOKEN_REFUSED),
+            // Désactivation, réactivation ou nouveau second facteur d'un compte : changement de ses droits (alerte A5).
+            EventType.ROLE_CHANGE, EnumSet.of(AuditEventType.PRIVILEGE_CHANGE, AuditEventType.ACCOUNT_ADMIN),
             EventType.ACCESS_DENIED, EnumSet.of(AuditEventType.ACCESS_DENIED, AuditEventType.AUTH_TOKEN_REJECTED,
                     AuditEventType.REAUTH_REQUIRED));
 

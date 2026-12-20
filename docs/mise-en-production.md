@@ -383,9 +383,62 @@ Affichage : l'identifiant du tenant et celui du compte ; puis, **une seule fois*
 
 1. enregistrer l'URI dans l'application TOTP de l'administratrice, sur son téléphone (saisie de l'URI ou du secret),
    sans capture d'écran ni copie dans un fichier ;
-2. noter les codes de secours hors ligne (papier, coffre) ; ils ne servent qu'une fois le TOTP confirmé ;
-3. première connexion (PWA `admin`) : identifiant, mot de passe **et** code TOTP du moment. Elle est refusée sans code
-   juste ; un code juste confirme le secret. Le tenant à saisir est l'identifiant affiché par le script.
+2. ranger les codes de secours dans un gestionnaire de mots de passe ; ils ne servent qu'une fois le TOTP confirmé ;
+3. ajouter le tenant à la variable `MIT_ETABLISSEMENTS` de l'environnement `prod` (identifiant affiché par le script,
+   libellé choisi), puis relancer `deploy-prod` : l'écran de connexion ne propose que les établissements de cette
+   liste ;
+4. première connexion sur `https://www.<domaine>/connexion` (toujours avec `www` : iam n'accepte que cette origine ;
+   la PWA ouverte sur le domaine nu redirige vers `www`) : établissement, identifiant, mot de passe **et** code TOTP du
+   moment. Elle est refusée sans code juste, et un code de secours y est refusé ; un code juste confirme le secret.
+
+Ne jamais copier un secret TOTP (URI `otpauth://`) ou un code de secours ailleurs que dans l'application
+d'authentification et un gestionnaire de mots de passe : ni message, ni ticket, ni capture, ni fichier.
+
+### Comptes : ajouter, désactiver, renouveler le second facteur
+
+Sur le serveur, en `deploy`, dans un terminal interactif (les outils refusent de démarrer sans terminal). Chaque
+script vérifie que la base est à jour, puis lance l'outil Java de la version active (`/opt/medimage/current`). Codes
+de sortie : 0 fait, 2 usage (option ou format refusé, message précis), 3 refus (rien n'est écrit). Formats :
+identifiant `^[a-z0-9][a-z0-9._-]{2,63}$` (minuscules), établissement `^[A-Za-z0-9._:-]{1,32}$`, rôles parmi
+`clinicien`, `specialiste`, `chercheur`, `responsable_securite`, `administrateur`, tenant en UUID canonique en
+minuscules. `--help` décrit tout cela.
+
+```bash
+sudo -iu deploy
+# Ajouter un compte à un tenant existant (mot de passe saisi deux fois, sans écho ; secret TOTP et codes affichés une fois)
+bash /opt/medimage/current/scripts/prod/add-account.sh --tenant <uuid> --login <identifiant> --etab <code> --roles clinicien
+# Désactiver un compte (plus de connexion, de rafraîchissement ni de ré-authentification), puis le réactiver
+bash /opt/medimage/current/scripts/prod/disable-account.sh --tenant <uuid> --login <identifiant>
+bash /opt/medimage/current/scripts/prod/disable-account.sh --tenant <uuid> --login <identifiant> --enable
+# Renouveler le second facteur (téléphone perdu, codes épuisés ou divulgués)
+bash /opt/medimage/current/scripts/prod/reset-mfa.sh --tenant <uuid> --login <identifiant>
+exit
+```
+
+- **Ajout** : mêmes règles que `create-first-admin.sh`. Le compte est créé « en attente » : sa première connexion
+  exige un code TOTP juste, jamais un code de secours. Un identifiant déjà pris dans le tenant, un tenant inconnu ou
+  suspendu, un rôle inconnu : message précis, rien n'est créé.
+- **Désactivation** : un événement d'audit `ACCOUNT_ADMIN` (motif `account_disabled`) est écrit d'abord dans la
+  chaîne du tenant. Ensuite : connexion, échange de code, rafraîchissement et ré-authentification refusés ; un
+  rafraîchissement présenté révoque sa famille de jetons. Un jeton d'accès déjà émis reste valable 5 minutes au plus.
+  Les familles de jetons ne sont pas énumérables (iam est sans état) : c'est la vérification du compte à chaque
+  rafraîchissement qui les coupe. `--enable` réactive (motif `account_enabled`) ; les familles révoquées ne reviennent
+  pas.
+- **Second facteur** : nouveau secret TOTP en attente et 10 nouveaux codes de secours (audit `mfa_reset`) ; l'ancien
+  secret et les anciens codes ne servent plus. Remettre le secret et les codes à la personne, de vive voix ou à
+  l'écran, pour son application d'authentification et son gestionnaire de mots de passe ; sa prochaine connexion
+  exige un code TOTP juste.
+- **Remplacer un ancien administrateur** : créer le nouveau compte (`add-account.sh … --roles administrateur`),
+  vérifier sa première connexion, puis désactiver l'ancien (`disable-account.sh`).
+
+Un refus de connexion reste générique pour l'utilisateur. La raison précise (`UNKNOWN_LOGIN`, `BAD_PASSWORD`,
+`BAD_TOTP`, `TOTP_REPLAY`, `RECOVERY_ON_PENDING`, `ACCOUNT_DISABLED`, `THROTTLED`, `TENANT_UNKNOWN`…) est dans le
+journal de WildFly (ligne « Refus /oauth/authorize : raison=… », identifiant échappé, adresse pseudonymisée) et dans
+`audit_log` (type `AUTH_FAILURE`, ressource `LOGIN_REFUSED:<raison>` ou `TOKEN_REFUSED:<raison>`) :
+
+```bash
+sudo -iu deploy grep 'Refus /oauth' /opt/medimage/wildfly/standalone/log/server.log
+```
 
 ### Étape 4 : vérification de bout en bout
 
@@ -398,14 +451,14 @@ sudo -u postgres psql -d medimage -Atc "SELECT version, description, success FRO
 sudo -u postgres psql -d medimage -Atc "SELECT name, status FROM tenant ORDER BY name"
 ```
 
-Attendu : migrations 1 à 5, `success` à `t` ; le tenant plateforme, le tenant par défaut et le tenant créé à l'étape
+Attendu : migrations 1 à 6, `success` à `t` ; le tenant plateforme, le tenant par défaut et le tenant créé à l'étape
 3, `active`. Depuis un poste Linux ou WSL, le test de fumée public complet, dont le contrôle « base de données (iam) » :
 
 ```bash
 bash scripts/prod/smoke-public.sh medimage-trust.dev
 ```
 
-Enfin, la connexion de l'administratrice (étape 3, point 3) prouve la chaîne complète : PWA, iam, base, TOTP.
+Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne complète : PWA, iam, base, TOTP.
 
 ### Étape 5 : restaurer une sauvegarde dans une base de test
 

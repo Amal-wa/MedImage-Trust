@@ -4,6 +4,7 @@ dist-mock/
 dev-dist/
 test-results/
 playwright-report/
+playwright-report-iam/
 # Fichiers d'environnement locaux de Vite (secrets éventuels) : jamais versionnés
 .env.local
 .env.*.local

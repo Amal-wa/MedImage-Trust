@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Banc de bout en bout PWA ↔ vrai iam : job CI « iam de bout en bout » (.github/workflows/ci.yml), et en local.
+#
+# Usage : scripts/ci/e2e-iam/run.sh <up|test|down|all>
+#   up   : PostgreSQL 18, WildFly 42 configuré par les fonctions réelles de scripts/lib/common.sh (dev), migrations
+#          Flyway (db-migrate), comptes de test créés par l'outil réel CreateAccount, api, iam et PWA déployés ;
+#   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts) ;
+#   down : arrêt et suppression des conteneurs et des volumes (secrets compris) ;
+#   all  : up, test, down (down même en cas d'échec).
+# Prérequis : Docker (compose), JDK et Maven déjà passés (middleware/*/target : WAR d'api et d'iam, cli-lib d'iam,
+# db-migrate.jar), PWA construite (frontend/dist), dépendances du frontend installées, port 443 libre.
+# Secrets : mot de passe du superutilisateur de la base tiré ici ; tous les autres tirés dans les conteneurs. Le JSON
+# des comptes de test (mots de passe, secrets TOTP, codes de secours) est écrit hors du dépôt, dans E2E_IAM_SECRETS
+# (par défaut ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/medimage-e2e-iam.json, mode 600), lu par Playwright, effacé par down.
+set -euo pipefail
+
+MIT_SCRIPT="e2e-iam"
+# shellcheck source=../../lib/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../lib/common.sh"
+
+HERE="${MIT_REPO}/scripts/ci/e2e-iam"
+PROJECT="medimage-e2e-iam"
+SECRETS="${E2E_IAM_SECRETS:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/medimage-e2e-iam.json}"
+export E2E_IAM_SECRETS="$SECRETS" E2E_DB_CONTAINER="${PROJECT}-db-1"
+# Compose exige la variable même pour exec et down ; seul « up » la tire réellement.
+export E2E_PG_PASSWORD="${E2E_PG_PASSWORD:-inutilise-hors-up}"
+
+# Sous Git Bash (poste Windows) : chemins des conteneurs (/repo, /opt) laissés tels quels (MSYS_NO_PATHCONV), chemin
+# du fichier compose converti par cygpath.
+compose() {
+    local file="${HERE}/compose.yml"
+    if command -v cygpath > /dev/null 2>&1; then
+        file="$(cygpath -m "$file")"
+    fi
+    MSYS_NO_PATHCONV=1 docker compose -f "$file" -p "$PROJECT" "$@"
+}
+
+in_wildfly() {
+    compose exec -T wildfly bash /repo/scripts/ci/e2e-iam/wildfly.sh "$@"
+}
+
+in_tools() {
+    compose exec -T tools bash /repo/scripts/ci/e2e-iam/tools.sh "$@"
+}
+
+tenant_of() {
+    compose exec -T tools sh -c "tr -d '\r' < /opt/medimage/e2e/$1.out" \
+        | sed -n 's/^Compte créé dans le tenant \([0-9a-f-]\{36\}\)\..*/\1/p'
+}
+
+up() {
+    local war t1 t2
+    for war in middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war middleware/db/target/db-migrate.jar; do
+        [[ -f "${MIT_REPO}/${war}" ]] || die "absent : ${war} (mvn -B -f middleware/pom.xml -DskipTests package)"
+    done
+    compgen -G "${MIT_REPO}/middleware/iam/target/cli-lib/hibernate-core-*.jar" > /dev/null \
+        || die "bibliothèques de l'outil d'iam absentes (mvn -B -f middleware/pom.xml -DskipTests package)"
+    [[ -f "${MIT_REPO}/frontend/dist/index.html" ]] || die "PWA absente : frontend/dist (npm --prefix frontend run build)"
+    E2E_PG_PASSWORD="$(openssl rand -hex 24)"
+    export E2E_PG_PASSWORD
+    log "conteneurs (images épinglées)"
+    compose up -d --wait db
+    compose up -d wildfly tools
+    log "WildFly : distribution, module PostgreSQL, TLS de dev, secrets et magasin de clés d'iam"
+    in_wildfly prepare
+    log "base : rôles de roles.conf"
+    compose exec -T db bash /repo/scripts/ci/e2e-iam/db-setup.sh
+    log "migrations Flyway"
+    in_tools migrate
+    in_wildfly keys
+    log "WildFly : démarrage et configuration (configure_wildfly dev)"
+    in_wildfly start
+    log "comptes de test (CreateAccount)"
+    in_tools account e2e-premier --create-tenant "Hopital E2E 1" --login e2e-premier --etab E2E-1 --roles clinicien
+    t1="$(tenant_of e2e-premier)"
+    [[ -n "$t1" ]] || die "tenant du premier compte introuvable"
+    in_tools account e2e-attente --tenant "$t1" --login e2e-attente --etab E2E-1 --roles clinicien
+    in_tools account e2e-generique --tenant "$t1" --login e2e-generique --etab E2E-1 --roles clinicien
+    in_tools account e2e-autre --create-tenant "Hopital E2E 2" --login e2e-autre --etab E2E-2 --roles clinicien
+    t2="$(tenant_of e2e-autre)"
+    [[ -n "$t2" ]] || die "tenant du second compte introuvable"
+    log "déploiement d'api, d'iam et de la PWA"
+    printf '[{"id":"%s","libelle":"Hopital E2E 1"},{"id":"%s","libelle":"Hopital E2E 2"}]\n' "$t1" "$t2" \
+        | in_wildfly publish
+    (umask 077 && in_tools secrets > "$SECRETS")
+    log "banc prêt : https://www.medimage.localhost (comptes de test dans ${SECRETS})"
+}
+
+run_tests() {
+    [[ -s "$SECRETS" ]] || die "comptes de test absents (${SECRETS}) : lancer d'abord « $0 up »"
+    (cd "${MIT_REPO}/frontend" && npx playwright test -c playwright.iam.config.ts)
+}
+
+down() {
+    if [[ -n "${CI:-}" ]]; then
+        compose exec -T wildfly sh -c 'tail -n 200 /opt/medimage/logs/console.log' 2>/dev/null \
+            | grep -E 'Refus |ERROR|WFLY' | grep -v -i -E 'password|secret' || true
+    fi
+    compose down -v --remove-orphans || true
+    rm -f "$SECRETS"
+}
+
+case "${1:-}" in
+    up) up ;;
+    test) run_tests ;;
+    down) down ;;
+    all)
+        trap down EXIT
+        up
+        run_tests
+        ;;
+    *) die "usage : $0 <up|test|down|all>" ;;
+esac

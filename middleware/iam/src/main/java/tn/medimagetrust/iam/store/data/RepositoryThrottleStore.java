@@ -16,6 +16,7 @@ import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
@@ -67,6 +68,11 @@ public final class RepositoryThrottleStore implements ThrottleStore {
         } catch (RuntimeException e) {
             throw new RepositoryIamStore.IamStoreException();
         }
+    }
+
+    @Override
+    public String pseudonym(Scope scope, String value) {
+        return HexFormat.of().formatHex(keyHash(scope, value), 0, 8);
     }
 
     @Override

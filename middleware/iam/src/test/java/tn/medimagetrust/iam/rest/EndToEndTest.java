@@ -498,7 +498,8 @@ class EndToEndTest {
         Response replay = authorize(alice.login(), alice.passwordText(), totp, IamFixture.REDIRECT,
                 Pkce.challengeOf(verifier()), "S256", freshIp());
         assertEquals("access_denied", TestSupport.authorizeError(replay));
-        assertTrue(f.audit.events.stream().anyMatch(e -> e.type() == AuditEventType.MFA_FAILURE));
+        assertTrue(f.audit.events.stream().anyMatch(e -> e.type() == AuditEventType.LOGIN_REFUSED
+                && "totp_replay".equals(e.reason())), "rejeu journalisé avec sa raison");
     }
 
     @Test

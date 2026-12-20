@@ -38,6 +38,18 @@ public final class InMemoryThrottleStore implements ThrottleStore {
         states.remove(key(scope, key));
     }
 
+    /** Pseudonyme de test : début du SHA-256 de « portée:valeur » (comme le HMAC réel, jamais la valeur). */
+    @Override
+    public String pseudonym(Scope scope, String value) {
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(key(scope, value).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(h, 0, 8);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** État d'une clé (tests). */
     public ThrottlePolicy.State state(Scope scope, String key) {
         return states.getOrDefault(key(scope, key), ThrottlePolicy.State.CLEAR);

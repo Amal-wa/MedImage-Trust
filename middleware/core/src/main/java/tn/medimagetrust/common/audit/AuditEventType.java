@@ -19,5 +19,14 @@ public enum AuditEventType {
     /** Fichier suspect signalé par la lecture DICOM (jamais avec la valeur en cause). */
     SUSPICIOUS_FILE,
     /** Nouvelle clé de signature des jetons devenue active (iam). */
-    KEY_ROTATION
+    KEY_ROTATION,
+    /**
+     * Refus de connexion d'iam ({@code /oauth/authorize}, {@code /reauth}) : la raison précise (code court) est le
+     * motif de l'événement ; la réponse au client, elle, ne la révèle jamais.
+     */
+    LOGIN_REFUSED,
+    /** Refus d'émission de jetons d'iam ({@code /oauth/token}) : raison précise en motif, jamais dans la réponse. */
+    TOKEN_REFUSED,
+    /** Administration d'un compte par les outils d'iam (désactivation, réactivation, nouveau second facteur). */
+    ACCOUNT_ADMIN
 }

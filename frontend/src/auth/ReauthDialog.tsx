@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEven
 import { ApiError } from '../api/errors'
 import { ErrorNotice } from '../ui/ErrorNotice'
 import { Notice } from '../ui/Notice'
-import { passwordLengthProblem } from './password'
+import { TOTP_RULE } from './credentials'
 import { cancelReauth, isReauthOpen, resolveReauth, subscribeReauth } from './reauth'
 import { reauthenticate } from './session'
 
@@ -38,9 +38,8 @@ function ReauthForm() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
-    const p = passwordLengthProblem(password)
-    if (p) return setError(new Error(p))
-    if (!/^\d{6}$/.test(totp)) return setError(new Error('Le code TOTP compte 6 chiffres.'))
+    if (!password) return setError(new Error('Saisissez votre mot de passe.'))
+    if (!TOTP_RULE.test(totp)) return setError(new Error('Le code TOTP compte 6 chiffres.'))
     setBusy(true)
     setError(null)
     const pw = password

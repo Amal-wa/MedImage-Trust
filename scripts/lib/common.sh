@@ -461,6 +461,53 @@ migrate_iam_keys() {
         || die "migration du magasin de clés d'iam en échec (magasin inchangé)"
 }
 
+# Prépare le magasin TLS PKCS#12 de l'environnement $1 et son mot de passe (fichier 600, hors dépôt) : install-wildfly.sh,
+# et le banc de bout en bout (scripts/ci/e2e-iam).
+prepare_tls() {
+    local env="$1" domain
+    domain="$(domain_for "$env")"
+    mkdir -p "$MIT_TLS_DIR"
+    chmod 700 "$MIT_TLS_DIR"
+    local ks="${MIT_TLS_DIR}/medimage.p12" pass_file="${MIT_TLS_DIR}/keystore.pass"
+    if [[ ! -s "$pass_file" ]]; then
+        # Mot de passe aléatoire hexadécimal : sans caractère spécial qui gênerait jboss-cli.
+        ( umask 077 && openssl rand -hex 24 > "$pass_file" )
+    fi
+    local pass
+    pass="$(cat "$pass_file")"
+
+    if [[ "$env" == "dev" ]]; then
+        if [[ ! -f "$ks" ]]; then
+            log "dev : certificat autosigné pour *.${domain} (keytool)"
+            keytool -genkeypair -alias medimage -keyalg EC -groupname secp256r1 -sigalg SHA256withECDSA \
+                -validity 365 -dname "CN=*.${domain}, O=MedImage-Trust (dev)" \
+                -ext "SAN=dns:*.${domain},dns:${domain}" \
+                -keystore "$ks" -storetype PKCS12 -storepass "$pass" -keypass "$pass" -noprompt
+        fi
+        # Certificat public (PEM) pour curl --cacert, et magasin de confiance Java pour LoadBench.
+        keytool -exportcert -rfc -alias medimage -keystore "$ks" -storetype PKCS12 -storepass "$pass" \
+            -file "${MIT_TLS_DIR}/medimage-dev.crt"
+        rm -f "${MIT_TLS_DIR}/truststore.p12"
+        # Le magasin de confiance ne contient qu'un certificat public : son mot de passe n'est pas un secret.
+        keytool -importcert -noprompt -alias medimage-dev -file "${MIT_TLS_DIR}/medimage-dev.crt" \
+            -keystore "${MIT_TLS_DIR}/truststore.p12" -storetype PKCS12 -storepass changeit
+    else
+        local live="${MIT_LETSENCRYPT_DIR:-/etc/letsencrypt/live/${domain}}"
+        if [[ -r "${live}/fullchain.pem" && -r "${live}/privkey.pem" ]]; then
+            log "prod : conversion du certificat Let's Encrypt ${domain} et *.${domain} en PKCS#12"
+            openssl pkcs12 -export -in "${live}/fullchain.pem" -inkey "${live}/privkey.pem" -name medimage \
+                -out "$ks" -passout "file:${pass_file}"
+        elif [[ -s "$ks" ]]; then
+            # Cas normal en prod : /etc/letsencrypt/live est réservé à root ; bootstrap-server.sh (puis le crochet de
+            # renouvellement de certbot) a déjà converti le certificat avec ce même mot de passe.
+            log "prod : magasin $ks déjà préparé par bootstrap-server.sh (crochet de certbot)"
+        else
+            die "certificat illisible dans $live et magasin $ks absent (lancer d'abord scripts/prod/bootstrap-server.sh)"
+        fi
+    fi
+    chmod 600 "$ks" "$pass_file"
+}
+
 # Crée les dossiers des sites (www, admin) avec une page de remplacement si besoin : les gestionnaires de fichiers et
 # le routeur SPA des .cli exigent que <dossier>/index.html existe.
 prepare_sites() {

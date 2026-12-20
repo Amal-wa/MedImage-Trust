@@ -531,4 +531,35 @@ class PostgresRepositoriesTest {
     private static EntityManagerFactory revocationUnitWithAudit(String user) {
         return IamPersistence.open(db.jdbcUrl(), user, db.password(), Map.of());
     }
+
+    @Test
+    @DisplayName("Administration des comptes (V6) : iam_admin désactive, réactive et renouvelle le second facteur, avec "
+            + "son audit ; ni le mot de passe ni rien d'autre ; iam_app ne peut pas désactiver")
+    void accountAdministrationRights() {
+        UUID id = newAccount("it-admin-cible");
+        admin.createRecoveryCodes(tenantA, id, List.of(PHC, PHC));
+        // Désactivation par l'outil (audit d'abord, par app_role), vue par iam.
+        tn.medimagetrust.iam.audit.data.RepositoryAuditSink audit =
+                new tn.medimagetrust.iam.audit.data.RepositoryAuditSink(() -> adminUnit);
+        tn.medimagetrust.iam.cli.AccountAdminAccess.disable(admin, audit, tenantA, "it-admin-cible");
+        assertTrue(iam.findAccount(tenantA, id).orElseThrow().disabled(), "désactivé, vu par iam");
+        assertTrue(admin.setDisabled(tenantA, id, false));
+        assertFalse(iam.findAccount(tenantA, id).orElseThrow().disabled(), "réactivé");
+        // Nouveau second facteur : secret neuf non confirmé, anciens codes invalidés, nouveaux codes.
+        assertTrue(iam.confirmTotp(tenantA, id, 10));
+        byte[] sealed = new byte[48];
+        sealed[0] = 7;
+        assertTrue(admin.resetSecondFactor(tenantA, id, sealed, List.of(PHC), now()));
+        Account after = iam.findAccount(tenantA, id).orElseThrow();
+        assertFalse(after.totpConfirmed(), "secret en attente de la première connexion");
+        assertArrayEquals(sealed, after.totpSecretEnc());
+        assertEquals(10, after.totpLastStep(), "pas TOTP inchangé : aucun rejeu possible");
+        assertEquals(1, iam.unusedRecoveryCodes(tenantA, id).size(), "anciens codes invalidés, un code neuf");
+        // Droits limités : iam_admin ne touche pas au mot de passe ; iam_app ne désactive pas.
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> admin.updatePassword(tenantA, id, PHC),
+                "iam_admin sans UPDATE sur password_phc");
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> iam.setDisabled(tenantA, id, true),
+                "iam_app sans UPDATE sur disabled");
+        assertFalse(admin.setDisabled(tenantB, id, true), "autre tenant : compte invisible (sécurité au niveau des lignes)");
+    }
 }

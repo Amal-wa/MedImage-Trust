@@ -63,6 +63,16 @@ public interface IamStore {
     /** Remplace l'état de ralentissement du compte (remise à zéro après un succès). */
     void saveThrottle(UUID tenant, UUID id, ThrottlePolicy.State state);
 
+    /** Désactive ({@code true}) ou réactive un compte ; faux si le compte n'existe pas dans ce tenant. */
+    boolean setDisabled(UUID tenant, UUID id, boolean disabled);
+
+    /**
+     * Nouveau second facteur : secret TOTP {@code sealedSecret} non confirmé (la prochaine connexion exige un code
+     * TOTP juste), enrôlement en cours abandonné, anciens codes de secours invalidés et remplacés par
+     * {@code recoveryPhcs}, en une transaction. Faux si le compte n'existe pas dans ce tenant.
+     */
+    boolean resetSecondFactor(UUID tenant, UUID id, byte[] sealedSecret, List<String> recoveryPhcs, Instant now);
+
     /**
      * Enregistre un échec de connexion du compte, atomiquement : la ligne est verrouillée, l'état relu, le nouvel état
      * calculé ({@link ThrottlePolicy#onFailure}) et écrit dans la même transaction. Deux échecs simultanés, sur une

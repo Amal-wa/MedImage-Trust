@@ -153,11 +153,27 @@ final class HttpSupport {
      * (même règle que le cookie d'empreinte dans le filtre de core).
      */
     static Optional<String> singleCookie(HttpHeaders headers, String name) {
+        String[] found = new String[1];
+        return cookieCount(headers, name, found) == 1 ? Optional.of(found[0]) : Optional.empty();
+    }
+
+    /**
+     * Cookie de rafraîchissement pour {@code OAuthService.refresh} : sa valeur s'il est présent une seule fois ; une
+     * chaîne vide s'il est présent plusieurs fois (refus {@code BAD_REFRESH}, audité) ; null s'il est absent (refus
+     * {@code NO_REFRESH} : visiteur sans session, non audité).
+     */
+    static String refreshCookie(HttpHeaders headers) {
+        String[] found = new String[1];
+        int count = cookieCount(headers, REFRESH_COOKIE, found);
+        return count == 1 ? found[0] : count == 0 ? null : "";
+    }
+
+    /** Nombre d'occurrences du cookie {@code name} ; la dernière valeur lue va dans {@code value[0]}. */
+    private static int cookieCount(HttpHeaders headers, String name, String[] value) {
         List<String> raw = headers == null ? null : headers.getRequestHeader(HttpHeaders.COOKIE);
         if (raw == null) {
-            return Optional.empty();
+            return 0;
         }
-        String value = null;
         int count = 0;
         for (String header : raw) {
             if (header == null) {
@@ -167,11 +183,11 @@ final class HttpSupport {
                 int eq = pair.indexOf('=');
                 if (eq > 0 && pair.substring(0, eq).trim().equals(name)) {
                     count++;
-                    value = pair.substring(eq + 1).trim();
+                    value[0] = pair.substring(eq + 1).trim();
                 }
             }
         }
-        return count == 1 ? Optional.of(value) : Optional.empty();
+        return count;
     }
 
     /** Jeton {@code Bearer} de l'en-tête {@code Authorization} (un seul en-tête, un seul jeton), ou null. */

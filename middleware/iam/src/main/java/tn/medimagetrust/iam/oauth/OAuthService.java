@@ -309,6 +309,12 @@ public final class OAuthService {
      * (expiration + 1 min), révoque encore la famille qu'il a ouverte (expiré, donc refusé ; famille inscrite).
      */
     public TokenResult exchange(String clientId, String code, String redirectUri, String codeVerifier) {
+        return exchange(clientId, code, redirectUri, codeVerifier, null);
+    }
+
+    /** Comme {@link #exchange(String, String, String, String)}, avec l'adresse du client pour le journal des refus. */
+    public TokenResult exchange(String clientId, String code, String redirectUri, String codeVerifier,
+                                String clientIp) {
         Instant now = clock.instant();
         boolean clientOk = settings.clientId().equals(clientId);
         // Tenant : seulement celui du code authentique (tid contrôlé à l'ouverture).
@@ -319,6 +325,7 @@ public final class OAuthService {
         boolean fresh = opened.isPresent() && used.markUsed(tenant, opened.get().jti(), opened.get().exp());
 
         TokenDecision decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_GRANT));
+        RefusalReason reason = opened.isPresent() ? RefusalReason.CODE_REPLAY : RefusalReason.BAD_CODE;
         if (opened.isPresent() && !fresh) {
             GrantTokens.Code c = opened.get();
             // rejeu : la famille ouverte par le code
@@ -326,20 +333,32 @@ public final class OAuthService {
         } else if (fresh) {
             GrantTokens.Code c = opened.get();
             boolean familyRevoked = revocations.isRevoked(tenant, c.fam()); // liste illisible : vrai (échec fermé)
-            boolean valid = clientOk & now.isBefore(c.exp()) & c.clientId().equals(clientId)
-                    & c.redirectUri().equals(redirectUri) & Pkce.matches(codeVerifier, c.codeChallenge())
-                    & tenantActive(tenant) & !familyRevoked;
+            boolean expired = !now.isBefore(c.exp());
+            boolean sameClient = c.clientId().equals(clientId);
+            boolean sameRedirect = c.redirectUri().equals(redirectUri);
+            boolean verifierOk = Pkce.matches(codeVerifier, c.codeChallenge());
+            boolean tenantOk = tenantActive(tenant);
+            boolean valid = clientOk & !expired & sameClient & sameRedirect & verifierOk & tenantOk & !familyRevoked;
             Optional<Account> account = store.findAccount(tenant, c.sub());
-            if (valid & account.isPresent()) {
+            boolean accountOk = account.isPresent() && !account.get().disabled();
+            if (valid & accountOk) {
                 decision = new TokenDecision.FromCode(account.get(), c);
             } else if (!familyRevoked) {
-                // code authentique refusé (expiré, rejoué après purge, mauvais code_verifier, tenant suspendu…) :
-                // famille inscrite
+                // code authentique refusé (expiré, rejoué après purge, mauvais code_verifier, tenant suspendu, compte
+                // désactivé…) : famille inscrite
                 revokeFamily(tenant, c.fam(), c.sub(), c.authTime(), "code_rejected");
             }
+            reason = expired ? RefusalReason.CODE_EXPIRED : !sameClient ? RefusalReason.BAD_CLIENT
+                    : !sameRedirect ? RefusalReason.REDIRECT_MISMATCH : !verifierOk ? RefusalReason.BAD_VERIFIER
+                    : !tenantOk ? RefusalReason.TENANT_SUSPENDED : familyRevoked ? RefusalReason.FAMILY_REVOKED
+                    : account.isEmpty() ? RefusalReason.UNKNOWN_ACCOUNT : RefusalReason.ACCOUNT_DISABLED;
         }
         if (!clientOk) {
             decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_CLIENT));
+            reason = RefusalReason.BAD_CLIENT;
+        }
+        if (decision instanceof TokenDecision.Refuse) {
+            tokenRefused(reason, tenant, opened.map(c -> c.sub().toString()).orElse(null), clientIp);
         }
         return issueTokens(decision, now);
     }
@@ -349,6 +368,11 @@ public final class OAuthService {
      * toujours inscrit comme utilisé ; présenté hors délai ou avec un autre client, sa famille est révoquée.
      */
     public TokenResult refresh(String clientId, String refreshToken) {
+        return refresh(clientId, refreshToken, null);
+    }
+
+    /** Comme {@link #refresh(String, String)}, avec l'adresse du client pour le journal des refus. */
+    public TokenResult refresh(String clientId, String refreshToken, String clientIp) {
         Instant now = clock.instant();
         boolean clientOk = settings.clientId().equals(clientId);
         Optional<GrantTokens.Refresh> opened = grants.openRefresh(refreshToken)
@@ -357,26 +381,54 @@ public final class OAuthService {
         boolean fresh = opened.isPresent() && used.markUsed(tenant, opened.get().jti(), opened.get().exp());
 
         TokenDecision decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_GRANT));
+        RefusalReason reason = opened.isPresent() ? RefusalReason.REFRESH_REUSE
+                : refreshToken == null ? RefusalReason.NO_REFRESH : RefusalReason.BAD_REFRESH;
         if (opened.isPresent() && !fresh) {
             GrantTokens.Refresh t = opened.get();
             revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), "refresh_reuse");
         } else if (fresh) {
             GrantTokens.Refresh t = opened.get();
             boolean familyRevoked = revocations.isRevoked(tenant, t.fam()); // liste illisible : vrai (échec fermé)
-            boolean valid = clientOk & now.isBefore(t.exp()) & now.isBefore(t.authTime().plus(settings.refreshMax()))
-                    & t.clientId().equals(clientId) & tenantActive(tenant) & !familyRevoked;
+            boolean inTime = now.isBefore(t.exp()) && now.isBefore(t.authTime().plus(settings.refreshMax()));
+            boolean sameClient = t.clientId().equals(clientId);
+            boolean tenantOk = tenantActive(tenant);
+            boolean valid = clientOk & inTime & sameClient & tenantOk & !familyRevoked;
             Optional<Account> account = store.findAccount(tenant, t.sub());
-            if (valid & account.isPresent()) {
+            boolean accountOk = account.isPresent() && !account.get().disabled();
+            if (valid & accountOk) {
                 decision = new TokenDecision.FromRefresh(account.get(), t);
             } else if (!familyRevoked) {
-                // jeton authentique refusé (hors délai, autre client, rejoué après purge, compte absent) : famille
+                // jeton authentique refusé (hors délai, autre client, rejoué après purge, compte absent ou
+                // désactivé) : famille
                 revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), valid ? "refresh_rejected" : "refresh_expired");
             }
+            reason = !inTime ? RefusalReason.REFRESH_EXPIRED : !sameClient ? RefusalReason.BAD_CLIENT
+                    : !tenantOk ? RefusalReason.TENANT_SUSPENDED : familyRevoked ? RefusalReason.FAMILY_REVOKED
+                    : account.isEmpty() ? RefusalReason.UNKNOWN_ACCOUNT : RefusalReason.ACCOUNT_DISABLED;
         }
         if (!clientOk) {
             decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_CLIENT));
+            reason = RefusalReason.BAD_CLIENT;
+        }
+        if (decision instanceof TokenDecision.Refuse) {
+            tokenRefused(reason, tenant, opened.map(t -> t.sub().toString()).orElse(null), clientIp);
         }
         return issueTokens(decision, now);
+    }
+
+    /**
+     * Refus de {@code /oauth/token} écrit côté serveur (journal et audit, {@link RefusalLog}) ; chaîne du tenant du
+     * code ou du jeton s'il est actif, sinon de la plateforme. La réponse au client ne change pas.
+     */
+    void tokenRefused(RefusalReason reason, UUID tenant, String actor, String clientIp) {
+        UUID chain = tenant != null && tenantActive(tenant) ? tenant : null;
+        refusals().refused(RefusalLog.Endpoint.TOKEN, reason, chain, tenant == null ? null : tenant.toString(), null,
+                actor, clientIp);
+    }
+
+    /** Journal des refus d'iam ({@link RefusalLog}). */
+    public RefusalLog refusals() {
+        return login.refusals();
     }
 
     /** Émission des jetons : seulement pour une décision d'accord ; un refus est rendu tel quel. */

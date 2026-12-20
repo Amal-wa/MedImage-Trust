@@ -1,0 +1,55 @@
+# Banc de bout en bout PWA ↔ vrai iam (job CI « iam de bout en bout », et en local) : PostgreSQL 18, WildFly 42 avec iam
+# et api, PWA servie par WildFly sur https://www.medimage.localhost (port 443 de l'hôte). Piloté par run.sh.
+# Images officielles épinglées par empreinte. Les trois services partagent l'espace réseau de « db » : WildFly et les
+# outils joignent la base sur localhost:5432, comme dans scripts/wildfly/dev.properties, sans rien y changer.
+# Secrets (mots de passe des bases, magasins de clés, comptes de test) : générés à l'exécution dans le volume
+# « medimage », jamais dans le dépôt ; supprimés par « run.sh down ».
+name: medimage-e2e-iam
+services:
+  db:
+    # postgres:18
+    image: postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    environment:
+      # Superutilisateur de la grappe jetable : mot de passe tiré par run.sh à chaque lancement.
+      POSTGRES_PASSWORD: ${E2E_PG_PASSWORD:?mot de passe tiré par run.sh}
+    ports:
+      - "443:443"
+    volumes:
+      - medimage:/opt/medimage
+      - ../../..:/repo:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  wildfly:
+    # quay.io/wildfly/wildfly:42.0.0.Final-jdk25 (version de scripts/wildfly/versions.properties, vérifiée par wildfly.sh)
+    image: quay.io/wildfly/wildfly@sha256:3fc71f6c4fe1075ac942dbb652799840ecd5424458def6039f829bf3221a8daf
+    user: "0"
+    network_mode: "service:db"
+    entrypoint: ["sleep", "infinity"]
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - medimage:/opt/medimage
+      - jdk:/opt/java/openjdk
+      - ../../..:/repo:ro
+  tools:
+    # ubuntu:24.04 : « script » (util-linux) donne à CreateAccount le terminal qu'il exige ; JDK de l'image WildFly.
+    image: ubuntu@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+    network_mode: "service:db"
+    entrypoint: ["sleep", "infinity"]
+    environment:
+      JAVA_HOME: /opt/java/openjdk
+      # Sortie de CreateAccount en UTF-8 (messages accentués lus par tools.sh).
+      LANG: C.UTF-8
+    depends_on:
+      - wildfly
+    volumes:
+      - medimage:/opt/medimage
+      - jdk:/opt/java/openjdk:ro
+      - ../../..:/repo:ro
+volumes:
+  medimage:
+  jdk:

@@ -15,6 +15,8 @@ import jakarta.ws.rs.core.Response;
 import tn.medimagetrust.iam.IamComponents;
 import tn.medimagetrust.iam.oauth.OAuthError;
 import tn.medimagetrust.iam.oauth.OAuthService;
+import tn.medimagetrust.iam.oauth.RefusalLog;
+import tn.medimagetrust.iam.oauth.RefusalReason;
 
 import java.time.Clock;
 import java.util.Optional;
@@ -78,6 +80,9 @@ public class OAuthResource {
                     HttpSupport.param(form, "password"), HttpSupport.param(form, "totp"),
                     HttpSupport.param(form, "recovery_code"));
         } catch (IllegalArgumentException e) {
+            // Paramètre en double : refusé avant toute vérification, raison écrite côté serveur seulement.
+            s.get().oauth().refusals().refused(RefusalLog.Endpoint.AUTHORIZE, RefusalReason.BAD_REQUEST, null, null,
+                    null, null, HttpSupport.clientIp(request, s.get().settings()));
             return HttpSupport.error(OAuthError.INVALID_REQUEST);
         }
         try {
@@ -100,31 +105,38 @@ public class OAuthResource {
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     @Produces(MediaType.APPLICATION_JSON)
     @PermitAll
-    public Response token(MultivaluedMap<String, String> form, @Context HttpHeaders headers) {
+    public Response token(MultivaluedMap<String, String> form, @Context HttpHeaders headers,
+                          @Context HttpServletRequest request) {
         Optional<IamComponents.Services> s = components.services();
         if (s.isEmpty()) {
             return HttpSupport.unavailable();
         }
+        String clientIp = HttpSupport.clientIp(request, s.get().settings());
+        RefusalLog refusals = s.get().oauth().refusals();
         try {
             String grant = HttpSupport.param(form, "grant_type");
             String clientId = HttpSupport.param(form, "client_id");
             OAuthService.TokenResult result;
             if ("authorization_code".equals(grant)) {
                 result = s.get().oauth().exchange(clientId, HttpSupport.param(form, "code"),
-                        HttpSupport.param(form, "redirect_uri"), HttpSupport.param(form, "code_verifier"));
+                        HttpSupport.param(form, "redirect_uri"), HttpSupport.param(form, "code_verifier"), clientIp);
             } else if ("refresh_token".equals(grant)) {
                 if (!HttpSupport.originAllowed(headers, s.get().settings())) {
+                    refusals.refused(RefusalLog.Endpoint.TOKEN, RefusalReason.FORBIDDEN_ORIGIN, null, null, null, null,
+                            clientIp);
                     return HttpSupport.error(OAuthError.FORBIDDEN_ORIGIN);
                 }
                 if (form != null && form.containsKey("refresh_token")) {
+                    refusals.refused(RefusalLog.Endpoint.TOKEN, RefusalReason.BAD_GRANT_TYPE, null, null, null, null,
+                            clientIp);
                     return HttpSupport.error(OAuthError.INVALID_REQUEST); // jeton de rafraîchissement : cookie seul
                 }
-                result = s.get().oauth().refresh(clientId,
-                        HttpSupport.singleCookie(headers, HttpSupport.REFRESH_COOKIE).orElse(null));
-            } else if (grant == null) {
-                return HttpSupport.error(OAuthError.INVALID_REQUEST);
+                result = s.get().oauth().refresh(clientId, HttpSupport.refreshCookie(headers), clientIp);
             } else {
-                return HttpSupport.error(OAuthError.UNSUPPORTED_GRANT_TYPE);
+                refusals.refused(RefusalLog.Endpoint.TOKEN, RefusalReason.BAD_GRANT_TYPE, null, null, null, null,
+                        clientIp);
+                return HttpSupport.error(grant == null ? OAuthError.INVALID_REQUEST
+                        : OAuthError.UNSUPPORTED_GRANT_TYPE);
             }
             return switch (result) {
                 case OAuthService.TokenResult.Issued i -> HttpSupport.tokens(i.tokens(), s.get().settings(),
@@ -133,10 +145,16 @@ public class OAuthResource {
                 case OAuthService.TokenResult.Throttled t -> HttpSupport.tooManyRequests(t.retryAfter());
             };
         } catch (IllegalArgumentException e) {
+            refusals.refused(RefusalLog.Endpoint.TOKEN, RefusalReason.BAD_REQUEST, null, null, null, null, clientIp);
             return HttpSupport.error(OAuthError.INVALID_REQUEST);
         } catch (RuntimeException e) {
             return HttpSupport.unavailable();
         }
+    }
+
+    /** {@code /oauth/token} sans requête servlet (tests sans serveur) : adresse inconnue dans le journal des refus. */
+    public Response token(MultivaluedMap<String, String> form, HttpHeaders headers) {
+        return token(form, headers, null);
     }
 
     @POST

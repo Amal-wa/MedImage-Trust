@@ -91,13 +91,13 @@ class CreateAccountTest {
     }
 
     @Test
-    @DisplayName("--tenant inconnu : compte non créé, message générique")
+    @DisplayName("--tenant inconnu : compte non créé, message précis")
     void unknownTenantRefused() {
         UUID unknown = UUID.randomUUID();
         assertTrue(create(store, options("--tenant", unknown.toString())).isEmpty());
         assertTrue(store.findAccountByLogin(unknown, LOGIN).isEmpty());
         assertTrue(store.findTenant(unknown).isEmpty(), "aucun tenant créé au passage");
-        assertTrue(output.toString().contains("Tenant inconnu ou suspendu : compte non créé."));
+        assertTrue(output.toString().contains("Tenant inconnu : " + unknown + ". Compte non créé."), output.toString());
     }
 
     @Test
@@ -107,6 +107,8 @@ class CreateAccountTest {
         store.suspendTenant(suspended);
         assertTrue(create(store, options("--tenant", suspended.toString())).isEmpty());
         assertTrue(store.findAccountByLogin(suspended, LOGIN).isEmpty());
+        assertTrue(output.toString().contains("Tenant suspendu : " + suspended + " (hopital-suspendu). Compte non créé."),
+                output.toString());
 
         UUID active = IamFixture.newTenant(store, "hopital-actif");
         CreateAccount.Created c = create(store, options("--tenant", active.toString())).orElseThrow();
@@ -260,5 +262,56 @@ class CreateAccountTest {
                 assertEquals(1, rs.getLong(1));
             }
         }
+    }
+
+    @Test
+    @DisplayName("Saisies refusées avec la raison et la règle exacte : identifiant, établissement, rôle, tenant ; "
+            + "jamais « base indisponible »")
+    void preciseInputProblems() {
+        Map<String, String[]> cases = new java.util.LinkedHashMap<>();
+        cases.put("Identifiant refusé : il doit respecter ^[a-z0-9][a-z0-9._-]{2,63}$",
+                replace(args("--tenant", UUID.randomUUID().toString()), "--login", "Admin-H1"));
+        cases.put("Établissement refusé : il doit respecter ^[A-Za-z0-9._:-]{1,32}$",
+                replace(args("--tenant", UUID.randomUUID().toString()), "--etab", "Hôpital H1"));
+        cases.put("Rôle inconnu : « admin »",
+                replace(args("--tenant", UUID.randomUUID().toString()), "--roles", "admin"));
+        cases.put("Tenant refusé : --tenant attend un UUID canonique en minuscules",
+                args("--tenant", UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT)));
+        cases.put("Choisir exactement une option : --tenant <uuid> ou --create-tenant <nom>.", args());
+        cases.put("Option inconnue : --mot-de-passe", args("--tenant", UUID.randomUUID().toString(), "--mot-de-passe",
+                "x"));
+        cases.forEach((message, a) -> {
+            java.util.List<String> problems = CreateAccount.problems(a);
+            assertTrue(problems.stream().anyMatch(p -> p.startsWith(message)), message + " : " + problems);
+            if (message.startsWith("Option inconnue")) {
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                        () -> CreateAccount.options(a), message);
+            } else {
+                assertTrue(CreateAccount.options(a).isEmpty(), message);
+            }
+            assertTrue(problems.stream().noneMatch(p -> p.toLowerCase(java.util.Locale.ROOT).contains("indisponible")));
+        });
+        assertEquals(List.of(), CreateAccount.problems(args("--tenant", UUID.randomUUID().toString())));
+        assertTrue(CreateAccount.HELP.contains("^[a-z0-9][a-z0-9._-]{2,63}$")
+                && CreateAccount.HELP.contains("^[A-Za-z0-9._:-]{1,32}$"), "--help décrit les formats");
+    }
+
+    @Test
+    @DisplayName("Identifiant déjà pris dans le tenant : refus précis, aucun second compte")
+    void duplicateLoginRefused() {
+        UUID tenant = IamFixture.newTenant(store, "hopital-doublon");
+        create(store, options("--tenant", tenant.toString())).orElseThrow();
+        assertTrue(create(store, options("--tenant", tenant.toString())).isEmpty());
+        assertTrue(output.toString().contains("Identifiant déjà pris dans ce tenant : " + LOGIN + "."));
+    }
+
+    private static String[] replace(String[] a, String option, String value) {
+        String[] copy = a.clone();
+        for (int i = 0; i + 1 < copy.length; i += 2) {
+            if (copy[i].equals(option)) {
+                copy[i + 1] = value;
+            }
+        }
+        return copy;
     }
 }

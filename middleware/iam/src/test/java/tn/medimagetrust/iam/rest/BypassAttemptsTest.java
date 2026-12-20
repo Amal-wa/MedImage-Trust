@@ -181,7 +181,7 @@ class BypassAttemptsTest {
      * reçu seulement s'il est bien formé.
      */
     private void assertInvalidRequest(List<String[]> pairs, String label, boolean redirected) {
-        long invalid = f.audit.events.stream().filter(e -> "invalid_request".equals(e.reason())).count();
+        long invalid = f.audit.events.stream().filter(e -> e.type() == AuditEventType.LOGIN_REFUSED && "bad_request".equals(e.reason())).count();
         int codes = f.store.authCodeCount();
         long ok = successes();
         long before = f.hasher.computations();
@@ -198,7 +198,7 @@ class BypassAttemptsTest {
         }
         assertNoCode(r, codes, ok, label);
         assertEquals(before + 1, f.hasher.computations(), label + " : connexion vérifiée, un Argon2id");
-        assertEquals(invalid + 1, f.audit.events.stream().filter(e -> "invalid_request".equals(e.reason())).count(),
+        assertEquals(invalid + 1, f.audit.events.stream().filter(e -> e.type() == AuditEventType.LOGIN_REFUSED && "bad_request".equals(e.reason())).count(),
                 label + " : échec journalisé");
     }
 

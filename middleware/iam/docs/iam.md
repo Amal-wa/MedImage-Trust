@@ -34,7 +34,9 @@ tn.medimagetrust.iam
 │               refusé)
 ├── rest/       OAuthResource, LogoutResource, ReauthResource, MfaResource, WellKnownResource, HttpSupport
 ├── web/        NoHttpSessionFilter (aucune session HTTP, aucun cookie JSESSIONID)
-└── cli/        CreateAccount (scripts/iam/create-account.sh ; --tenant ou --create-tenant), RecordKeyRotation (KEY_ROTATION,
+└── cli/        CreateAccount (scripts/iam/create-account.sh, scripts/prod/create-first-admin.sh et add-account.sh ;
+                --tenant ou --create-tenant ; refus précis), AccountAdmin (disable, enable, reset-mfa :
+                scripts/prod/disable-account.sh, reset-mfa.sh), RecordKeyRotation (KEY_ROTATION,
                 scripts/wildfly/iam-rotate-key.sh), MigrateKeyStore (migration idempotente du magasin,
                 scripts/wildfly/iam-migrate-keys.sh)
 ```
@@ -92,6 +94,75 @@ l'interface d'administration** (hôte `admin.<domaine>`, aujourd'hui une page de
 `dev.properties`, `prod.properties` et, si elle appelle api ou iam, dans `cors.cli`. `iam-properties.cli` remplace la
 valeur d'une propriété déjà présente ; `deploy.sh` le réapplique et vérifie qu'un rafraîchissement depuis
 `admin.<domaine>` est refusé.
+
+## Contrat avec la PWA
+
+Tableau unique de ce que la PWA envoie et de ce qu'iam attend. iam est la référence ; chaque écart trouvé a été corrigé côté PWA (revue de cohérence, section 15).
+
+| Élément | La PWA envoie | iam attend (référence) | Écart trouvé → correction |
+|---|---|---|---|
+| Page de départ | `https://www.<domaine>/connexion` | origine `https://www.<domaine>` seulement (`redirect_uri`, `Origin`, CORS) | PWA ouverte sur le domaine nu : `redirect_uri` étrangère, iam répond `400 invalid_request` sans retour → la PWA redirige d'abord vers `https://www.<domaine>` (`canonicalLocation`, `src/config.ts`) |
+| URL, méthode | navigation de formulaire `POST https://iam.<domaine>/oauth/authorize` | idem, `application/x-www-form-urlencoded`, chaque paramètre une fois | aucun |
+| `response_type`, `client_id` | `code`, `medimage-pwa` | `code` ; client enregistré | aucun |
+| `redirect_uri` | `https://www.<domaine>/connexion/retour` | égalité exacte avec l'adresse enregistrée | domaine nu (ci-dessus) ; le mock acceptait toute adresse finissant par `/connexion/retour` → liste exacte |
+| `state` | 43 caractères base64url | `[A-Za-z0-9._~-]{16,128}` | aucun |
+| `code_challenge`, `code_challenge_method` | SHA-256 du vérificateur, `S256` | `S256` seulement | aucun |
+| `tenant` | `id` choisi dans `etablissements.json` (`MIT_ETABLISSEMENTS`) | UUID canonique en minuscules, tenant connu et actif | la documentation disait « saisir l'identifiant du tenant » : la PWA ne propose que la liste → ajouter le tenant à `MIT_ETABLISSEMENTS`, redéployer |
+| `username` | saisie, espaces retirés, minuscules (`normalizeLogin`) | `^[a-z0-9][a-z0-9._-]{2,63}$`, sans normalisation | « Admin » ou « admin » suivi d'un espace refusés par iam → normalisation avant l'envoi, message de format |
+| `password` | tel que saisi ; seul contrôle : champ requis | 12 à 128 points de code après NFKC ; hors bornes : refus sans Argon2id | contrôle de longueur retiré de la PWA (iam seul juge) |
+| `totp` | 6 chiffres | `[0-9]{6}` ; champ présent, même vide : seul le TOTP est vérifié | aucun |
+| `recovery_code` | forme canonique (`canonicalRecoveryCode`) : majuscules, sans espace ni tiret | 10 caractères de `ABCDEFGHJKMNPQRSTUVWXYZ23456789` ; refusé tant que le TOTP n'est pas confirmé | la PWA refusait un code saisi avec espaces ; rien ne disait qu'une première connexion exige un TOTP, et le mock acceptait un code de secours en première connexion → texte fixe à l'écran, mock aligné (compte `nouveau` en attente) |
+| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus | aucun ; la PWA vérifie `state`, pas encore `iss` (un seul serveur d'autorisation) |
+| `POST /oauth/token` (code) | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, `client_id` ; `credentials: include` | idem ; pose `__Host-mit-refresh` (iam) et `__Secure-Fgp` (`Domain=<domaine>`) | aucun |
+| `POST /oauth/token` (rafraîchissement) | `grant_type=refresh_token`, `client_id`, cookie | cookie `__Host-mit-refresh` seul (jamais dans le corps), `Origin` www | aucun |
+| `POST /oauth/revoke` | Bearer, `credentials: include` | `Origin` www exigée ; révoque le jeton et la famille, efface les cookies | aucun |
+| Erreur affichée | « Identification refusée. Vérifiez vos informations et réessayez. » pour tout refus | même réponse pour toute cause | aucun |
+
+Le contrat de `POST /oauth/authorize` est aussi un fichier : `frontend/contract/iam-authorize.json` (28 cas : champs,
+formats, compte confirmé ou en attente, résultat attendu). Il est joué contre le vrai iam
+(`middleware/iam/src/test/java/tn/medimagetrust/iam/rest/IamAuthorizeContractTest.java`) et contre l'iam simulé de la
+PWA (`frontend/tests/unit/iam-contract.test.ts`) : si l'un s'écarte, son test échoue. La connexion réelle est prouvée
+de bout en bout par le job `e2e-iam` (`scripts/ci/e2e-iam`, scénarios `frontend/e2e-iam`).
+
+Flux de première connexion (compte créé par `CreateAccount`, `add-account.sh` ou `reset-mfa.sh`, TOTP en attente) :
+
+1. la personne enregistre l'URI `otpauth://` dans son application d'authentification, et les codes de secours dans
+   un gestionnaire de mots de passe ;
+2. sur `https://www.<domaine>/connexion` : établissement, identifiant, mot de passe et **code TOTP** du moment ;
+3. iam vérifie le mot de passe puis le TOTP contre le secret en attente ; un code juste confirme le secret
+   (`totp_confirmed` passe à vrai) et retient son pas (`totp_last_step`, anti-rejeu) ;
+4. un code de secours est refusé tant que le secret n'est pas confirmé (raison `RECOVERY_ON_PENDING`) ; ensuite, il
+   sert une seule fois.
+
+### Refus diagnosticables
+
+La réponse au client ne change pas (ci-dessus). La raison précise ne va que dans le journal et l'audit
+(`oauth/RefusalLog`, `oauth/RefusalReason`) : une ligne « Refus /oauth/authorize : raison=… tenant=… identifiant=…
+ip=… compte=… » (identifiant échappé par `SafeLog`, adresse remplacée par un pseudonyme HMAC de 16 caractères
+hexadécimaux, clé `mit-throttle-hmac` ; identifiant de corrélation ajouté par `SafeLog`), et un événement
+`LOGIN_REFUSED` (`/oauth/authorize`, `/reauth`) ou `TOKEN_REFUSED` (`/oauth/token`), type commun `AUTH_FAILURE`,
+ressource `LOGIN_REFUSED:<raison>` dans la chaîne du tenant du compte (plateforme si le compte ou le tenant est
+inconnu). Jamais de mot de passe, de code TOTP, de code de secours ni de jeton.
+
+| Point d'accès | Raisons |
+|---|---|
+| `/oauth/authorize`, `/reauth` | `BAD_REQUEST` (paramètre en double ou invalide), `THROTTLED`, `BAD_LENGTH` (mot de passe hors bornes), `TENANT_UNKNOWN`, `TENANT_SUSPENDED`, `UNKNOWN_LOGIN`, `ACCOUNT_DISABLED`, `LOCKED`, `BAD_PASSWORD`, `ACCOUNT_PENDING` (aucun TOTP sur un compte en attente), `BAD_TOTP`, `TOTP_REPLAY`, `RECOVERY_ON_PENDING`, `BAD_RECOVERY` |
+| `/oauth/token` | `BAD_GRANT_TYPE`, `BAD_CLIENT`, `FORBIDDEN_ORIGIN`, `BAD_CODE`, `CODE_REPLAY`, `CODE_EXPIRED`, `REDIRECT_MISMATCH`, `BAD_VERIFIER`, `NO_REFRESH`, `BAD_REFRESH`, `REFRESH_REUSE`, `REFRESH_EXPIRED`, `FAMILY_REVOKED`, `UNKNOWN_ACCOUNT`, `ACCOUNT_DISABLED` |
+
+`NO_REFRESH` (aucun cookie : tout visiteur sans session, la PWA tentant un rafraîchissement à l'ouverture) est
+écrit au niveau INFO et n'est **pas** audité : sinon n'importe quel client anonyme remplirait la chaîne de la
+plateforme. Un cookie en double reste `BAD_REFRESH`, audité. Tests : `RefusalReasonTest` (réponse identique pour
+chaque raison, un seul Argon2id, raison dans le journal et l'audit seulement).
+
+### Comptes désactivés
+
+Colonne `account.disabled` (`V6__iam_account_admin.sql`, défaut faux ; `iam_admin` peut la modifier, avec le second
+facteur et `recovery_code.used_at`). Un compte désactivé ne se connecte plus (`ACCOUNT_DISABLED`, réponse générique),
+ni à `/reauth` ; un échange de code ou un rafraîchissement est refusé et la famille présentée révoquée. Les familles
+ne sont pas énumérables (iam sans état) : un jeton d'accès déjà émis expire en 5 minutes au plus. Outil
+`cli/AccountAdmin` (`disable`, `enable`, `reset-mfa`), lancé par `scripts/prod/disable-account.sh` et
+`scripts/prod/reset-mfa.sh` : événement `ACCOUNT_ADMIN` (type commun `ROLE_CHANGE`, motifs `account_disabled`,
+`account_enabled`, `mfa_reset`) écrit avant le changement ; audit impossible, rien n'est changé.
 
 ## Mots de passe
 
@@ -159,7 +230,9 @@ repos en AES-256-GCM (`AAD = "MIT-TOTP-v1" ‖ uuid du compte`, clé `mit-totp-a
 Argon2id, usage unique.
 
 **Second facteur obligatoire pour tous les rôles** (dossier v2.6, SEC02). Le secret est créé avec le compte (outil
-CLI) et confirmé par le premier code juste de la première connexion ; `/mfa/enroll` sert ensuite à changer d'appareil.
+CLI) et confirmé par le premier code juste de la première connexion ; un code de secours n'y est pas accepté. Ensuite,
+`/mfa/enroll` sert à changer d'appareil ; sans accès au compte, `scripts/prod/reset-mfa.sh` remet un secret en attente
+et de nouveaux codes (voir « Comptes désactivés »).
 
 ## Ralentissement (dossier v2.6, SEC02)
 
@@ -378,7 +451,9 @@ par git, vérifié par `git check-ignore`).
 Une seule base, `medimage`, pour api et iam : les tables d'iam portent des clés étrangères vers `tenant`, et api lit
 `revoked_token`. Migrations Flyway, dans l'ordre des numéros (une seule suite pour les deux dossiers) :
 `api/db/migration/V1__audit_log.sql`, `api/db/migration/V2__audit_log_multi_tenant.sql`,
-`iam/db/migration/V3__iam.sql`, `iam/db/migration/V4__iam_stateless.sql`, `iam/db/migration/V5__iam_multi_tenant.sql`.
+`iam/db/migration/V3__iam.sql`, `iam/db/migration/V4__iam_stateless.sql`, `iam/db/migration/V5__iam_multi_tenant.sql`,
+`iam/db/migration/V6__iam_account_admin.sql` (colonne `account.disabled`, droits de `iam_admin` pour désactiver un
+compte et renouveler son second facteur).
 Configuration commune : `middleware/db/flyway.conf` ; règles (migrations immuables, retour arrière) :
 `docs/mise-en-production.md`, section « Base de données ».
 

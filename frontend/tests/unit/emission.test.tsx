@@ -42,7 +42,7 @@ describe('T-SEC-D08 émission clinique : mode dégradé avec avertissement expli
   })
 
   it('T-SEC02 action critique : fenêtre de ré-authentification si auth_time > 5 min', async () => {
-    await loginAs('clinicien+ancien')
+    await loginAs('clinicien.ancien')
     renderAt(`/emission?image=${IDS.imgMarquable}`)
     await chooseDest()
     await userEvent.click(screen.getByRole('button', { name: 'Émettre la copie' }))
