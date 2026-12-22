@@ -27,9 +27,18 @@ class ImageResourceTest {
     private static final byte[] FILE = new byte[300];
 
     private final List<String> reached = new ArrayList<>();
+    private boolean keyMissing;
 
     /** Aucune entrée invalide ne doit atteindre le service, sauf l'inscription au journal d'un fichier refusé. */
     private final ImageService service = new ImageService() {
+        @Override
+        public void requireConfigured(MedImagePrincipal who) {
+            if (keyMissing) {
+                throw new tn.medimagetrust.api.keys.ServiceNotConfiguredException(
+                        tn.medimagetrust.api.keys.ServiceNotConfiguredException.Missing.ACTIVE_KEK);
+            }
+        }
+
         @Override
         public void refused(MedImagePrincipal who, String reason) {
             reached.add("refused:" + reason);
@@ -72,6 +81,17 @@ class ImageResourceTest {
             assertEquals(413, http.post(FILE, digest, big, type).getStatus());
         }
         assertEquals(415, http.post(FILE, digest, "300", "application/octet-stream").getStatus());
+        assertTrue(reached.isEmpty(), reached.toString());
+    }
+
+    @Test
+    @DisplayName("Établissement sans KEK : 503 typé, sans Retry-After ; le fichier n'atteint pas le service")
+    void notConfigured() throws Exception {
+        keyMissing = true;
+        MockHttpResponse r = http.post(FILE);
+        assertEquals(503, r.getStatus());
+        assertTrue(r.getContentAsString().contains("urn:medimage:problem:service-not-configured"));
+        assertTrue(!r.getOutputHeaders().containsKey("Retry-After"));
         assertTrue(reached.isEmpty(), reached.toString());
     }
 

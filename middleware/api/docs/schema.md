@@ -1,6 +1,7 @@
 # Schéma des données métier d'api
 
-Migrations `V7__api_core.sql` et `V8__api_emission_exchange.sql`. Tests SQL : `db/test/003_api_business_test.sql`.
+Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql` et `V9__api_policy_deposit.sql`. Tests SQL :
+`db/test/003_api_business_test.sql` et `004_api_policy_deposit_test.sql`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
@@ -17,7 +18,7 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | Table | Contenu | Écrite par |
 |---|---|---|
 | `tenant_issuer` | numéro d'émetteur de W, libellé | outil |
-| `tenant_policy` | émission dégradée autorisée ; pas de ligne : interdite | outil |
+| `tenant_policy` | émission dégradée autorisée, deuxième personne exigée pour valider la RONI ; pas de ligne : non, dans les deux cas | outil |
 | `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil |
 | `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil |
 | `image` | image importée : empreinte, dimensions, état, fichier chiffré et son kid, masque RONI proposé | api |
@@ -38,14 +39,20 @@ Aucun droit de lecture directe sur les clés d'un autre établissement.
 
 ## Dépôt chez un autre établissement
 
-`deposit_reception(émission, corrélation)` est la seule écriture d'api hors de son tenant. `SECURITY DEFINER`,
+`deposit_reception(émission, corrélation, fichier, kid)` est la seule écriture d'api hors de son tenant. `SECURITY DEFINER`,
 propriétaire `api_owner`, `search_path` fixé. Elle :
 
 1. lit l'émission dans le tenant de la session seulement ;
 2. exige deux tenants actifs, un destinataire actif et une relation d'échange active pour ce flux ;
-3. insère **une** ligne de réception, faite uniquement de valeurs de l'émission enregistrée ;
-4. écrit un événement dans la chaîne d'audit de chaque établissement ;
-5. ne rend rien : ni ligne, ni compteur. Tout refus a le même message.
+3. exige un fichier différent de celui de l'émetteur, chiffré avec la KEK **active du destinataire** ;
+4. insère **une** ligne de réception ;
+5. écrit un événement dans la chaîne d'audit de chaque établissement et, pour une copie non marquée, une alerte dans celle
+   de l'émetteur ;
+6. ne rend rien : ni ligne, ni compteur. Tout refus a le même message.
+
+`deposit_targets(flux)` rend les destinataires joignables et le numéro de leur KEK active, rien d'autre.
+
+Une image a 64 destinataires au plus pour ses copies marquées : contrôle fait par la base, sous verrou.
 
 Chez le destinataire, l'événement porte l'acteur `system` : ni le compte ni la corrélation de l'émetteur ne passent.
 Les deux chaînes sont verrouillées dans un ordre fixe : deux dépôts croisés ne se bloquent pas. L'appelant n'écrit
@@ -53,7 +60,7 @@ aucun événement d'audit avant elle dans la même transaction.
 
 ## Tests
 
-- SQL (`003`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
+- SQL (`003`, `004`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
   donnée de l'autre tenant lisible par la fonction.
 - Java, groupe `postgres` (`ApiPostgresTest`) : entités conformes au schéma, isolation, tenant forgé refusé, huit
   écrivains sur une chaîne, dépôts croisés simultanés. `DatabaseRolesTest` : aucune table sans `ENABLE` + `FORCE`.

@@ -107,6 +107,33 @@ class EncryptedFileStoreTest {
     }
 
     @Test
+    @DisplayName("Taille sur le disque bornée avant la lecture : fichier vide, tronqué ou énorme, même refus")
+    void boundedSize() throws IOException {
+        EncryptedFileStore store = store(root);
+        UUID id = store.store(crypto, 1, DATA);
+        Path file = files().getFirst();
+        String expected = assertThrows(IllegalStateException.class,
+                () -> store.read(crypto, 1, UUID.randomUUID())).getMessage();
+        byte[] sealed = Files.readAllBytes(file);
+        for (int length : new int[] {0, 12, 27, 28, sealed.length - 1}) {
+            Files.write(file, java.util.Arrays.copyOf(sealed, length));
+            assertEquals(expected, assertThrows(IllegalStateException.class, () -> store.read(crypto, 1, id)).getMessage());
+        }
+        // Au-delà de 2 Gio, sans écrire ces octets : la taille seule décide.
+        try (var out = new java.io.RandomAccessFile(file.toFile(), "rw")) {
+            for (long length : new long[] {EncryptedFileStore.MAX_DATA_BYTES + 29L, Integer.MAX_VALUE, 1L << 32}) {
+                out.setLength(length);
+                assertEquals(expected,
+                        assertThrows(IllegalStateException.class, () -> store.read(crypto, 1, id)).getMessage());
+            }
+            out.setLength(0);
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> store.store(crypto, 1, new byte[EncryptedFileStore.MAX_DATA_BYTES + 1]));
+        assertEquals(1, files().size(), "rien d'écrit");
+    }
+
+    @Test
     @DisplayName("Suppression après un échec en base ; sans effet si le fichier n'existe pas")
     void delete() throws IOException {
         EncryptedFileStore store = store(root);

@@ -1,6 +1,7 @@
 package tn.medimagetrust.api.keys;
 
 import tn.medimagetrust.api.data.KekKeyRow;
+import tn.medimagetrust.api.keys.ServiceNotConfiguredException.Missing;
 import tn.medimagetrust.api.data.KeyRepository;
 import tn.medimagetrust.api.data.KeyRepository_;
 import tn.medimagetrust.common.data.DataSessions;
@@ -36,7 +37,7 @@ public final class TenantKeyProvider implements KeyProvider {
     @Override
     public int activeKid() {
         return row(KeyRepository::activeKek)
-                .orElseThrow(() -> new IllegalStateException("Aucune KEK active pour cet établissement")).kid;
+                .orElseThrow(() -> new ServiceNotConfiguredException(Missing.ACTIVE_KEK)).kid;
     }
 
     @Override
@@ -50,7 +51,7 @@ public final class TenantKeyProvider implements KeyProvider {
         }
         // Kid enregistré mais absent du magasin : panne de configuration (restauration à faire), pas une fausse copie.
         SecretKey key = store.kek(kid)
-                .orElseThrow(() -> new IllegalStateException("KEK absente du magasin pour un kid enregistré"));
+                .orElseThrow(() -> new ServiceNotConfiguredException(Missing.STORED_KEK));
         verified.put(kid, key);
         return key;
     }

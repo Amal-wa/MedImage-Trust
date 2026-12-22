@@ -3,33 +3,20 @@ package tn.medimagetrust.api.images;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
-import jakarta.persistence.EntityManagerFactory;
 import org.jboss.resteasy.mock.MockHttpResponse;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import tn.medimagetrust.api.cli.AdminRuns;
-import tn.medimagetrust.api.data.ApiPersistence;
-import tn.medimagetrust.api.data.PostgresAuditStore;
+import tn.medimagetrust.api.TestPlatform;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
-import tn.medimagetrust.api.keys.KekStore;
-import tn.medimagetrust.api.keys.StoreMasks;
-import tn.medimagetrust.api.rest.AuditChainSink;
 import tn.medimagetrust.api.rest.ImageCalls;
-import tn.medimagetrust.api.storage.EncryptedFileStore;
-import tn.medimagetrust.audit.AlertEngine;
-import tn.medimagetrust.audit.AuditLog;
-import tn.medimagetrust.audit.InMemoryAlertSink;
 import tn.medimagetrust.common.audit.AuditSink;
-import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.security.MedImagePrincipal;
 import tn.medimagetrust.common.security.Roles;
-import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.dicom.DicomPipelineSupport;
 import tn.medimagetrust.embedding.Photometric;
 import tn.medimagetrust.embedding.PipelineSupport;
@@ -39,9 +26,6 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -51,7 +35,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
-import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,15 +48,10 @@ class ImagePostgresTest {
 
     private static final String VALIDATE = "{\"decision\":\"valider\",\"aucunTexteIncruste\":true}";
 
-    private static PostgresSupport db;
-    private static String unavailable;
-    private static EntityManagerFactory unit;
-    private static DataSessions api;
+    private static TestPlatform platform;
 
     @TempDir
     Path dir;
-    private Path data;
-    private KekStore keks;
     private MedImagePrincipal clinician;
     private MedImagePrincipal specialist;
     private MedImagePrincipal stranger;
@@ -81,84 +59,28 @@ class ImagePostgresTest {
 
     @BeforeAll
     static void open() throws Exception {
-        try {
-            db = PostgresSupport.open();
-        } catch (org.opentest4j.TestAbortedException e) {
-            unavailable = e.getMessage();
-            return;
-        }
-        unit = ApiPersistence.open(db.jdbcUrl(), db.user("api"), db.password(),
-                Map.of("hibernate.connection.pool_size", "8"));
-        api = new DataSessions(() -> unit);
+        platform = new TestPlatform();
     }
 
     @AfterAll
     static void close() throws Exception {
-        if (db != null) {
-            unit.close();
-            db.close();
-        }
+        platform.close();
     }
 
     @BeforeEach
     void prepare() throws Exception {
-        Assumptions.assumeTrue(unavailable == null, unavailable);
-        data = Files.createDirectory(dir.resolve("data"));
-        if (posix()) {
-            Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("rwx------"));
-        }
-        Path store = dir.resolve("kek-store.cs");
-        StoreMasks.write(store, UUID.randomUUID().toString());
-        keks = new KekStore(Map.of(KekStore.PATH_PROPERTY, store.toString())::get, Clock.systemUTC());
-        UUID a = site();
-        UUID b = site();
-        clinician = principal(a, Roles.CLINICIEN);
-        specialist = principal(a, Roles.SPECIALISTE);
-        stranger = principal(b, Roles.CLINICIEN);
-        http = calls(chain());
+        platform.reset(dir);
+        UUID a = platform.site();
+        clinician = TestPlatform.principal(a, Roles.CLINICIEN);
+        specialist = TestPlatform.principal(a, Roles.SPECIALISTE);
+        stranger = TestPlatform.principal(platform.site(), Roles.CLINICIEN);
+        http = calls(platform.chain());
     }
 
-    private boolean posix() {
-        return dir.getFileSystem().supportedFileAttributeViews().contains("posix");
-    }
-
-    private static AuditSink chain() {
-        return new AuditChainSink(t -> new AuditLog(new PostgresAuditStore(api, t), new AlertEngine(),
-                new InMemoryAlertSink()));
-    }
-
-    private ImageCalls calls(AuditSink audit) {
+    private static ImageCalls calls(AuditSink audit) {
         ProcessingQueue queue = new ProcessingQueue(Runnable::run);
-        EncryptedFileStore files =
-                new EncryptedFileStore(Map.of(EncryptedFileStore.ROOT_PROPERTY, data.toString())::get);
-        return new ImageCalls(new ImageService(api, keks, files, queue, audit, Clock.systemUTC()), queue, audit);
-    }
-
-    private static MedImagePrincipal principal(UUID tenant, String role) {
-        return new MedImagePrincipal(UUID.randomUUID().toString(), tenant, Set.of(role), null, null, List.of(), "jti");
-    }
-
-    /** Établissement déclaré, avec sa KEK, par l'outil d'administration. */
-    private UUID site() throws Exception {
-        UUID tenant = UUID.randomUUID();
-        try (Connection c = db.admin();
-             PreparedStatement t = c.prepareStatement("INSERT INTO tenant (id, name) VALUES (?, ?)")) {
-            t.setObject(1, tenant);
-            t.setString(2, "t-" + tenant.toString().substring(0, 13));
-            t.executeUpdate();
-        }
-        Path pass = dir.resolve("db.pass");
-        Files.writeString(pass, db.password() + "\n");
-        if (posix()) {
-            Files.setPosixFilePermissions(pass, PosixFilePermissions.fromString("rw-------"));
-        }
-        for (List<String> command : List.of(List.of("issuer", "--label", "Site"), List.of("key-new"))) {
-            List<String> args = new ArrayList<>(command);
-            args.addAll(List.of("--tenant", tenant.toString(), "--jdbc-url", db.jdbcUrl(), "--db-user",
-                    db.user("admin"), "--db-password-file", pass.toString()));
-            AdminRuns.run(keks, args.toArray(String[]::new));
-        }
-        return tenant;
+        return new ImageCalls(new ImageService(platform.api, platform.keks, platform.files(), queue, audit,
+                Clock.systemUTC()), queue, audit);
     }
 
     private static JsonObject json(MockHttpResponse r) throws Exception {
@@ -173,18 +95,6 @@ class ImagePostgresTest {
         assertEquals("/api/images/" + image.getString("id"),
                 String.valueOf(r.getOutputHeaders().getFirst("Location")));
         return image;
-    }
-
-    private static List<String> trail(UUID tenant) {
-        return new PostgresAuditStore(api, tenant).range(1, 1000).stream()
-                .filter(e -> !e.event().type().name().equals("KEY_REGISTRY_CHANGE"))
-                .map(e -> e.event().type() + " " + e.event().resource() + " " + e.event().result()).toList();
-    }
-
-    private List<Path> storedFiles() throws Exception {
-        try (Stream<Path> s = Files.walk(data)) {
-            return s.filter(Files::isRegularFile).toList();
-        }
     }
 
     private static PixelImage small() {
@@ -210,12 +120,13 @@ class ImagePostgresTest {
         assertFalse(reference.equals(id));
 
         // Le disque ne contient qu'un fichier chiffré, sans nom ni octet du DICOM.
-        assertEquals(1, storedFiles().size());
-        String stored = Files.readString(storedFiles().getFirst(), StandardCharsets.ISO_8859_1);
+        assertEquals(1, platform.storedFiles().size());
+        String stored = Files.readString(platform.storedFiles().getFirst(), StandardCharsets.ISO_8859_1);
         assertFalse(stored.contains("NOMSYNTHETIQUE") || stored.contains("DICM"));
 
-        JsonArray list = Json.createReader(new StringReader(http.as(specialist).get("/images").getContentAsString()))
-                .readArray();
+        JsonObject page = json(http.as(specialist).get("/images"));
+        assertFalse(page.containsKey("suivant"));
+        JsonArray list = page.getJsonArray("images");
         assertEquals(1, list.size());
         assertEquals(id, list.getJsonObject(0).getString("id"));
         assertFalse(list.getJsonObject(0).containsKey("referenceDossier"));
@@ -234,7 +145,7 @@ class ImagePostgresTest {
         assertEquals(409, http.decide(id, VALIDATE).getStatus());
         assertEquals(409, http.decide(id, "{\"decision\":\"refuser\",\"motif\":\"autre\"}").getStatus());
         assertEquals(List.of("FILE_IMPORTED IMPORT:" + id + " SUCCESS",
-                "ROI_VALIDATED RONI_VALIDATED:" + id + " SUCCESS"), trail(clinician.tid()));
+                "ROI_VALIDATED RONI_VALIDATED:" + id + " SUCCESS"), platform.trail(clinician.tid()));
     }
 
     @Test
@@ -242,7 +153,7 @@ class ImagePostgresTest {
     void otherTenant() throws Exception {
         String id = imported(DicomPipelineSupport.fichier(PipelineSupport.normalImage())).getString("id");
         http.as(stranger);
-        assertEquals("[]", http.get("/images").getContentAsString());
+        assertEquals("{\"images\":[]}", http.get("/images").getContentAsString());
         String unknown = http.get("/images/" + UUID.randomUUID()).getContentAsString();
         for (String path : List.of("", "/apercu", "/roni-masque")) {
             MockHttpResponse r = http.get("/images/" + id + path);
@@ -251,7 +162,7 @@ class ImagePostgresTest {
         }
         assertEquals(404, http.decide(id, VALIDATE).getStatus());
         assertEquals("roni_proposee", json(http.as(clinician).get("/images/" + id)).getString("etat"));
-        assertEquals(List.of(), trail(stranger.tid()));
+        assertEquals(List.of(), platform.trail(stranger.tid()));
     }
 
     @Test
@@ -261,19 +172,10 @@ class ImagePostgresTest {
         JsonObject after = json(http.decide(id, "{\"decision\":\"refuser\",\"motif\":\"texte_incruste\"}"));
         assertEquals("non_marquable", after.getString("etat"));
         assertEquals("roni_refusee", after.getString("motifNonMarquable"));
-        assertEquals("ROI_REFUSED RONI_REFUSED:" + id + " SUCCESS", trail(clinician.tid()).getLast());
+        assertEquals("ROI_REFUSED RONI_REFUSED:" + id + " SUCCESS", platform.trail(clinician.tid()).getLast());
         assertEquals(200, http.get("/images/" + id + "/roni-masque").getStatus());
-        try (Connection c = db.admin();
-             PreparedStatement q = c.prepareStatement("SELECT reason, no_burned_text, decided_by FROM roni_decision "
-                     + "WHERE image_id = ?")) {
-            q.setObject(1, UUID.fromString(id));
-            try (var rs = q.executeQuery()) {
-                assertTrue(rs.next());
-                assertEquals("texte_incruste", rs.getString(1));
-                assertFalse(rs.getBoolean(2));
-                assertEquals(clinician.sub(), rs.getString(3));
-            }
-        }
+        assertEquals("texte_incruste|false|" + clinician.sub(), platform.value("SELECT reason || '|' || no_burned_text "
+                + "|| '|' || decided_by FROM roni_decision WHERE image_id = ?", UUID.fromString(id)));
     }
 
     @Test
@@ -307,10 +209,10 @@ class ImagePostgresTest {
         }
         assertEquals(List.of("FILE_REJECTED SUSPICIOUS_FILE:dicom_suspicious_preamble FAILURE",
                 "FILE_REJECTED IMPORT:not_dicom FAILURE", "FILE_REJECTED IMPORT:pixel_data_truncated FAILURE"),
-                trail(clinician.tid()).stream().filter(e -> e.startsWith("FILE")).toList());
-        assertEquals(1, trail(clinician.tid()).stream().filter(e -> e.startsWith("ALERT_RAISED")).count());
-        assertEquals("[]", http.get("/images").getContentAsString());
-        assertEquals(List.of(), storedFiles());
+                platform.trail(clinician.tid()).stream().filter(e -> e.startsWith("FILE")).toList());
+        assertEquals(1, platform.trail(clinician.tid()).stream().filter(e -> e.startsWith("ALERT_RAISED")).count());
+        assertEquals("{\"images\":[]}", http.get("/images").getContentAsString());
+        assertEquals(List.of(), platform.storedFiles());
     }
 
     @Test
@@ -322,7 +224,7 @@ class ImagePostgresTest {
         }).as(clinician);
         assertEquals(503, broken.post(DicomPipelineSupport.fichier(PipelineSupport.normalImage())).getStatus());
         assertEquals(503, broken.decide(id, VALIDATE).getStatus());
-        assertEquals(1, storedFiles().size());
+        assertEquals(1, platform.storedFiles().size());
         assertEquals("roni_proposee", json(http.get("/images/" + id)).getString("etat"));
     }
 
@@ -330,7 +232,7 @@ class ImagePostgresTest {
     @DisplayName("Deux décisions en même temps : une seule enregistrée, l'autre 409")
     void concurrentDecisions() throws Exception {
         String id = imported(DicomPipelineSupport.fichier(PipelineSupport.normalImage())).getString("id");
-        AuditSink chain = chain();
+        AuditSink chain = platform.chain();
         List<Callable<Integer>> both = List.of(() -> calls(chain).as(clinician).decide(id, VALIDATE).getStatus(),
                 () -> calls(chain).as(specialist).decide(id, "{\"decision\":\"refuser\",\"motif\":\"autre\"}")
                         .getStatus());
@@ -347,7 +249,7 @@ class ImagePostgresTest {
     @DisplayName("Fichier chiffré altéré ou échangé : aperçu refusé, aucun octet rendu")
     void tamperedFile() throws Exception {
         String id = imported(DicomPipelineSupport.fichier(PipelineSupport.normalImage())).getString("id");
-        Path file = storedFiles().getFirst();
+        Path file = platform.storedFiles().getFirst();
         byte[] bytes = Files.readAllBytes(file);
         bytes[bytes.length / 2] ^= 1;
         Files.write(file, bytes);
@@ -356,5 +258,82 @@ class ImagePostgresTest {
             assertEquals(500, r.getStatus());
             assertTrue(r.getContentAsString().contains("Erreur interne"), "corps générique");
         }
+        assertEquals(List.of("ORIGINAL_HASH_MISMATCH INTEGRITY_FAILURE:" + id + " FAILURE", "ALERT_RAISED A6 SUCCESS"),
+                platform.trail(clinician.tid()).stream().filter(e -> !e.startsWith("FILE")).distinct().toList());
+    }
+
+    @Test
+    @DisplayName("Liste : pages par curseur, dans l'ordre, sans perte ni doublon ; curseur d'un autre établissement sans effet")
+    void pages() throws Exception {
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            expected.addFirst(imported(DicomPipelineSupport.fichier(small())).getString("id"));
+        }
+        // Trois images à la même date : l'identifiant les départage.
+        for (String id : expected.subList(1, 4)) {
+            platform.sql("UPDATE image SET imported_at = '2026-01-01T10:00:00.123456Z' WHERE id = ?::uuid", id);
+        }
+        List<String> seen = new ArrayList<>();
+        String next = null;
+        int pages = 0;
+        do {
+            JsonObject page = json(http.as(specialist).get("/images?taille=2" + (next == null ? "" : "&curseur=" + next)));
+            page.getJsonArray("images").forEach(i -> seen.add(i.asJsonObject().getString("id")));
+            next = page.getString("suivant", null);
+            pages++;
+            if (pages == 1) {
+                JsonObject other = json(http.as(stranger).get("/images?curseur=" + next));
+                assertTrue(other.getJsonArray("images").isEmpty(), "un curseur n'ouvre aucun accès");
+            }
+        } while (next != null);
+        assertEquals(3, pages);
+        assertEquals(5, Set.copyOf(seen).size());
+        assertEquals(List.of(expected.get(0), expected.get(4)), seen.subList(0, 2), "les plus récentes d'abord");
+        assertEquals(expected.subList(1, 4).stream().sorted().toList(), seen.subList(2, 5));
+    }
+
+    @Test
+    @DisplayName("Établissement sans KEK : import refusé en 503 « Service non configuré », corps non lu, audit et alerte")
+    void siteWithoutKey() throws Exception {
+        MedImagePrincipal who = TestPlatform.principal(platform.bareSite(), Roles.CLINICIEN);
+        MockHttpResponse r = http.as(who).post(DicomPipelineSupport.fichier(small()));
+        assertEquals(503, r.getStatus());
+        assertEquals("urn:medimage:problem:service-not-configured", json(r).getString("type"));
+        assertFalse(r.getOutputHeaders().containsKey("Retry-After"));
+        assertEquals(List.of("SERVICE_NOT_CONFIGURED SERVICE_NOT_CONFIGURED:kek_active FAILURE",
+                "ALERT_RAISED SERVICE_NOT_CONFIGURED SUCCESS"), platform.trail(who.tid()));
+        assertEquals(List.of(), platform.storedFiles());
+        assertEquals(200, http.get("/images").getStatus(), "la consultation reste possible");
+    }
+
+    @Test
+    @DisplayName("Deuxième personne : par défaut la même personne valide ; politique active, elle est refusée, une autre non")
+    void secondPerson() throws Exception {
+        byte[] file = DicomPipelineSupport.fichier(PipelineSupport.normalImage());
+        JsonObject first = imported(file);
+        assertFalse(first.containsKey("validationAutrePersonne"));
+        assertEquals("marquable", json(http.decide(first.getString("id"), VALIDATE)).getString("etat"));
+
+        platform.admin(clinician.tid(), "second-person", "--active", "on");
+        JsonObject image = imported(file);
+        String id = image.getString("id");
+        assertTrue(image.getBoolean("validationAutrePersonne"));
+        MockHttpResponse refused = http.decide(id, VALIDATE);
+        assertEquals(409, refused.getStatus());
+        assertEquals("urn:medimage:problem:second-person-required", json(refused).getString("type"));
+        assertEquals("ROI_VALIDATED RONI_VALIDATED:" + id + " FAILURE", platform.trail(clinician.tid()).getLast());
+        assertEquals("roni_proposee", json(http.get("/images/" + id)).getString("etat"));
+
+        JsonObject seen = json(http.as(specialist).get("/images/" + id));
+        assertFalse(seen.containsKey("validationAutrePersonne"));
+        JsonObject done = json(http.decide(id, VALIDATE));
+        assertEquals("marquable", done.getString("etat"));
+
+        // Un refus reste permis à la personne qui a importé.
+        String other = json(http.as(clinician).post(file)).getString("id");
+        assertEquals("non_marquable", json(http.decide(other, "{\"decision\":\"refuser\",\"motif\":\"autre\"}"))
+                .getString("etat"));
+        platform.admin(clinician.tid(), "second-person", "--active", "off");
+        assertEquals("marquable", json(http.decide(imported(file).getString("id"), VALIDATE)).getString("etat"));
     }
 }

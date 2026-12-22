@@ -25,6 +25,11 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import tn.medimagetrust.api.data.ImageRow;
+import tn.medimagetrust.api.data.Page;
+import tn.medimagetrust.api.data.ReceptionRow;
+import tn.medimagetrust.api.data.RecipientRow;
+import tn.medimagetrust.api.emission.EmissionService;
+import tn.medimagetrust.api.emission.ReceptionService;
 import tn.medimagetrust.api.images.ImageService;
 import tn.medimagetrust.api.images.RoniDecision;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
@@ -106,7 +111,8 @@ class AccessMatrixTest {
         providers.register(new AccessMatrixFilter(() -> Optional.of(sink), clock));
         providers.register(new RecentAuthenticationFilter(new CurrentResource(), () -> Optional.of(sink), clock));
         providers.register(new WebApplicationExceptionMapper());
-        for (Object resource : List.of(new HealthResource(), new WhoAmIResource(), images(), new MatrixStubs())) {
+        for (Object resource : List.of(new HealthResource(), new WhoAmIResource(), images(), emissions(), receptions(),
+                new MatrixStubs())) {
             dispatcher.getRegistry().addSingletonResource(resource);
         }
     }
@@ -142,7 +148,7 @@ class AccessMatrixTest {
                 events.clear();
                 Answer a = call(o.method(), o.uri(), r);
                 if (o.isPublic() || o.roles().contains(r)) {
-                    assertTrue(a.status() == (o.id().equals("importerImage") ? 201 : 200) || a.status() == 204,
+                    assertTrue(admitted(o, a.status()),
                             label + " : " + a.status());
                     assertTrue(events.isEmpty(), label);
                 } else {
@@ -190,7 +196,7 @@ class AccessMatrixTest {
                     assertEquals(401, status, r + " " + o.id());
                     critical++;
                 } else {
-                    assertTrue(status == (o.id().equals("importerImage") ? 201 : 200) || status == 204,
+                    assertTrue(admitted(o, status),
                             r + " " + o.id());
                 }
             }
@@ -235,7 +241,7 @@ class AccessMatrixTest {
     @DisplayName("Démarrage refusé : opération absente, rôles différents, ré-authentification absente ou différente")
     void startupValidation() {
         for (Class<?> type : List.of(HealthResource.class, WhoAmIResource.class, ImageResource.class,
-                MatrixStubs.class)) {
+                EmissionResource.class, ReceptionResource.class, MatrixStubs.class)) {
             for (Method m : type.getDeclaredMethods()) {
                 if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && !m.isSynthetic()) {
                     AccessMatrix.validate(type, m);
@@ -262,8 +268,17 @@ class AccessMatrixTest {
         row.sha256 = new byte[32];
         ImageService service = new ImageService() {
             @Override
-            public List<ImageRow> list(MedImagePrincipal who) {
-                return List.of(row);
+            public void requireConfigured(MedImagePrincipal who) {
+            }
+
+            @Override
+            public boolean otherPersonRequired(MedImagePrincipal who, ImageRow image) {
+                return false;
+            }
+
+            @Override
+            public Page<ImageRow> list(MedImagePrincipal who, Page.Position from, int size) {
+                return new Page<>(List.of(row), Optional.empty());
             }
 
             @Override
@@ -292,6 +307,57 @@ class AccessMatrixTest {
             }
         };
         return new ImageResource(service, new ProcessingQueue(Runnable::run), sink, Clock.systemUTC());
+    }
+
+    private static EmissionResource emissions() {
+        EmissionService.Status status = new EmissionService.Status(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), "en_cours", null, NOW);
+        return new EmissionResource(new EmissionService() {
+            @Override
+            public List<RecipientRow> recipients(MedImagePrincipal who, String flow) {
+                return List.of();
+            }
+
+            @Override
+            public Optional<Status> submit(MedImagePrincipal who, UUID image, UUID recipient, boolean accepted) {
+                return Optional.of(status);
+            }
+
+            @Override
+            public Optional<Status> find(MedImagePrincipal who, UUID id) {
+                return Optional.of(status);
+            }
+        });
+    }
+
+    private static ReceptionResource receptions() {
+        ReceptionRow row = new ReceptionRow();
+        row.emissionId = UUID.randomUUID();
+        row.flow = "clinique";
+        row.senderLabel = "Site";
+        row.receivedAt = NOW;
+        row.modality = "CT";
+        return new ReceptionResource(new ReceptionService() {
+            @Override
+            public Page<ReceptionRow> list(MedImagePrincipal who, Page.Position from, int size) {
+                return new Page<>(List.of(row), Optional.empty());
+            }
+
+            @Override
+            public Optional<ReceptionRow> find(MedImagePrincipal who, UUID emission) {
+                return Optional.of(row);
+            }
+
+            @Override
+            public Optional<byte[]> preview(MedImagePrincipal who, UUID emission) {
+                return Optional.of(new byte[1]);
+            }
+
+            @Override
+            public Optional<byte[]> download(MedImagePrincipal who, UUID emission) {
+                return Optional.of(new byte[1]);
+            }
+        }, new DownloadSlot(new ProcessingQueue(Runnable::run)));
     }
 
     /** Opérations servies par api : celles du contrat, plus whoami. */
@@ -324,17 +390,32 @@ class AccessMatrixTest {
         return out;
     }
 
+    /** Réponse d'une opération admise : 201 pour un import, 202 pour une émission, 204 pour une opération factice. */
+    private static boolean admitted(Operation o, int status) {
+        return status == 204 || status == switch (o.id()) {
+            case "importerImage" -> 201;
+            case "emettreClinique" -> 202;
+            default -> 200;
+        };
+    }
+
     private Answer call(String method, String uri, String as) {
         try {
             role = as;
             MockHttpResponse response = new MockHttpResponse();
-            MockHttpRequest request = MockHttpRequest.create(method, uri);
+            MockHttpRequest request = MockHttpRequest.create(method,
+                    uri.endsWith("/destinataires") ? uri + "?flux=clinique" : uri);
             if (method.equals("POST") && uri.endsWith("/images")) {
                 byte[] file = {1};
                 request.content(file).header("Content-Type", "application/dicom").header("Content-Length", "1")
                         .header("Repr-Digest", ImageCalls.digest(file));
             } else if (uri.endsWith("/decision-roni")) {
                 request.content("{\"decision\":\"refuser\",\"motif\":\"autre\"}".getBytes(StandardCharsets.UTF_8))
+                        .header("Content-Type", "application/json");
+            } else if (uri.endsWith("/emissions")) {
+                String id = UUID.randomUUID().toString();
+                request.content(("{\"imageId\":\"" + id + "\",\"destinataireId\":\"" + id
+                        + "\",\"modeDegradeAccepte\":false}").getBytes(StandardCharsets.UTF_8))
                         .header("Content-Type", "application/json");
             }
             dispatcher.invoke(request, response);

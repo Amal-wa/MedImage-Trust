@@ -128,7 +128,7 @@ le même masque. Il ne peut en aucun cas faire accepter une autre identité que 
 ## Messages d'erreur
 
 `WatermarkFormatException` (hérite de `IllegalArgumentException`) porte un message fixe, sans chiffre ni valeur, et un
-`Code` fermé : `VERSION_NON_SUPPORTEE`, `KID_HORS_PLAGE`, `LONGUEUR_INVALIDE`, `TYPE_DE_FLUX_INCONNU`. Aucune valeur
+`Code` fermé : `VERSION_NON_SUPPORTEE`, `KID_HORS_PLAGE`, `LONGUEUR_INVALIDE`, `DATE_HORS_PLAGE`, `TYPE_DE_FLUX_INCONNU`. Aucune valeur
 (kid, octets, longueur) ne peut donc atteindre un journal.
 
 ### Alternative à la règle ArchUnit « pas de message concaténé »

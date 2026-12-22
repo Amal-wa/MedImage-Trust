@@ -2,10 +2,12 @@
 # Valeurs dans <env>.properties :
 #   limits.max-post-size : 81 Mio (fichier de 80 Mio accepté, 81 Mio rejeté) ;
 #   limits.read-timeout  : 120 s (délai d'upload) ;
-#   limits.http2         : false. En HTTP/2, la fenêtre de réception d'Undertow (64 Kio, partagée par toute la
-#                          connexion) limite un envoi à 1 Mio/s environ, et une fenêtre plus grande bloque l'envoi
-#                          (mesures : docs/revue-coherence.md, section 17). HTTP/1.1 : une connexion par envoi ;
-#   pool medimage-imaging : 4 fils, file de 20, délai de traitement de 30 s, pour le futur endpoint d'émission.
+#   limits.http2         : false. Un envoi de 72 Mo dépasse 20 s depuis un navigateur en HTTP/2, contre 2 s en HTTP/1.1.
+#                          Agrandir http2-initial-window-size (4 ou 16 Mio) bloque l'envoi : Undertow n'agrandit que la
+#                          fenêtre de chaque flux, jamais celle de la connexion (64 Kio, fixée par la norme au départ).
+#                          Aucun attribut de l'écouteur ne la change (mesures : docs/revue-coherence.md, section 18.3) ;
+#   pool medimage-imaging : 4 fils, file de 20, pour les émissions ; tâche signalée comme longue après 30 s, jamais
+#                          arrêtée par WildFly (l'api annule elle-même après 5 min).
 # Les valeurs passent par « set …=`:resolve-expression(…)` », comme dans les scripts fournis.
 set maxPost=`:resolve-expression(expression="${limits.max-post-size}")`
 set readTimeout=`:resolve-expression(expression="${limits.read-timeout}")`

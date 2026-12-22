@@ -1,6 +1,12 @@
+import { apiPath, poll } from '../api/client'
 import type { Emission } from '../api/types'
 import { ETAT_EMISSION, MOTIF_EMISSION } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
+
+/** Suit une émission un peu plus longtemps que le délai du serveur (5 min) : il rend toujours un état final avant. */
+export function suivreEmission(id: string): Promise<Emission> {
+  return poll<Emission>(apiPath`/emissions/${id}`, (e) => e.etat === 'en_cours', { intervalMs: 1000, maxAttempts: 320 })
+}
 
 /** Résultat d'une émission ou d'un export suivi jusqu'à son état final (SEC-R02). */
 export function EmissionResult({ emission }: { emission: Emission }) {

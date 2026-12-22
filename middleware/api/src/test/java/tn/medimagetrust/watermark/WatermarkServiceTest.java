@@ -289,6 +289,13 @@ class WatermarkServiceTest {
     void champIssuedAt() { corrompreUnOctet(30, VerificationReason.SIGNATURE_INVALIDE); }
 
     @Test
+    void dateDeWHorsDeLIntervalleRefuseeSansException() {
+        byte[] w = makeW(Instant.parse("2026-11-24T10:00:00Z"));
+        ByteBuffer.wrap(w).putLong(23, Long.MAX_VALUE);
+        assertEquals(VerificationReason.PREUVE_ABSENTE, verifier(watermarkService, w).reason());
+    }
+
+    @Test
     void champFlow() { corrompreUnOctet(31, VerificationReason.PREUVE_ABSENTE); }
 
     @Test

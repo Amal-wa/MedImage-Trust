@@ -23,6 +23,7 @@ import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.crypto.AesGcm;
 import tn.medimagetrust.crypto.CryptoService;
+import tn.medimagetrust.crypto.KekArchive;
 import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.watermark.PublicKeyStatusRegistry.KeyStatus;
 
@@ -37,6 +38,7 @@ import java.sql.PreparedStatement;
 import java.time.Clock;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
@@ -198,6 +200,9 @@ class ApiAdminPostgresTest {
         assertEquals(KeyStatus.EXPIRED, registry.findByKid(first).orElseThrow().status());
         assertEquals(KeyStatus.ACTIVE, registry.findByKid(second).orElseThrow().status());
         assertEquals(crypto.publicKey(second), registry.findByKid(second).orElseThrow().publicKey());
+        // Une copie émise dans la seconde où la clé est créée : W porte la seconde entière, la clé doit la couvrir.
+        assertEquals(0, registry.findByKid(first).orElseThrow().validFrom().getNano());
+        assertEquals(0, registry.findByKid(second).orElseThrow().validFrom().getNano());
         assertTrue(ok(store, "keys", "--tenant", tenant.toString()).text().contains("kid " + second + " : actif"));
         assertEquals(List.of(EventType.KEY_REGISTRY_CHANGE + " issuer_new",
                 EventType.KEY_REGISTRY_CHANGE + " kek_new:" + first,
@@ -250,6 +255,12 @@ class ApiAdminPostgresTest {
         assertThrows(IllegalStateException.class,
                 () -> files.read(new CryptoService(new TenantKeyProvider(api, tenant, fresh)), kid, file));
         assertEquals(ApiAdmin.REFUSED, run(fresh, List.of(secret()), "key-restore", "--file", export).code());
+        Path forged = dir.resolve("forge.kek");
+        for (byte[] content : new byte[][] {{}, new byte[KekArchive.MAX_BYTES + 1],
+                Arrays.copyOf(Files.readAllBytes(Path.of(export)), KekArchive.MAX_BYTES + 1)}) {
+            Files.write(forged, content);
+            assertEquals(ApiAdmin.REFUSED, run(fresh, List.of(phrase), "key-restore", "--file", forged.toString()).code());
+        }
         assertEquals(ApiAdmin.DONE, run(fresh, List.of(phrase), "key-restore", "--file", export).code());
         ok(fresh, "keys", "--tenant", tenant.toString());
         assertArrayEquals(original,
@@ -284,6 +295,7 @@ class ApiAdminPostgresTest {
         UUID from = ready(store, "compte-e1");
         UUID to = ready(store, "compte-e2");
         String t = from.toString();
+        ok(store, "second-person", "--tenant", t, "--active", "on");
         ok(store, "policy", "--tenant", t, "--degraded", "on");
         refused(store, "exchange", "--tenant", t, "--to", t, "--flow", "recherche", "--active", "on");
         refused(store, "exchange", "--tenant", t, "--to", tenant("compte-e3").toString(), "--flow", "recherche",
@@ -304,6 +316,7 @@ class ApiAdminPostgresTest {
         api.inTransaction(from, s -> {
             DirectoryRepository_ r = new DirectoryRepository_(s);
             assertTrue(r.policy(from).orElseThrow().degradedEmissionAllowed);
+            assertTrue(r.policy(from).orElseThrow().secondPersonRequired, "chaque commande garde l'autre réglage");
             assertEquals(1, r.activeRecipients("recherche").size());
             assertTrue(r.activeProtocols().getFirst().tokenAllowed);
             return null;
@@ -317,7 +330,7 @@ class ApiAdminPostgresTest {
             return null;
         });
         List<String> trail = trail(from);
-        assertEquals(7, trail.stream().filter(e -> e.startsWith(EventType.ROLE_CHANGE.name())).count(), trail::toString);
+        assertEquals(8, trail.stream().filter(e -> e.startsWith(EventType.ROLE_CHANGE.name())).count(), trail::toString);
         assertTrue(trail.stream().anyMatch(e -> e.startsWith(EventType.ALERT_RAISED.name())));
         assertTrue(trail.stream().noneMatch(e -> e.contains("Labo") || e.contains("compte-e")));
     }

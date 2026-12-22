@@ -7,6 +7,7 @@ import jakarta.data.repository.Query;
 import jakarta.data.repository.Repository;
 import org.hibernate.StatelessSession;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -20,8 +21,14 @@ public interface ImageRepository {
     @Find
     Optional<ImageRow> image(UUID id);
 
-    @Query("from Image order by importedAt desc, id")
-    List<ImageRow> recent(Limit limit);
+    @Query("from Image where importedAt <= :at and (importedAt < :at or id > :id) order by importedAt desc, id")
+    List<ImageRow> after(Instant at, UUID id, Limit limit);
+
+    /** Page suivante, de la plus récente à la plus ancienne. */
+    default Page<ImageRow> page(Page.Position from, int size) {
+        return Page.of(after(from.at(), from.id(), Limit.of(size + 1)), size,
+                row -> new Page.Position(row.importedAt, row.id));
+    }
 
     @Insert
     void insert(ImageRow image);

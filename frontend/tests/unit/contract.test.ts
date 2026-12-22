@@ -20,7 +20,7 @@ function usedPaths(): string[] {
   for (const f of sources(join(root, 'src'))) {
     const s = readFileSync(f, 'utf8')
     for (const m of s.matchAll(/apiPath`([^`]+)`/g)) out.add((m[1] ?? '').replace(/\$\{[^}]+\}/g, '{}'))
-    for (const m of s.matchAll(/(?:apiJson|apiFetch|apiBlob|uploadDicom|useApi)(?:<[^>]*>)?\(\s*'([^']+)'/g)) out.add(m[1] ?? '')
+    for (const m of s.matchAll(/(?:apiJson|apiFetch|apiBlob|uploadDicom|useApi|usePages)(?:<[^>]*>)?\(\s*'([^']+)'/g)) out.add(m[1] ?? '')
     for (const m of s.matchAll(/useApi<[^>]*>\(`([^`]+)`\)/g)) out.add((m[1] ?? '').replace(/\$\{[^}]+\}/g, ''))
   }
   return [...out].map((p) => p.split('?')[0] ?? p)

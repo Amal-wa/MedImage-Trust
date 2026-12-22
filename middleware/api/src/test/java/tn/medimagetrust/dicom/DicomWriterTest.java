@@ -81,6 +81,32 @@ class DicomWriterTest {
         }
     }
 
+    @Test
+    void unmarkedCopyKeepsPixelsButIsNeverTheOriginalFile() throws Exception {
+        for (int representation : new int[] {0, 1}) {
+            DicomFixture f = DicomFixture.of(phantom(12, 200, 40, 2000, 200), 16, representation);
+            f.str(0x00090010, "LO", "CREATEUR PRIVE");
+            f.raw(0x00091001, "LO", PRIVATE_VALUE);
+            f.trailing = TRAILING;
+            byte[] file = f.bytes();
+            DicomImage original = DicomReaderTest.read(file);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            String uid = new DicomWriter().writeUnmarkedCopy(original, out);
+            byte[] bytes = out.toByteArray();
+            DicomImage copy = DicomReaderTest.read(bytes);
+
+            assertEquals(uid, copy.sopInstanceUid());
+            assertFalse(uid.equals(original.sopInstanceUid()));
+            assertFalse(contains(bytes, PRIVATE_VALUE) || contains(bytes, TRAILING));
+            assertEquals(original.bitsStored(), copy.bitsStored());
+            assertEquals(original.pixelRepresentation(), copy.pixelRepresentation());
+            assertEquals(original.image().photometric(), copy.image().photometric());
+            for (int i = 0; i < original.image().pixelCount(); i++) {
+                assertEquals(original.image().pixel(i), copy.image().pixel(i));
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------- SEC-D07
 
     @Test

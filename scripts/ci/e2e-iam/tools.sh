@@ -8,9 +8,12 @@
 #   tools.sh account <fichier> <options de CreateAccount…>
 #       compte de test créé par l'outil réel CreateAccount, dans un terminal (« script ») : mot de passe tiré ici,
 #       saisi deux fois sans écho ; sortie gardée dans /opt/medimage/e2e/<fichier>.out (600), jamais affichée ;
-#   tools.sh keys <tenant>
+#   tools.sh keys <tenant> <libellé>
 #       établissement émetteur, KEK, export et contrôle par l'outil réel ApiAdmin (api), dans un terminal ; la phrase de
 #       passe de l'export est tirée ici ; aucune sortie secrète ;
+#   tools.sh exchange <tenant émetteur> <tenant destinataire> <identifiant du destinataire>
+#       par ApiAdmin : relation d'échange clinique, destinataire de l'annuaire, mode dégradé autorisé, validation de la
+#       RONI par une deuxième personne exigée chez le destinataire ;
 #   tools.sh secrets
 #       JSON des comptes (tenant, identifiant, mot de passe, secret TOTP, codes de secours) sur la sortie standard,
 #       pour run.sh, qui l'écrit hors du dépôt (600). Rien de tout cela n'est commité ni journalisé.
@@ -98,9 +101,10 @@ case "${1:-}" in
     keys)
         tenant="${2:?tenant}"
         [[ "$tenant" =~ ^[0-9a-f-]{36}$ ]] || die "tenant refusé"
+        label="${3:?libellé}"
         phrase="${E2E_DIR}/export.phrase"
         (umask 077 && printf '%s\n' "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$phrase")
-        api_admin "" issuer --tenant "$tenant" --label "Hopital E2E 1"
+        api_admin "" issuer --tenant "$tenant" --label "$label"
         api_admin "" key-new --tenant "$tenant"
         api_admin "$phrase" key-export --file "${E2E_DIR}/export.kek"
         # Restauration dans un magasin vide : même contrôle que sur un serveur neuf.
@@ -110,6 +114,15 @@ case "${1:-}" in
         [[ "$(stat -c %a "${MIT_API_DIR}/kek-store.cs")" == "600" ]] || die "magasin des KEK : 600 attendu"
         rm -f "$phrase" "${E2E_DIR}/export.kek" "${E2E_DIR}/kek-store.avant"
         log "OK : KEK créée, exportée, restaurée dans un magasin vide et contrôlée (ApiAdmin)"
+        ;;
+    exchange)
+        from="${2:?tenant émetteur}" to="${3:?tenant destinataire}" login="${4:?identifiant}"
+        api_admin "" exchange --tenant "$from" --to "$to" --flow clinique --active on
+        api_admin "" recipient-add --tenant "$from" --to "$to" --login "$login" --flow clinique \
+            --label "Specialiste E2E" --institution "Hopital E2E 2"
+        api_admin "" policy --tenant "$from" --degraded on
+        api_admin "" second-person --tenant "$to" --active on
+        log "OK : relation d'échange, destinataire et politiques (ApiAdmin)"
         ;;
     secrets)
         first=1
@@ -129,6 +142,6 @@ case "${1:-}" in
         printf '}\n'
         ;;
     *)
-        die "usage : $0 <migrate|account|keys|secrets>"
+        die "usage : $0 <migrate|account|keys|exchange|secrets>"
         ;;
 esac

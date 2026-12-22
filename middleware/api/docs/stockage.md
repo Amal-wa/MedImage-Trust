@@ -12,7 +12,11 @@ Une KEK par établissement et par kid. Toutes les autres clés en sont dérivée
 | Clés publiques | table `signing_key` |
 
 `KekStore` lit le fichier et le relit quand il change. `TenantKeyProvider` n'accorde une KEK qu'après avoir vérifié en
-base que son kid appartient à l'établissement : le kid d'un autre est refusé comme un kid inconnu.
+base que son kid appartient à l'établissement : le kid d'un autre est refusé comme un kid inconnu. Seule exception,
+`DepositKeyProvider` : la KEK du destinataire d'une émission permise, donnée par la base, pour chiffrer sa copie.
+
+KEK absente : **503** « service non configuré », sans `Retry-After`, avec un événement d'audit et une alerte. La réponse ne
+dit pas ce qui manque ; le journal le dit (`kek_active`, `kek_magasin`, `kek_destinataire`, `emetteur`).
 
 Une KEK n'est jamais remplacée ni supprimée. Rotation : `api-admin.sh key-new` crée un kid ; l'ancien ne sert plus qu'à
 lire et à vérifier.
@@ -58,17 +62,18 @@ Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne : sans dan
 
 - Tas explicite : `-Xms1g -Xmx2560m` (`MIT_HEAP_MIN`, `MIT_HEAP_MAX`), pour une VM de 8 Go partagée avec PostgreSQL.
   Mémoire épuisée : la JVM s'arrête et systemd la relance.
-- Traitements (`ProcessingQueue`) : 4 fils, file de 20. Pleine : **503** avec `Retry-After: 15`. Sert à partir de la
-  phase 3 : l'import analyse l'image dans sa propre place d'envoi.
+- Traitements (`ProcessingQueue`) : 4 fils, file de 20. Pleine : **503** avec `Retry-After: 15`. Sert aux
+  émissions, deux calculées à la fois ; l'import analyse l'image dans sa propre place d'envoi.
+- Copies téléchargées : 2 en même temps ; au-delà, même 503.
 - Envois : 3 corps de 80 Mio en même temps ; au-delà, même 503.
 - Une tâche en file ne garde que des identifiants, jamais le contenu d'une image.
 
 - Aperçus et masques : 2 rendus en même temps ; au-delà, 5 s d'attente, puis même 503.
 
-Mesure : voir `docs/revue-coherence.md`, section 17.4.
+Mesures : `docs/revue-coherence.md`, sections 17.4 et 18.4.
 
 ## Mode dégradé
 
 Une image non marquable ne sort que si l'établissement l'a permis (`api-admin.sh policy --degraded on`, interdit par
 défaut). La base garde la trace : `emission.degraded`, statut distinct, `reception.degraded`, événement
-`COPY_ISSUED_DEGRADED`. L'endpoint d'émission arrive en phase 3a.
+`COPY_ISSUED_DEGRADED`, alerte. Détail : [`emission.md`](emission.md).

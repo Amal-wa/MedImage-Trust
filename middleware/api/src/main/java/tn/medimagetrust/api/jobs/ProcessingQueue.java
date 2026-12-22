@@ -21,6 +21,8 @@ import java.util.function.Supplier;
  *       identifiants : elle lit son fichier chiffré quand elle commence, jamais avant.</li>
  *   <li>Envois : {@value #UPLOADS} corps de requête de 80 Mio au plus en mémoire en même temps ; au-delà, 503.</li>
  *   <li>Aperçus et masques : {@value #RENDERS} à la fois.</li>
+ *   <li>Émissions : {@value #COMPUTATIONS} calculées à la fois, les autres tâches du pool attendent. Copies envoyées :
+ *       {@value #DOWNLOADS} à la fois.</li>
  * </ul>
  */
 @ApplicationScoped
@@ -35,7 +37,14 @@ public class ProcessingQueue {
     /** Délai conseillé au client, en secondes. */
     public static final long RETRY_AFTER_SECONDS = 15;
 
+    /** Émissions calculées en même temps : chacune garde jusqu'à trois images de 80 Mio en mémoire. */
+    public static final int COMPUTATIONS = 2;
+    /** Copies envoyées en même temps ; chacune est en mémoire jusqu'à la fin de l'envoi. */
+    public static final int DOWNLOADS = 2;
+
     private final Semaphore uploads = new Semaphore(UPLOADS);
+    private final Semaphore computations = new Semaphore(COMPUTATIONS, true);
+    private final Semaphore downloads = new Semaphore(DOWNLOADS);
     private final Semaphore renders = new Semaphore(RENDERS, true);
 
     @Resource(lookup = "java:jboss/ee/concurrency/executor/medimage-imaging")
@@ -103,6 +112,31 @@ public class ProcessingQueue {
         } finally {
             renders.release();
         }
+    }
+
+    /** Dans une tâche du pool : attend une place de calcul, puis lance {@code work}. */
+    public void compute(Runnable work) {
+        computations.acquireUninterruptibly();
+        try {
+            work.run();
+        } finally {
+            computations.release();
+        }
+    }
+
+    /**
+     * Réserve une place d'envoi de copie ; {@link #endDownload} la rend.
+     *
+     * @throws ServiceUnavailableException toutes les places sont prises (503, {@code Retry-After})
+     */
+    public void beginDownload() {
+        if (!downloads.tryAcquire()) {
+            throw busy();
+        }
+    }
+
+    public void endDownload() {
+        downloads.release();
     }
 
     private static ServiceUnavailableException busy() {

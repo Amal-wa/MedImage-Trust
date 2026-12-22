@@ -55,6 +55,33 @@ class ProcessingQueueTest {
     }
 
     @Test
+    @DisplayName("Émissions : deux calculs à la fois ; copies envoyées : deux à la fois, la troisième est refusée")
+    void computationsAndDownloads() throws Exception {
+        ProcessingQueue queue = new ProcessingQueue(Runnable::run);
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        try (ExecutorService pool = Executors.newFixedThreadPool(6)) {
+            for (int i = 0; i < 6; i++) {
+                pool.submit(() -> queue.compute(() -> {
+                    most.accumulateAndGet(running.incrementAndGet(), Math::max);
+                    try {
+                        Thread.sleep(30);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    running.decrementAndGet();
+                }));
+            }
+        }
+        assertEquals(2, most.get());
+        queue.beginDownload();
+        queue.beginDownload();
+        assertBusy(assertThrows(ServiceUnavailableException.class, queue::beginDownload));
+        queue.endDownload();
+        queue.beginDownload();
+    }
+
+    @Test
     @DisplayName("Envois : trois places ; la quatrième est refusée ; place rendue même après une erreur")
     void uploads() throws Exception {
         ProcessingQueue queue = new ProcessingQueue(Runnable::run);

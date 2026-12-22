@@ -17,7 +17,7 @@ import java.util.Set;
  * Les fenêtres glissantes se calculent sur l'horodatage de l'événement (déterministe, testable), par acteur.
  * Une règle à seuil se déclenche une fois par « épisode » : tant que le compteur reste au-dessus du seuil,
  * pas de nouvelle alerte ; elle se réarme quand la fenêtre redescend sous le seuil.
- * A5 et A6 (seuil 1) alertent à chaque événement.
+ * A5, A6 et SERVICE_NOT_CONFIGURED (seuil 1) alertent à chaque événement.
  */
 public final class AlertEngine {
 
@@ -32,7 +32,8 @@ public final class AlertEngine {
             new Spec(AlertRule.A4, EnumSet.of(EventType.COPY_ISSUED_DEGRADED, EventType.ROI_REFUSED), 4,
                     Duration.ofHours(24)),
             new Spec(AlertRule.A5, EnumSet.of(EventType.ROLE_CHANGE), 1, Duration.ZERO),
-            new Spec(AlertRule.A6, EnumSet.of(EventType.ORIGINAL_HASH_MISMATCH), 1, Duration.ZERO));
+            new Spec(AlertRule.A6, EnumSet.of(EventType.ORIGINAL_HASH_MISMATCH), 1, Duration.ZERO),
+            new Spec(AlertRule.SERVICE_NOT_CONFIGURED, EnumSet.of(EventType.SERVICE_NOT_CONFIGURED), 1, Duration.ZERO));
 
     private static final Duration LONGEST_WINDOW = Duration.ofHours(24);
     private static final int SWEEP_THRESHOLD = 10_000;
@@ -46,8 +47,12 @@ public final class AlertEngine {
     private final Map<String, Window> windows = new HashMap<>();
 
     /** Évalue une entrée déjà écrite ; renvoie les alertes à lever (souvent vide). */
-    public synchronized List<Alert> evaluate(AuditEntry entry) {
-        AuditEvent e = entry.event();
+    public List<Alert> evaluate(AuditEntry entry) {
+        return evaluate(entry.event(), entry.seq());
+    }
+
+    /** Évalue un événement écrit par la base ; {@code seq} vaut -1 si le numéro de son entrée n'est pas connu. */
+    synchronized List<Alert> evaluate(AuditEvent e, long seq) {
         long now = e.timestamp().toEpochMilli();
         List<Alert> out = new ArrayList<>();
         for (Spec spec : SPECS) {
@@ -56,7 +61,7 @@ public final class AlertEngine {
             }
             String subject = spec.rule() == AlertRule.A6 ? e.resource() : e.actor();
             if (spec.threshold() == 1) {
-                out.add(new Alert(spec.rule(), subject, e.timestamp(), 1, entry.seq(), e.correlationId()));
+                out.add(new Alert(spec.rule(), subject, e.timestamp(), 1, seq, e.correlationId()));
                 continue;
             }
             Window w = windows.computeIfAbsent(spec.rule() + "|" + e.actor(), k -> new Window());
@@ -70,7 +75,7 @@ public final class AlertEngine {
             if (w.times.size() >= spec.threshold()) {
                 if (!w.alerted) {
                     w.alerted = true;
-                    out.add(new Alert(spec.rule(), subject, e.timestamp(), w.times.size(), entry.seq(),
+                    out.add(new Alert(spec.rule(), subject, e.timestamp(), w.times.size(), seq,
                             e.correlationId()));
                 }
             } else {

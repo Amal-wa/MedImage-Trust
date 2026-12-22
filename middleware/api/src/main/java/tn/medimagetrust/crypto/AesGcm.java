@@ -48,7 +48,7 @@ public final class AesGcm {
             cipher.updateAAD(aad);
             byte[] encrypted = cipher.doFinal(plaintext);
 
-            byte[] out = new byte[NONCE_BYTES + encrypted.length];
+            byte[] out = new byte[Math.addExact(NONCE_BYTES, encrypted.length)];
             System.arraycopy(nonce, 0, out, 0, NONCE_BYTES);
             System.arraycopy(encrypted, 0, out, NONCE_BYTES, encrypted.length);
             return out;

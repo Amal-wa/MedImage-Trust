@@ -124,20 +124,29 @@ export function RoniValidation() {
       {actionError !== null && <ErrorNotice error={actionError} />}
       {image.etat === 'roni_proposee' && !refusing && (
         <>
-          <div className="attestation">
-            <label>
-              <input type="checkbox" checked={attestation} onChange={(e) => setAttestation(e.target.checked)} /> J’atteste
-              qu’aucun texte n’est incrusté dans l’image.
-            </label>
-          </div>
+          {image.validationAutrePersonne ? (
+            <Notice kind="avertissement" title="Validation par une autre personne" testId="autre-personne">
+              Vous avez importé cette image. Votre établissement demande qu’une autre personne valide la RONI ; vous
+              pouvez seulement la refuser.
+            </Notice>
+          ) : (
+            <div className="attestation">
+              <label>
+                <input type="checkbox" checked={attestation} onChange={(e) => setAttestation(e.target.checked)} /> J’atteste
+                qu’aucun texte n’est incrusté dans l’image.
+              </label>
+            </div>
+          )}
           <div className="actions">
-            <button
-              type="button"
-              onClick={() => void decide({ decision: 'valider', aucunTexteIncruste: true })}
-              disabled={busy || !attestation}
-            >
-              Valider la RONI
-            </button>
+            {!image.validationAutrePersonne && (
+              <button
+                type="button"
+                onClick={() => void decide({ decision: 'valider', aucunTexteIncruste: true })}
+                disabled={busy || !attestation}
+              >
+                Valider la RONI
+              </button>
+            )}
             <button type="button" className="danger" onClick={() => setRefusing(true)} disabled={busy}>
               Refuser la RONI
             </button>

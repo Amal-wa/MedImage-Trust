@@ -3,6 +3,7 @@ package tn.medimagetrust.api.storage;
 import jakarta.enterprise.context.ApplicationScoped;
 import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.crypto.CryptoService;
+import tn.medimagetrust.dicom.DicomReader;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -47,6 +48,10 @@ public class EncryptedFileStore {
 
     /** Propriété système : racine du répertoire de données. */
     public static final String ROOT_PROPERTY = "medimage.data.path";
+    /** Taille maximale d'un fichier en clair : le plafond d'import. Une copie produite reste dessous. */
+    public static final int MAX_DATA_BYTES = Math.toIntExact(DicomReader.MAX_FILE_BYTES);
+    /** Nonce et étiquette GCM. */
+    private static final int SEAL_BYTES = 12 + 16;
     /** Âge au-delà duquel un fichier temporaire est un reste d'arrêt brutal. */
     static final Duration STALE = Duration.ofHours(1);
 
@@ -70,9 +75,13 @@ public class EncryptedFileStore {
      * Chiffre et enregistre un fichier.
      *
      * @return identifiant aléatoire du fichier, à garder en base avec le kid
-     * @throws IllegalStateException répertoire refusé ou écriture impossible ; aucun fichier ne reste
+     * @throws IllegalArgumentException données de plus de {@link #MAX_DATA_BYTES} octets
+     * @throws IllegalStateException    répertoire refusé ou écriture impossible ; aucun fichier ne reste
      */
     public UUID store(CryptoService crypto, int kid, byte[] data) {
+        if (data.length > MAX_DATA_BYTES) {
+            throw new IllegalArgumentException("Fichier trop grand");
+        }
         Path root = files();
         UUID id = UUID.randomUUID();
         byte[] sealed = crypto.encryptFile(kid, bytes(id), data);
@@ -110,10 +119,27 @@ public class EncryptedFileStore {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 throw new NoSuchFileException("fichier");
             }
-            return crypto.decryptFile(kid, bytes(id), Files.readAllBytes(file));
+            return crypto.decryptFile(kid, bytes(id), sealed(file));
         } catch (IOException | IllegalArgumentException e) {
             SafeLog.warn("Lecture d'un fichier chiffré en échec ({0})", e.getClass().getSimpleName());
             throw new IllegalStateException("Fichier chiffré illisible");
+        }
+    }
+
+    /** Fichier entier. Sa taille est bornée avant l'allocation : un fichier remplacé ne doit pas épuiser la mémoire. */
+    private static byte[] sealed(Path file) throws IOException {
+        try (FileChannel in = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            long size = in.size();
+            if (size < SEAL_BYTES || size > MAX_DATA_BYTES + SEAL_BYTES) {
+                throw new IOException("taille");
+            }
+            ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(size));
+            while (out.hasRemaining()) {
+                if (in.read(out) < 0) {
+                    throw new IOException("taille");
+                }
+            }
+            return out.array();
         }
     }
 

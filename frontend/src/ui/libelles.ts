@@ -49,6 +49,10 @@ export const MOTIF_EMISSION: Record<MotifEmission, string> = {
   identifiant_residuel: 'Identifiant direct résiduel',
   attestation_absente: 'Attestation absente',
   original_altere: 'Original altéré (SHA-256 différent)',
+  mode_degrade_interdit: 'Mode dégradé interdit par l’établissement',
+  service_non_configure: 'Service non configuré : clé absente',
+  depot_refuse: 'Dépôt refusé : le destinataire n’est plus joignable',
+  delai_depasse: 'Délai dépassé',
 }
 
 /** Libellés connus des motifs de vérification (§8.4) ; le code reçu est toujours affiché tel quel à côté. */

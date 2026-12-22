@@ -148,8 +148,8 @@ class ApiPostgresTest {
 
         assertTrue(images(a, r -> r.image(image.id)).isPresent());
         assertTrue(images(b, r -> r.image(image.id)).isEmpty());
-        assertFalse(images(a, r -> r.recent(Limit.of(100))).isEmpty());
-        assertTrue(images(b, r -> r.recent(Limit.of(100))).stream().noneMatch(i -> i.id.equals(image.id)));
+        assertFalse(images(a, r -> r.page(Page.Position.START, 100).rows()).isEmpty());
+        assertTrue(images(b, r -> r.page(Page.Position.START, 100).rows()).stream().noneMatch(i -> i.id.equals(image.id)));
         assertEquals(0, changed(b, r -> r.notMarkable(image.id, "overlay_present")), "écriture sans effet");
         assertEquals("analyse_en_cours", images(a, r -> r.image(image.id)).orElseThrow().state);
 
@@ -385,7 +385,7 @@ class ApiPostgresTest {
         assertEquals("Site émetteur", received.senderLabel);
         assertTrue(emissions(to, r -> r.reception(sent.id, to.clinician())).isEmpty(), "destinataire seulement");
         assertTrue(emissions(from, r -> r.reception(sent.id, to.specialist())).isEmpty());
-        assertEquals(1, emissions(to, r -> r.receivedBy(to.specialist(), Limit.of(10))).size());
+        assertEquals(1, emissions(to, r -> r.received(to.specialist(), Page.Position.START, 10)).rows().size());
 
         for (Site site : List.of(from, to)) {
             assertEquals(EventType.COPY_ISSUED,
@@ -651,7 +651,10 @@ class ApiPostgresTest {
     private static void issue(Site site, EmissionRow e) {
         emissions(site, r -> {
             r.insert(e);
-            r.deposit(e.id, "corr-1");
+            // Sans dépôt permis, aucun kid n'est rendu : la base doit quand même refuser.
+            int kid = r.targets("clinique").stream().filter(t -> t.recipientId().equals(e.recipientId))
+                    .map(EmissionRepository.Target::kid).findFirst().orElse(site.kid());
+            r.deposit(e.id, "corr-1", UUID.randomUUID(), kid);
             return null;
         });
     }

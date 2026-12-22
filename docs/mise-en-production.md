@@ -464,14 +464,15 @@ Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne c
 
 ### Fonctions métier d'api : ordre des étapes
 
-À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 et V8. L'ordre compte.
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7, V8 et V9. L'ordre compte.
 
 | # | Où | Commande | Si elle manque |
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés | la migration échoue, la base et la version active restent inchangées |
 | 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
-| 3 | poste | déploiement (étape 2) : V7 et V8, puis bascule | — |
-| 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés |
+| 3 | poste | déploiement (étape 2) : V7, V8 et V9, puis bascule | — |
+| 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés en 503 « service non configuré », avec audit et alerte |
+| 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires | aucun destinataire proposé ; copie non marquée interdite |
 
 Le magasin est prêt avant la migration, mais chaque KEK est créée après : son numéro (kid) vient d'une séquence que V7
 installe.
@@ -500,6 +501,18 @@ bash $a keys --tenant <uuid>        # attendu : « actif, KEK conforme au regist
 bash $a --help                      # politique, échanges, annuaire, protocoles, habilitations
 exit
 ```
+
+Étape 5. Une relation d'échange va dans **un seul sens** ; les deux établissements ont déjà leur KEK :
+
+```bash
+bash $a exchange --tenant <émetteur> --to <destinataire> --flow clinique --active on
+bash $a recipient-add --tenant <émetteur> --to <destinataire> --login <identifiant> --flow clinique \
+    --label "<libellé pseudonyme>" --institution "<établissement>"
+bash $a second-person --tenant <uuid> --active on   # RONI validée par une autre personne ; désactivé par défaut
+bash $a policy --tenant <uuid> --degraded on        # copie non marquée permise ; interdite par défaut
+```
+
+Fermer la relation (`--active off`) arrête les émissions suivantes, même déjà en file. Les copies reçues restent lisibles.
 
 ### KEK : exporter, garder hors ligne, restaurer
 

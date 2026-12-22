@@ -657,18 +657,18 @@ Aucune migration nouvelle. Le serveur de prod n'a pas été touché. Ni commit n
 | 127 | Moyen | test Playwright P3 | Échec en CI : le champ « Image » était rempli dans l'écran précédent pendant le changement d'écran. Ni le contrat, ni le mock, ni les motifs n'avaient changé. | `nav()` attend l'écran demandé. Aucune assertion affaiblie. | P1 à P5, séquence de la CI | Corrigé ; à confirmer par la CI |
 | 128 | Moyen | KEK | Constat 113. | Credential store Elytron, mot de passe masqué. **Le masquage n'est pas une protection** : sur un seul serveur, la prise du compte `deploy` donne les KEK. Azure Key Vault : amélioration v2. | `KekStoreTest`, banc | Corrigé, limite écrite |
 | 129 | Élevé | dev et banc | La JVM de WildFly ne reconnaissait pas le certificat autosigné d'iam : api refusait **tous** les jetons (échec fermé). Jamais vu, car aucun scénario n'appelait api avec un jeton. | `tune_dev_trust`, en dev seulement ; nom d'iam résolu dans le banc. | banc | Corrigé |
-| 130 | Élevé | WildFly, HTTP/2 | Un envoi de 72 Mo prenait plus d'une minute, et plusieurs envois se bloquaient : fenêtre de réception de 64 Kio partagée par la connexion. Portée à 1 Mio, l'envoi se bloque complètement. | HTTP/1.1 seulement (`limits.http2=false`). | banc | Corrigé, choix à valider |
+| 130 | Élevé | WildFly, HTTP/2 | Un envoi de 72 Mo prenait plus d'une minute, et plusieurs envois se bloquaient : fenêtre de réception de 64 Kio partagée par la connexion. Portée à 1 Mio, l'envoi se bloque complètement. | HTTP/1.1 seulement (`limits.http2=false`), confirmé par les mesures de la section 18.3. | banc | Corrigé |
 | 131 | Moyen | import | Un envoi refusé en 503 sans lire le corps : la connexion était souvent coupée et le client perdait la réponse. | Corps lu et jeté, sans le garder. | `ImageResourceTest.uploadsAreBounded`, banc | Corrigé |
 | 132 | Moyen | import | Un envoi très lent pouvait garder une place sans limite de durée totale. | 120 s au total, puis 408. Un corps totalement muet dépend du délai de lecture de WildFly (120 s). | `ImageResourceTest.slowUpload` | Corrigé |
-| 133 | Moyen | contrat | `Image.libelle` venait du fichier et pouvait porter un nom. | Retiré ; libellé fait de la modalité, des dimensions, de la date et d'un identifiant court. `CopieRecue.libelle` : phase 3a. | `xss.test.tsx`, `csp.spec.ts` | Corrigé pour les images |
+| 133 | Moyen | contrat | `Image.libelle` venait du fichier et pouvait porter un nom. | Retiré ; libellé fait de la modalité, des dimensions, de la date et d'un identifiant court. `CopieRecue.libelle` retiré en phase 3a. | `xss.test.tsx`, `csp.spec.ts` | Corrigé |
 | 134 | Moyen | contrat | Le motif de refus était un texte libre. | Liste fermée ; attestation obligatoire pour valider. | `roni.test.tsx`, `ImageResourceTest` | Corrigé |
 | 135 | Moyen | aperçu | Une image à annotation incrustée déclarée pouvait être affichée. | 409, et la PWA ne demande pas l'aperçu. | `ImagePostgresTest.notMarkable`, `roni.test.tsx` | Corrigé |
 | 136 | Moyen | aperçu | Un texte incrusté **non déclaré** n'est pas détecté : la personne qui valide le voit à l'écran. | Attestation humaine. Pas de détection automatique en v1. | — | Écart assumé |
-| 137 | Faible | dossier | La RONI devait être analysée après l'import. | Analyse pendant l'import : un seul décodage, aucune image oubliée après un arrêt. | `ImagePostgresTest` | Écart, à valider |
-| 138 | Faible | référence de dossier | Qui la voit ? | Clinicien seulement, à l'import et à la lecture d'une image ; jamais dans la liste. | `ImagePostgresTest` | À valider |
-| 139 | Faible | RONI | La même personne peut importer et valider ; un refus est définitif, l'image se réimporte. | Rien dans le dossier ne l'interdit. | — | À valider |
-| 140 | Faible | liste | 200 images les plus récentes, sans page suivante. | Documenté au contrat. | — | Ouvert |
-| 141 | Faible | établissement sans KEK | L'import répond 500, corps générique ; rien n'est enregistré. | Suivre l'ordre des étapes de `mise-en-production.md`. | — | Ouvert |
+| 137 | Faible | dossier | La RONI devait être analysée après l'import. | Analyse pendant l'import : un seul décodage, aucune image oubliée après un arrêt. | `ImagePostgresTest` | Écart validé |
+| 138 | Faible | référence de dossier | Qui la voit ? | Clinicien seulement, à l'import et à la lecture d'une image ; jamais dans la liste. | `ImagePostgresTest` | Validé |
+| 139 | Faible | RONI | La même personne peut importer et valider ; un refus est définitif, l'image se réimporte. | Politique de l'établissement « deuxième personne », désactivée par défaut ; refus définitif validé. | `ImagePostgresTest.secondPerson`, SQL `004`, banc | Corrigé (section 18) |
+| 140 | Faible | liste | 200 images les plus récentes, sans page suivante. | Pagination par curseur. | `ImagePostgresTest.pages`, `PageTest`, `pages.test.tsx` | Corrigé (section 18) |
+| 141 | Faible | établissement sans KEK | L'import répond 500, corps générique ; rien n'est enregistré. | 503 « service non configuré », audit, alerte. | `ImagePostgresTest.siteWithoutKey`, banc | Corrigé (section 18) |
 
 ### 17.3 Contrat de la PWA
 
@@ -703,4 +703,91 @@ donnera d'autres durées.
 | Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 9 scénarios (6 avant) ; charge à taille maximale ; KEK exportée et restaurée |
 | `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
 | ShellCheck (38 scripts), actionlint, gitleaks (fichiers modifiés) | 0 alerte |
+| CI GitHub, Chromium sous Linux, `prepare-api.sh` et réglages sur le vrai serveur | **non lancés** |
+
+## 18. Endpoints métier (`feat/endpoints-metier`), phase 3a : émission et réception, constats 142 à 159
+
+Quatre décisions sur la phase 2, puis émission clinique et réception entre deux établissements. Détail :
+`middleware/api/docs/emission.md`. Migration nouvelle : V9. Le serveur de prod n'a pas été touché. Ni commit ni push.
+
+### 18.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Validation par une deuxième personne, au choix de l'établissement | `tenant_policy.second_person_required`, règle de la base et 409 typé, commande `second-person` | `ImagePostgresTest.secondPerson` (activée et désactivée), SQL `004`, `roni.test.tsx`, banc |
+| Établissement sans KEK : refus explicite | `ServiceNotConfiguredException`, 503 typé, `SERVICE_NOT_CONFIGURED`, alerte | `ImagePostgresTest.siteWithoutKey`, `EmissionPostgresTest.notConfigured`, `ImageResourceTest.notConfigured`, banc |
+| Pagination par curseur (images et copies reçues) | `Page`, `{images, suivant}`, `{copies, suivant}` | `PageTest`, `ImagePostgresTest.pages`, `pages.test.tsx`, `contract.test.ts` |
+| CU03, SEC-M03 : copie marquée, relue avant dépôt | `EmissionService`, `CopyMaker` | `CopyMakerTest`, `EmissionPostgresTest`, banc |
+| Dépôt chiffré sous la KEK du destinataire, atomique | `DepositKeyProvider`, `deposit_targets()`, `deposit_reception()` (V9) | `EmissionPostgresTest`, SQL `004`, banc |
+| SEC-D08 : mode dégradé jamais silencieux | alerte écrite par la base avec le dépôt ; un marquage en échec annule | `EmissionPostgresTest`, SQL `004`, `emission.test.tsx`, banc |
+| SEC-D05 : 64 destinataires par image | déclencheur `emission_check_recipients`, 409 typé | `EmissionPostgresTest.recipientLimit`, SQL `004` |
+| SEC03, CU15 : destinataire seulement, lecture journalisée | `ReceptionService`, `COPY_VIEWED`, `COPY_DOWNLOADED` | `EmissionPostgresTest`, `AccessMatrixTest`, banc |
+| SEC05 : fichier altéré | empreinte à chaque lecture, `ORIGINAL_HASH_MISMATCH`, alerte A6 | `ImagePostgresTest`, `EmissionPostgresTest` |
+
+### 18.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 142 | Élevé | V8, dépôt | La réception reprenait le fichier et le kid de l'émetteur : le destinataire n'aurait pas pu la déchiffrer sans la KEK d'un autre établissement. | V9 : fichier distinct, chiffré avec la KEK active du destinataire ; la base refuse tout autre kid. | SQL `004`, banc | Corrigé |
+| 143 | Moyen | mode dégradé | Une alerte écrite après l'émission pouvait manquer si le serveur s'arrêtait entre les deux. | Événement et alerte dans la transaction du dépôt. | SQL `004` | Corrigé |
+| 144 | Moyen | WildFly, HTTP/2 | La fenêtre agrandie ne règle rien. | Mesures en 18.3 ; HTTP/1.1 gardé. | banc | Tranché |
+| 145 | Moyen | mode dégradé | Une image à annotation incrustée déclarée peut sortir non marquée, si l'établissement l'a permis : un nom peut être lisible dans les pixels. | Conforme au dossier en flux clinique. Aperçu refusé au destinataire ; interdit en recherche (phase 3b). | `EmissionPostgresTest` | **À valider** |
+| 146 | Faible | audit | Aucun type pour une consultation de copie ni pour un service non configuré. | `COPY_VIEWED` et `SERVICE_NOT_CONFIGURED`, ajoutés par V9. Les entrées existantes ne changent pas. | `AuditSchemaSyncTest` | Corrigé |
+| 147 | Faible | contrat | Le téléchargement ne prévoyait ni saturation ni conflit. | 409 et 503 ajoutés à l'aperçu et à la copie ; motifs d'annulation en liste fermée ; `degradee` toujours présent. | `contract.test.ts` | Corrigé |
+| 148 | Faible | suivi | Une émission en cours lors d'un arrêt du serveur n'est pas reprise. | Dite annulée après 5 min ; rien n'a été déposé. À redemander. | `EmissionPostgresTest` | Écart assumé |
+| 149 | Faible | stockage | Un arrêt brutal entre l'écriture des fichiers et la transaction laisse deux fichiers chiffrés sans ligne. | Contrôle quotidien, phase 4b. | — | Ouvert |
+| 150 | Faible | relation fermée | Une copie déjà reçue reste lisible après la fermeture de la relation d'échange. | Rappel d'une copie impossible une fois téléchargée ; documenté. | — | À valider |
+| 151 | Faible | politique dégradée | L'établissement destinataire ne peut pas refuser les copies non marquées ; seul l'émetteur décide. | Le destinataire voit « copie non marquée ». | banc | À valider |
+| 152 | Moyen | validité des clés | W date une émission à la seconde entière, la clé débutait à la microseconde : une émission faite dans la seconde de création de la clé était annulée. | Début de validité à la seconde entière. | `ApiAdminPostgresTest.keyRotation` | Corrigé |
+| 153 | Faible | banc | Le test du message générique lisait l'écran parfois avant l'arrivée de la liste des établissements. | Il attend l'écran complet ; l'assertion compare les textes. | banc | Corrigé |
+| 154 | Moyen | archive des KEK | Alerte CodeQL (calcul sur une donnée non fiable). Les paramètres Argon2id lus dans le fichier pouvaient demander jusqu'à 1 Gio et 10 passes avant toute authentification ; 65 536 KEK auraient écrit un compteur à 0 ; le fichier pouvait grandir entre la mesure de sa taille et sa lecture. | Longueur, version, puis chaque nombre borné avant tout calcul ; paramètres égaux à ceux que la version écrit ; 65 535 KEK au plus ; `addExact` et `multiplyExact` ; lecture bornée ; un seul message de refus. | `KekArchiveTest` (archives forgées), `ApiAdminPostgresTest.exportAndRestore` | Corrigé |
+| 155 | Moyen | charge W | La date de W, lue avant la signature, n'était pas bornée : une valeur hors de l'intervalle de Java levait une exception non prévue dans `verifyWatermark`. | Date entre 1970 et 9999, sinon « preuve absente ». | `WatermarkMessagesTest.dateHorsPlage`, `WatermarkServiceTest.dateDeWHorsDeLIntervalleRefuseeSansException` | Corrigé |
+| 156 | Faible | fichiers chiffrés, ancrages | Un fichier remplacé sur le disque était lu en entier, quelle que soit sa taille. | Taille bornée avant l'allocation (80 Mio en clair) ; ancrage : 123 octets lus au plus. | `EncryptedFileStoreTest.boundedSize`, `AnchorTest` | Corrigé |
+| 157 | Info | autres lecteurs binaires | Jeton S (64 octets), W (208), ancrage (122), curseur de page (24), secret TOTP : taille fixe, vérifiée avant la lecture. DICOM : tailles et dimensions bornées avant l'allocation. Jetons PASETO et jeu de clés : longueur plafonnée. | Calculs restants de `CopyMaker`, `DicomWriter`, `PreviewRenderer` et `AesGcm` rendus exacts, par prudence : leurs entrées étaient déjà bornées. | tests existants | Vérifié |
+| 158 | Moyen | banc | Alerte CodeQL (validation du certificat désactivée) : `rejectUnauthorized: false` dans les appels directs, et `ignoreHTTPSErrors: true` dans le navigateur. | Validation active. Node : `NODE_EXTRA_CA_CERTS`, nom compris. Navigateur : confiance à la seule clé publique du certificat de dev ; nom et dates contrôlés par Node avant le premier scénario. Rien d'installé sur le poste. | `certificat-iam.spec.ts` : autre certificat ou autre nom, refus | Corrigé |
+| 159 | Info | tout le dépôt | Recherche des validations TLS désactivées (frontend, scripts, Java, workflows) : aucune autre. | `LoadBench` : magasin de confiance ; `deploy.sh` : `--cacert` ; vérifications de production : `-verify_return_error`. | — | Vérifié |
+
+### 18.3 HTTP/2 : mesures
+
+Même envoi de 72 Mo (image synthétique), banc local, WildFly 42 en conteneur.
+
+| Réglage de l'écouteur HTTPS | Un envoi, client direct | Trois envois ensemble, client direct | Depuis le navigateur |
+|---|---|---|---|
+| HTTP/2 par défaut (fenêtre 65 535 octets, trame 16 Kio) | 4,4 à 5,4 s | 2 sur 3 coupés, le troisième en 12,3 à 14,6 s | plus de 20 s, délai dépassé |
+| `http2-initial-window-size` 4 Mio | bloqué (plus de 20 s) | bloqué | bloqué |
+| `http2-initial-window-size` 16 Mio | bloqué | bloqué | bloqué |
+| 16 Mio et `http2-max-frame-size` 1 Mio | bloqué | bloqué | bloqué |
+| **HTTP/1.1** | **2,0 s** | **7,1 à 7,2 s** | **aucun échec** |
+
+Cause : en HTTP/2, la connexion a sa propre fenêtre, de 65 535 octets au départ quel que soit le réglage. Undertow
+n'agrandit que la fenêtre de chaque flux. Avec 4 ou 16 Mio, le client voit celle de la connexion tomber à 0 et ne plus se
+rouvrir : l'envoi s'arrête. Aucun attribut de l'écouteur ne change la fenêtre de la connexion. HTTP/2 reste
+donc désactivé. À remesurer à chaque montée de version de WildFly.
+
+### 18.4 Mesure de la charge
+
+Pire cas joué par le banc : quatre émissions demandées ensemble (deux calculées à la fois), trois envois et deux aperçus,
+images de 6 000 × 6 000 pixels (72 Mo).
+
+| Tas maximal | Quatre émissions finies en | Pic de l'ancienne génération | Mémoire épuisée |
+|---|---|---|---|
+| 2 560 Mio (réglage livré) | 9,2 s | 2 520 Mio | non |
+| 2 000 Mio | 9,1 s | 1 988 Mio | non |
+
+Le pic suit la taille du tas : il compte aussi des objets morts, pas encore ramassés. La même charge passe avec 2 000 Mio,
+donc le réglage livré garde au moins 560 Mio. **Non mesuré** : la même charge avec deux téléchargements en plus, et une VM de
+prod plus lente.
+
+### 18.5 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 615 (593 avant ; 1 sauté, même raison), iam 206 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 48 (28 avant), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 134 (116 avant) et 71 contrôles ; 9 migrations, V1 à V8 inchangées |
+| `frontend/` : `lint`, `typecheck`, Vitest, deux builds | succès : 150 tests (142 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 17 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 18 scénarios (9 avant), dont émission et réception entre deux établissements, et refus d'un autre certificat ; pic du tas 2 515 Mio sur 2 560 |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck (39 scripts), actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
 | CI GitHub, Chromium sous Linux, `prepare-api.sh` et réglages sur le vrai serveur | **non lancés** |

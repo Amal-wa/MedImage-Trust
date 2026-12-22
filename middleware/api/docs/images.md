@@ -10,6 +10,7 @@ Six opérations (`ImageResource`, `ImageService`), rôles clinicien et spéciali
 | Type `application/dicom` | 415 |
 | `Repr-Digest` (`sha-256=:…=:`) et `Content-Length` présents et bien formés | 400 |
 | 80 Mio au plus, selon la taille annoncée, avant toute lecture | 413 |
+| Établissement avec une KEK utilisable, avant toute lecture | 503, `service-not-configured`, audit et alerte |
 | Une place d'envoi libre sur trois | 503, `Retry-After: 15` ; corps lu et jeté, pour que la réponse arrive au client |
 | Corps reçu en 120 s au plus | 408 |
 | Corps exactement de la taille annoncée | 400 |
@@ -36,11 +37,17 @@ contrat, mais la PWA ne le voit pas en pratique.
 | Pas assez de blocs | `non_marquable`, `capacite_insuffisante` |
 | Zone utile trop petite | `non_marquable`, `roi_insuffisante` |
 
+## Liste (`GET /api/images`)
+
+De la plus récente à la plus ancienne, 50 par page, 100 au plus (`taille`). `suivant` se redonne dans `curseur` ; absent,
+c'est la dernière page. Le curseur est une date et un identifiant, ni secret ni droit : la page est toujours lue dans
+l'établissement du jeton. Une image importée entre deux pages ne décale rien. La réception suit la même règle.
+
 ## Aperçu et masque
 
 PNG écrits par `PreviewRenderer` : aucune métadonnée, `Cache-Control: no-store`, plus grand côté réduit à 2 048 pixels.
 Aperçu en 8 bits, fenêtre par les valeurs de rang 0,5 % et 99,5 % ; il n'est pas diagnostique. L'empreinte de l'original
-est contrôlée après déchiffrement. Le masque est recalculé et comparé à celui de la base : tout écart arrête l'affichage.
+est contrôlée après déchiffrement ; un écart est journalisé et lève l'alerte A6. Le masque est recalculé et comparé à celui de la base : tout écart arrête l'affichage.
 
 Aperçu d'une image à annotation incrustée déclarée : **409**, car ses pixels peuvent porter un nom. Un texte incrusté
 **non déclaré** n'est pas détecté : la personne qui valide atteste son absence. Elle le voit donc à l'écran avant.
@@ -54,7 +61,17 @@ Corps strict, sans autre champ :
   `masque_incorrect`, `texte_incruste`, `qualite_insuffisante`, `autre`.
 
 Une seule décision par image, garantie par la base ; la seconde reçoit **409**. Refus définitif en v1 : l'image se
-réimporte. La même personne peut importer et valider.
+réimporte.
+
+**Deuxième personne.** Par défaut, la même personne peut importer et valider. L'établissement peut exiger une autre personne :
+
+```bash
+bash $a second-person --tenant <uuid> --active on     # off : retour au réglage par défaut
+```
+
+La personne qui a importé reçoit alors **409**, type `second-person-required`, et la PWA ne lui propose plus que le refus.
+La base applique la même règle (`roni_decision_check_insert`). Le changement vaut tout de suite, aussi pour les images déjà
+importées ; il est journalisé (alerte A5).
 
 ## Audit
 
@@ -62,6 +79,8 @@ réimporte. La même personne peut importer et valider.
 |---|---|---|
 | `IMPORT` réussi, refusé | `FILE_IMPORTED`, `FILE_REJECTED` | A2 (fichiers refusés) |
 | `RONI_VALIDATED` | `ROI_VALIDATED` | — |
+| `SERVICE_NOT_CONFIGURED` | `SERVICE_NOT_CONFIGURED` | dès la première fois |
+| `INTEGRITY_FAILURE` | `ORIGINAL_HASH_MISMATCH` | A6 |
 | `RONI_REFUSED` | `ROI_REFUSED` | A4 (refus répétés) |
 
 La ressource est l'identifiant de l'image ou un motif codé, jamais une valeur du fichier.

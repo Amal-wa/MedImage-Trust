@@ -79,7 +79,7 @@ test.describe.serial('Connexion contre le vrai iam', () => {
     await submit(unknown, { login: 'e2e-inconnu', password: g.password, totp: good })
     texts.push(await expectRefused(unknown))
     await unknown.close()
-    expect(new Set(texts).size).toBe(1)
+    expect([...new Set(texts)]).toEqual([texts[0]])
   })
 
   test('déconnexion : cookie de rafraîchissement révoqué, un rechargement ne rétablit pas la session', async ({ page, context }) => {

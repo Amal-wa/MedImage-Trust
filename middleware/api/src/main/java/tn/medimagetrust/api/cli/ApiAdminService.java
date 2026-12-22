@@ -27,11 +27,13 @@ import tn.medimagetrust.crypto.KeyProvider;
 
 import javax.crypto.SecretKey;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +85,13 @@ final class ApiAdminService {
                 write(o.uuid("--tenant"), EventType.ROLE_CHANGE, "policy_degraded_" + o.text("--degraded"),
                         r -> r.savePolicy(o.uuid("--tenant"), allowed));
                 out.println(allowed ? "Émission dégradée autorisée." : "Émission dégradée interdite.");
+            }
+            case SECOND_PERSON -> {
+                boolean required = o.on("--active");
+                write(o.uuid("--tenant"), EventType.ROLE_CHANGE, "policy_second_person_" + o.text("--active"),
+                        r -> r.saveSecondPerson(o.uuid("--tenant"), required));
+                out.println(required ? "Validation par une deuxième personne exigée."
+                        : "Validation par une deuxième personne non exigée.");
             }
             case EXCHANGE -> exchange(o);
             case RECIPIENT_ADD -> addRecipient(o);
@@ -274,13 +283,14 @@ final class ApiAdminService {
 
     private void restore(Path file) {
         byte[] archive;
-        try {
-            if (Files.size(file) > KekArchive.MAX_BYTES) {
-                throw new Refusal("Archive refusée : fichier trop grand");
-            }
-            archive = Files.readAllBytes(file);
+        // Lecture bornée : le fichier peut grandir après la lecture de sa taille.
+        try (InputStream in = Files.newInputStream(file)) {
+            archive = in.readNBytes(KekArchive.MAX_BYTES + 1);
         } catch (IOException e) {
             throw new Refusal("Fichier de l'export illisible");
+        }
+        if (archive.length > KekArchive.MAX_BYTES) {
+            throw new Refusal("Archive refusée : fichier trop grand");
         }
         char[] passphrase = passphrase("Phrase de passe de l'export : ");
         try {
@@ -329,7 +339,8 @@ final class ApiAdminService {
         row.kid = kid;
         row.usage = usage;
         row.publicKey = raw;
-        row.validFrom = from;
+        // W date une émission à la seconde entière : une clé plus précise refuserait celles de sa première seconde.
+        row.validFrom = from.truncatedTo(ChronoUnit.SECONDS);
         return row;
     }
 

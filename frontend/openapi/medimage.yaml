@@ -87,16 +87,28 @@ paths:
       tags: [images]
       operationId: listerImages
       summary: Images archivées de l'établissement de l'utilisateur
-      description: Les 200 images les plus récentes, sans page suivante en v1.
+      description: |
+        De la plus récente à la plus ancienne, page par page. `suivant` présent : le redonner dans `curseur` pour la
+        suite ; absent : dernière page. Une image importée entre deux pages ne décale rien.
       x-roles: [clinicien, specialiste]
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
-          description: liste (éventuellement vide)
+          description: page d'images (éventuellement vide)
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Image' }
+                type: object
+                required: [images]
+                properties:
+                  images:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: '#/components/schemas/Image' }
+                  suivant: { $ref: '#/components/schemas/Curseur' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
     post:
@@ -109,7 +121,8 @@ paths:
         serveur le recalcule, rejette tout écart et renvoie son propre SHA-256 que la PWA affiche pour confirmation
         (SEC-F03). Délai d'envoi côté PWA : 120 s. `Content-Length` est obligatoire (posé par le navigateur) : absent,
         nul ou différent du corps, 400. Profil : Explicit ou Implicit VR Little Endian, non compressé. Trois envois au
-        plus sont lus en même temps ; au-delà, 503. Corps reçu en plus de 120 s : 408.
+        plus sont lus en même temps ; au-delà, 503. Corps reçu en plus de 120 s : 408. Établissement sans clé de
+        chiffrement : 503 « service non configuré », avant lecture du corps.
       x-roles: [clinicien, specialiste]
       parameters:
         - $ref: '#/components/parameters/ReprDigest'
@@ -140,7 +153,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -177,7 +190,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}/roni-masque:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -195,7 +208,7 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}/decision-roni:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -205,7 +218,8 @@ paths:
       summary: Valider ou refuser la RONI proposée (CU16, SEC-M02) ; le refus exige un motif
       description: |
         Valider exige aussi d'attester qu'aucun texte n'est incrusté dans les pixels. Une seule décision par image :
-        409 si aucune proposition n'est en attente.
+        409 si aucune proposition n'est en attente. Si l'établissement exige une deuxième personne, valider une image
+        que l'on a importée donne 409, type `urn:medimage:problem:second-person-required` ; refuser reste permis.
         Aucune valeur ne permet de forcer le statut « non marquable » (RM05, SEC-D08, SEC-M04) : le serveur calcule
         le statut ; l'utilisateur ne peut que refuser une proposition, ce qui produit le même statut.
       x-roles: [clinicien, specialiste]
@@ -224,12 +238,14 @@ paths:
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /destinataires:
     get:
       tags: [émission]
       operationId: listerDestinataires
       summary: Destinataires autorisés pour un flux
+      description: Destinataires actifs dont l'établissement a une relation d'échange ouverte avec l'émetteur.
       x-roles: [clinicien]
       parameters:
         - name: flux
@@ -244,6 +260,7 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/Destinataire' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -271,7 +288,12 @@ paths:
       summary: Émettre une copie en flux clinique (CU03, F09)
       description: |
         Image non marquable : la copie non modifiée n'est émise (mode dégradé, RM05, SEC-D08) que si
-        `modeDegradeAccepte` vaut true ; sinon 409. Avertissement, journalisation et alerte côté serveur.
+        `modeDegradeAccepte` vaut true ; sinon 409. Avertissement, journalisation et alerte côté serveur. Une image
+        marquable est toujours marquée, quelle que soit cette valeur. 409 typés : politique de l'établissement
+        (`urn:medimage:problem:degraded-mode-forbidden`), 64 destinataires déjà servis pour cette image
+        (`urn:medimage:problem:recipient-limit`). Clé absente chez l'émetteur ou chez le destinataire : 503 « service
+        non configuré ». La copie est chiffrée au dépôt avec la clé de l'établissement destinataire. Traitement annulé
+        après 5 minutes, attente comprise.
       x-roles: [clinicien]
       x-reauth: true
       requestBody:
@@ -292,7 +314,7 @@ paths:
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /emissions/{emissionId}:
     parameters: [{ $ref: '#/components/parameters/EmissionId' }]
@@ -346,15 +368,26 @@ paths:
       tags: [réception]
       operationId: listerReception
       summary: Copies adressées à l'utilisateur (boîte de réception, CU15)
+      description: De la plus récente à la plus ancienne, page par page, comme `listerImages`.
       x-roles: [specialiste, chercheur]
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
-          description: liste (éventuellement vide)
+          description: page de copies (éventuellement vide)
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/CopieRecue' }
+                type: object
+                required: [copies]
+                properties:
+                  copies:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: '#/components/schemas/CopieRecue' }
+                  suivant: { $ref: '#/components/schemas/Curseur' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -388,13 +421,22 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: aperçu refusé, la copie déclare une annotation incrustée (ses pixels peuvent porter un nom)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /reception/{emissionId}/copie:
     parameters: [{ $ref: '#/components/parameters/EmissionId' }]
     get:
       tags: [réception]
       operationId: telechargerCopie
-      summary: Copie DICOM régénérée et marquée ; jamais l'original (RM06, SEC-F05)
+      summary: Copie DICOM régénérée, marquée sauf mode dégradé ; jamais l'original (RM06, SEC-F05)
+      description: |
+        Téléchargement journalisé avant l'envoi ; journal indisponible : 503. Deux envois au plus à la fois ; au-delà,
+        503 avec Retry-After.
       x-roles: [specialiste, chercheur]
       responses:
         '200':
@@ -404,6 +446,7 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /verifications:
     post:
@@ -856,6 +899,15 @@ components:
       name: jusqua
       in: query
       schema: { type: string, format: date-time }
+    Curseur:
+      name: curseur
+      in: query
+      description: valeur `suivant` de la page précédente ; absent, première page
+      schema: { $ref: '#/components/schemas/Curseur' }
+    Taille:
+      name: taille
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
     Page:
       name: page
       in: query
@@ -901,10 +953,24 @@ components:
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Probleme' }
+    SatureOuNonConfigure:
+      description: |
+        Soit file pleine ou composant indisponible, avec Retry-After (SEC08, SEC-R01) ; soit établissement sans clé
+        utilisable, type `urn:medimage:problem:service-not-configured`, sans Retry-After : attendre ne sert à rien, un
+        administrateur doit agir. Ce dernier cas est journalisé et lève une alerte.
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
   schemas:
     Uuid:
       type: string
       pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    Curseur:
+      description: place dans une liste ; opaque pour la PWA, ni secret ni droit d'accès
+      type: string
+      pattern: '^[A-Za-z0-9_-]{32}$'
     Sha256Hex:
       type: string
       pattern: '^[0-9a-f]{64}$'
@@ -966,6 +1032,11 @@ components:
             blocs: { type: integer, minimum: 290, description: blocs 8 × 8 de la RONI proposée }
             blocsRequis: { type: integer, const: 290 }
             versionProfil: { type: string, maxLength: 16 }
+        validationAutrePersonne:
+          const: true
+          description: |
+            Présent si ce compte ne peut pas valider la RONI proposée : il a importé l'image, et l'établissement exige
+            une deuxième personne. Absent de la liste.
     DecisionRoni:
       oneOf:
         - type: object
@@ -1030,6 +1101,10 @@ components:
         - identifiant_residuel
         - attestation_absente
         - original_altere
+        - mode_degrade_interdit
+        - service_non_configure
+        - depot_refuse
+        - delai_depasse
     Emission:
       type: object
       required: [id, imageId, destinataireId, flux, etat, creeeLe]
@@ -1043,14 +1118,13 @@ components:
         creeeLe: { type: string, format: date-time }
     CopieRecue:
       type: object
-      required: [id, flux, emetteur, recueLe, modalite]
+      required: [id, flux, emetteur, recueLe, modalite, degradee]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
         flux: { $ref: '#/components/schemas/Flux' }
-        emetteur: { type: string, maxLength: 128, description: établissement émetteur }
+        emetteur: { type: string, maxLength: 128, description: 'établissement émetteur ; affiché comme texte (SEC-W01)' }
         recueLe: { type: string, format: date-time }
         modalite: { $ref: '#/components/schemas/Modalite' }
-        libelle: { type: string, maxLength: 64, description: texte non fiable, affiché comme texte (SEC-W01) }
         degradee: { type: boolean, description: copie non marquée émise en mode dégradé }
     EtatTraitement:
       type: string

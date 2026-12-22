@@ -23,7 +23,7 @@ import java.util.zip.Deflater;
  *   <li>PNG écrit ici : en-tête, pixels, fin. Aucune métadonnée, aucun texte.</li>
  * </ul>
  */
-final class PreviewRenderer {
+public final class PreviewRenderer {
 
     /** Plus grand côté de l'aperçu, en pixels. */
     static final int MAX_SIDE = 2048;
@@ -38,7 +38,7 @@ final class PreviewRenderer {
     }
 
     /** Aperçu en niveaux de gris. */
-    static byte[] preview(PixelImage image) {
+    public static byte[] preview(PixelImage image) {
         int factor = factor(image.rows(), image.cols());
         int[] window = window(image);
         int low = window[0];
@@ -149,7 +149,7 @@ final class PreviewRenderer {
                 h.write(new byte[] {8, colorType, 0, 0, 0});
             }
             chunk(out, "IHDR", header.toByteArray(), 13);
-            byte[] line = new byte[1 + width * channels];
+            byte[] line = new byte[Math.addExact(1, Math.multiplyExact(width, channels))];
             byte[] buffer = new byte[64 * 1024];
             for (int row = 0; row < height; row++) {
                 lines.write(row, line);

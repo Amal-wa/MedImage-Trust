@@ -29,7 +29,9 @@ import { PREVIEW_PNG_BASE64, RONI_MASK_PNG_BASE64 } from './images'
  *  - « altere » : le serveur renvoie un SHA-256 différent (SEC-F03) ;
  *  - « erreur » : 500 générique avec identifiant de corrélation (SEC07) ;
  *  - vérification « falsifie » / « revoquee » : non conforme ; analyse « fuite » : attribuée, « recadree » : incertaine ;
- *  - extraction « sans-jeton » : 404 (rien n'est restitué).
+ *  - extraction « sans-jeton » : 404 (rien n'est restitué) ;
+ *  - « deuxieme-personne » à l'import : une autre personne doit valider la RONI ;
+ *  - « non-configure » à l'import : 503, établissement sans clé.
  */
 const REAUTH_MAX_AGE_MS = 5 * 60 * 1000
 
@@ -87,6 +89,8 @@ function png(b64: string) {
 interface Db {
   images: Image[]
   analyseRestante: Map<string, number>
+  /** Image dont l'importateur ne peut pas valider la RONI. */
+  deuxiemePersonne: Map<string, string>
   emissions: Map<string, Emission & { cible: 'emise' | 'emise_degradee' }>
   verifications: Map<string, Verification>
   analyses: Map<string, Analyse>
@@ -157,6 +161,7 @@ function freshDb(): Db {
       },
     ],
     analyseRestante: new Map(),
+    deuxiemePersonne: new Map(),
     emissions: new Map(),
     verifications: new Map(),
     analyses: new Map(),
@@ -197,6 +202,12 @@ export function resetMockDb(): void {
   db = freshDb()
 }
 
+/** Images de l'établissement en plus, pour essayer la pagination (tests). */
+export function addMockImages(count: number): void {
+  const base = db.images[db.images.length - 1]!
+  for (let i = 0; i < count; i++) db.images.push({ ...base, id: uuid() })
+}
+
 const DESTINATAIRES: Destinataire[] = [
   { id: IDS.destSpec, libelle: 'Spécialiste B (synthétique)', etablissement: 'Hôpital H2', flux: 'clinique' },
   { id: IDS.destLabo, libelle: 'Laboratoire L1 (synthétique)', etablissement: 'Laboratoire L1', flux: 'recherche' },
@@ -214,7 +225,7 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
     emetteur: 'Hôpital H1 (synthétique)',
     recueLe: '2026-12-02T10:00:00Z',
     modalite: 'CT',
-    libelle: 'Scanner thoracique synthétique',
+    degradee: false,
     pour: 'specialiste',
   },
   {
@@ -223,7 +234,7 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
     emetteur: 'Hôpital H1 (synthétique)',
     recueLe: '2026-12-02T11:00:00Z',
     modalite: 'DX',
-    libelle: 'Radiographie synthétique (pseudonymisée)',
+    degradee: false,
     pour: 'chercheur',
   },
   {
@@ -232,7 +243,7 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
     emetteur: XSS_LABEL,
     recueLe: '2026-12-02T09:00:00Z',
     modalite: 'CR',
-    libelle: XSS_LABEL,
+    degradee: true,
     pour: 'specialiste',
   },
 ]
@@ -305,9 +316,33 @@ async function readDicom(request: Request): Promise<{ sha: string; name: string 
   return { sha, name }
 }
 
-/** Une image seule : référence de dossier pour le clinicien seulement. */
+/** Une image seule : référence de dossier pour le clinicien seulement ; validation réservée à une autre personne. */
 function detail(img: Image, claims: Claims): Image {
-  return claims.roles.includes('clinicien') ? { ...img, referenceDossier: `d0551e00${img.id.slice(8)}` } : img
+  return {
+    ...img,
+    ...(claims.roles.includes('clinicien') ? { referenceDossier: `d0551e00${img.id.slice(8)}` } : {}),
+    ...(autrePersonne(img, claims) ? { validationAutrePersonne: true as const } : {}),
+  }
+}
+
+function autrePersonne(img: Image, claims: Claims): boolean {
+  return img.etat === 'roni_proposee' && db.deuxiemePersonne.get(img.id) === claims.sub
+}
+
+/** Page de 50 lignes au plus ; curseur de 32 caractères, comme le serveur : ici, l'identifiant de la dernière ligne lue. */
+function page<T extends { id: string }>(request: Request, key: 'images' | 'copies', rows: T[]) {
+  const q = new URL(request.url).searchParams
+  const taille = q.get('taille') ?? '50'
+  if (!/^[1-9]\d{0,2}$/.test(taille) || Number(taille) > 100) return problem(400)
+  const curseur = q.get('curseur')
+  let debut = 0
+  if (curseur !== null) {
+    debut = rows.findIndex((r) => r.id.replaceAll('-', '') === curseur) + 1
+    if (debut === 0) return problem(400)
+  }
+  const lues = rows.slice(debut, debut + Number(taille))
+  const reste = debut + lues.length < rows.length
+  return ok({ [key]: lues, ...(reste ? { suivant: lues[lues.length - 1]!.id.replaceAll('-', '') } : {}) })
 }
 
 function flip(hex: string): string {
@@ -323,7 +358,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
 
     http.get(u('/images'), ({ request }) => {
       const g = guard(request, IMPORTEURS, opts)
-      return 'response' in g ? g.response : ok(db.images)
+      return 'response' in g ? g.response : page(request, 'images', db.images)
     }),
 
     http.post(u('/images'), async ({ request }) => {
@@ -333,6 +368,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       if (f instanceof Response) return f
       if (f.name.includes('sature')) return problem(429, 'about:blank', { 'Retry-After': '7' })
       if (f.name.includes('erreur')) return problem(500)
+      if (f.name.includes('non-configure')) return problem(503, 'urn:medimage:problem:service-not-configured')
       const nonMarquable = f.name.includes('non-marquable')
       const img: Image = {
         id: uuid(),
@@ -346,6 +382,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       }
       db.images.unshift(img)
       db.analyseRestante.set(img.id, 1)
+      if (f.name.includes('deuxieme-personne')) db.deuxiemePersonne.set(img.id, g.claims.sub)
       if (nonMarquable) {
         db.analyseRestante.delete(img.id)
         img.etat = 'non_marquable'
@@ -395,6 +432,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
         body.decision === 'refuser' && MOTIFS_REFUS_RONI.some((m) => m === body.motif) && champs === 'decision,motif'
       if (!valide && !refus) return problem(400)
       if (img.etat !== 'roni_proposee') return problem(409)
+      if (valide && autrePersonne(img, g.claims)) return problem(409, 'urn:medimage:problem:second-person-required')
       img.etat = valide ? 'marquable' : 'non_marquable'
       if (refus) img.motifNonMarquable = 'roni_refusee'
       return ok(detail(img, g.claims))
@@ -474,7 +512,8 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       const g = guard(request, RECEVEURS, opts)
       if ('response' in g) return g.response
       const claims = g.claims
-      return ok(RECUES.filter((c) => claims.roles.includes(c.pour)).map(({ pour: _p, ...c }) => c))
+      const recues = RECUES.filter((c) => claims.roles.includes(c.pour)).map(({ pour: _p, ...c }) => c)
+      return page(request, 'copies', recues)
     }),
 
     http.get(u('/reception/:id'), ({ request, params }) => {

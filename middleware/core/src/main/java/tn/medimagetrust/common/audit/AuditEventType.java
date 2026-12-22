@@ -7,7 +7,11 @@ public enum AuditEventType {
     MFA_FAILURE,
     PRIVILEGE_CHANGE,
     EMISSION,
+    /** Copie non marquée, émise en mode dégradé (comptée par l'alerte A4). Écrite par la base, avec le dépôt. */
+    EMISSION_DEGRADED,
     DOWNLOAD,
+    /** Aperçu d'une copie reçue, demandé par son destinataire. */
+    COPY_PREVIEW,
     VERIFICATION,
     /** Refus d'autorisation (rôle, attribut ABAC). */
     ACCESS_DENIED,
@@ -34,5 +38,9 @@ public enum AuditEventType {
     /** Refus d'émission de jetons d'iam ({@code /oauth/token}) : raison précise en motif, jamais dans la réponse. */
     TOKEN_REFUSED,
     /** Administration d'un compte par les outils d'iam (désactivation, réactivation, nouveau second facteur). */
-    ACCOUNT_ADMIN
+    ACCOUNT_ADMIN,
+    /** Fichier gardé par la plateforme, illisible ou différent de son empreinte (alerte A6). */
+    INTEGRITY_FAILURE,
+    /** Établissement sans KEK ou sans clé de signature utilisable : service non configuré (alerte). */
+    SERVICE_NOT_CONFIGURED
 }

@@ -33,7 +33,11 @@ import java.util.function.Function;
  *   <tr><td>TOKEN_REVOKED</td><td>LOGOUT (déconnexion volontaire)</td></tr>
  *   <tr><td>PRIVILEGE_CHANGE</td><td>ROLE_CHANGE (alerte A5)</td></tr>
  *   <tr><td>EMISSION</td><td>COPY_ISSUED</td></tr>
+ *   <tr><td>EMISSION_DEGRADED</td><td>COPY_ISSUED_DEGRADED (alerte A4) ; écrit par la base, observé ici</td></tr>
  *   <tr><td>DOWNLOAD</td><td>COPY_DOWNLOADED</td></tr>
+ *   <tr><td>COPY_PREVIEW</td><td>COPY_VIEWED</td></tr>
+ *   <tr><td>INTEGRITY_FAILURE</td><td>ORIGINAL_HASH_MISMATCH (alerte A6)</td></tr>
+ *   <tr><td>SERVICE_NOT_CONFIGURED</td><td>SERVICE_NOT_CONFIGURED (alerte du même nom)</td></tr>
  *   <tr><td>VERIFICATION</td><td>VERIFICATION_PERFORMED</td></tr>
  *   <tr><td>ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED</td><td>ACCESS_DENIED</td></tr>
  *   <tr><td>SUSPICIOUS_FILE, IMPORT</td><td>FILE_REJECTED si refusé (alerte A2), FILE_IMPORTED sinon</td></tr>
@@ -84,8 +88,17 @@ public class AuditChainSink implements AuditSink {
 
     @Override
     public void record(AuditEvent event) {
-        log(event.tenant()).append(new tn.medimagetrust.audit.AuditEvent(event.timestamp(), type(event),
-                event.actor(), resource(event), result(event), event.correlationId()));
+        log(event.tenant()).append(chained(event));
+    }
+
+    @Override
+    public void observe(AuditEvent event) {
+        log(event.tenant()).observe(chained(event));
+    }
+
+    private static tn.medimagetrust.audit.AuditEvent chained(AuditEvent event) {
+        return new tn.medimagetrust.audit.AuditEvent(event.timestamp(), type(event), event.actor(), resource(event),
+                result(event), event.correlationId());
     }
 
     /** Type de la chaîne : correspondance unique de {@link AuditChainFormat#chainType} (core, partagée avec iam). */

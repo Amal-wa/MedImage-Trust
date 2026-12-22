@@ -8,7 +8,6 @@ import jakarta.ws.rs.Path;
 import tn.medimagetrust.common.security.RequireRecentAuth;
 
 import static tn.medimagetrust.common.security.Roles.ADMINISTRATEUR;
-import static tn.medimagetrust.common.security.Roles.CHERCHEUR;
 import static tn.medimagetrust.common.security.Roles.CLINICIEN;
 import static tn.medimagetrust.common.security.Roles.RESPONSABLE_SECURITE;
 import static tn.medimagetrust.common.security.Roles.SPECIALISTE;
@@ -21,28 +20,9 @@ import static tn.medimagetrust.common.security.Roles.SPECIALISTE;
 public class MatrixStubs {
 
     @GET
-    @Path("/destinataires")
-    @RolesAllowed(CLINICIEN)
-    public void listerDestinataires() {
-    }
-
-    @GET
     @Path("/protocoles")
     @RolesAllowed(CLINICIEN)
     public void listerProtocoles() {
-    }
-
-    @POST
-    @Path("/emissions")
-    @RolesAllowed(CLINICIEN)
-    @RequireRecentAuth
-    public void emettreClinique() {
-    }
-
-    @GET
-    @Path("/emissions/{emissionId}")
-    @RolesAllowed(CLINICIEN)
-    public void lireEmission() {
     }
 
     @POST
@@ -50,30 +30,6 @@ public class MatrixStubs {
     @RolesAllowed(CLINICIEN)
     @RequireRecentAuth
     public void exporterRecherche() {
-    }
-
-    @GET
-    @Path("/reception")
-    @RolesAllowed({SPECIALISTE, CHERCHEUR})
-    public void listerReception() {
-    }
-
-    @GET
-    @Path("/reception/{emissionId}")
-    @RolesAllowed({SPECIALISTE, CHERCHEUR})
-    public void lireCopieRecue() {
-    }
-
-    @GET
-    @Path("/reception/{emissionId}/apercu")
-    @RolesAllowed({SPECIALISTE, CHERCHEUR})
-    public void apercuCopie() {
-    }
-
-    @GET
-    @Path("/reception/{emissionId}/copie")
-    @RolesAllowed({SPECIALISTE, CHERCHEUR})
-    public void telechargerCopie() {
     }
 
     @POST

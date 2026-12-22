@@ -5,7 +5,7 @@ public final class ImageConflictException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
-    ImageConflictException() {
+    public ImageConflictException() {
         super("État de l'image", null, false, false);
     }
 }

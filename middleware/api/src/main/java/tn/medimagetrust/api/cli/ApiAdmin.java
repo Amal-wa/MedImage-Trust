@@ -51,6 +51,8 @@ public final class ApiAdmin {
         KEY_RESTORE("key-restore", "Remet dans le magasin les KEK d'un export, contrôlées par le registre des clés.",
                 "--file"),
         POLICY("policy", "Autorise (on) ou interdit (off) l'émission dégradée.", "--tenant", "--degraded"),
+        SECOND_PERSON("second-person", "Exige (on) ou non (off) que la RONI soit validée par une autre personne que celle "
+                + "qui a importé l'image.", "--tenant", "--active"),
         EXCHANGE("exchange", "Autorise ou retire l'émission de --tenant vers --to.", "--tenant", "--to", "--flow",
                 "--active"),
         RECIPIENT_ADD("recipient-add", "Ajoute un compte de l'établissement --to à l'annuaire de --tenant.",

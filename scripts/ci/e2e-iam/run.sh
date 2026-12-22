@@ -4,7 +4,7 @@
 # Usage : scripts/ci/e2e-iam/run.sh <up|test|down|all>
 #   up   : PostgreSQL 18, WildFly 42 configuré par les fonctions réelles de scripts/lib/common.sh (dev), migrations
 #          Flyway (db-migrate), comptes de test créés par l'outil réel CreateAccount, api, iam et PWA déployés ;
-#   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts : connexion, images), puis
+#   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts : connexion, images, émission), puis
 #          contrôle du tas après la charge d'images ;
 #   down : arrêt et suppression des conteneurs et des volumes (secrets compris) ;
 #   all  : up, test, down (down même en cas d'échec).
@@ -13,6 +13,8 @@
 # Secrets : mot de passe du superutilisateur de la base tiré ici ; tous les autres tirés dans les conteneurs. Le JSON
 # des comptes de test (mots de passe, secrets TOTP, codes de secours) est écrit hors du dépôt, dans E2E_IAM_SECRETS
 # (par défaut ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/medimage-e2e-iam.json, mode 600), lu par Playwright, effacé par down.
+# TLS : la validation reste active. Le certificat public de dev est copié à côté de ce JSON et donné à Playwright par
+# NODE_EXTRA_CA_CERTS (frontend/e2e-iam/tls.ts) ; rien n'est installé sur le poste.
 set -euo pipefail
 
 MIT_SCRIPT="e2e-iam"
@@ -22,6 +24,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../../lib/common.sh"
 HERE="${MIT_REPO}/scripts/ci/e2e-iam"
 PROJECT="medimage-e2e-iam"
 SECRETS="${E2E_IAM_SECRETS:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/medimage-e2e-iam.json}"
+CERTIFICATE="${SECRETS%.json}.crt"
 export E2E_IAM_SECRETS="$SECRETS" E2E_DB_CONTAINER="${PROJECT}-db-1"
 # Compose exige la variable même pour exec et down ; seul « up » la tire réellement.
 export E2E_PG_PASSWORD="${E2E_PG_PASSWORD:-inutilise-hors-up}"
@@ -50,7 +53,7 @@ tenant_of() {
 }
 
 up() {
-    local war t1 t2
+    local war t1 t2 t3
     for war in middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war middleware/db/target/db-migrate.jar; do
         [[ -f "${MIT_REPO}/${war}" ]] || die "absent : ${war} (mvn -B -f middleware/pom.xml -DskipTests package)"
     done
@@ -64,6 +67,7 @@ up() {
     compose up -d wildfly tools
     log "WildFly : distribution, module PostgreSQL, TLS de dev, secrets et magasin de clés d'iam"
     in_wildfly prepare
+    compose exec -T wildfly cat /opt/medimage/tls/medimage-dev.crt > "$CERTIFICATE"
     log "base : rôles de roles.conf"
     compose exec -T db bash /repo/scripts/ci/e2e-iam/db-setup.sh
     log "migrations Flyway"
@@ -80,19 +84,31 @@ up() {
     in_tools account e2e-autre --create-tenant "Hopital E2E 2" --login e2e-autre --etab E2E-2 --roles clinicien
     t2="$(tenant_of e2e-autre)"
     [[ -n "$t2" ]] || die "tenant du second compte introuvable"
-    log "KEK de l'établissement 1 (ApiAdmin)"
-    in_tools keys "$t1"
+    in_tools account e2e-specialiste --tenant "$t2" --login e2e-specialiste --etab E2E-2 --roles specialiste
+    in_tools account e2e-sans-cle --create-tenant "Hopital E2E 3" --login e2e-sans-cle --etab E2E-3 --roles clinicien
+    t3="$(tenant_of e2e-sans-cle)"
+    [[ -n "$t3" ]] || die "tenant du troisième compte introuvable"
+    log "KEK des établissements 1 et 2 (ApiAdmin) ; l'établissement 3 reste sans clé"
+    in_tools keys "$t1" "Hopital E2E 1"
+    in_tools keys "$t2" "Hopital E2E 2"
+    in_tools exchange "$t1" "$t2" e2e-specialiste
     in_wildfly check-api
     log "déploiement d'api, d'iam et de la PWA"
-    printf '[{"id":"%s","libelle":"Hopital E2E 1"},{"id":"%s","libelle":"Hopital E2E 2"}]\n' "$t1" "$t2" \
+    printf '[{"id":"%s","libelle":"Hopital E2E 1"},{"id":"%s","libelle":"Hopital E2E 2"},{"id":"%s","libelle":"Hopital E2E 3"}]\n' \
+        "$t1" "$t2" "$t3" \
         | in_wildfly publish
     (umask 077 && in_tools secrets > "$SECRETS")
     log "banc prêt : https://www.medimage.localhost (comptes de test dans ${SECRETS})"
 }
 
 run_tests() {
+    local certificate="$CERTIFICATE"
     [[ -s "$SECRETS" ]] || die "comptes de test absents (${SECRETS}) : lancer d'abord « $0 up »"
-    (cd "${MIT_REPO}/frontend" && npx playwright test -c playwright.iam.config.ts)
+    openssl x509 -in "$CERTIFICATE" -noout 2> /dev/null || die "certificat de dev absent : lancer d'abord « $0 up »"
+    if command -v cygpath > /dev/null 2>&1; then
+        certificate="$(cygpath -m "$certificate")"
+    fi
+    (cd "${MIT_REPO}/frontend" && NODE_EXTRA_CA_CERTS="$certificate" npx playwright test -c playwright.iam.config.ts)
     in_wildfly check-load
 }
 
@@ -102,7 +118,7 @@ down() {
             | grep -E 'Refus |ERROR|WFLY' | grep -v -i -E 'password|secret' || true
     fi
     compose down -v --remove-orphans || true
-    rm -f "$SECRETS"
+    rm -f "$SECRETS" "$CERTIFICATE"
 }
 
 case "${1:-}" in

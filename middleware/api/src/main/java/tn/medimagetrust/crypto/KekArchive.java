@@ -24,7 +24,8 @@ import java.util.TreeMap;
  * l'AAD : aucun paramètre ne change sans refus. Clé AES-256-GCM = Argon2id (phrase de passe en NFKC, sel). Texte
  * clair : {@code nombre(2) ‖ (kid(2) ‖ KEK(32))…}, kid croissants.</p>
  *
- * <p>Phrase fausse et fichier modifié donnent le même refus. Les paramètres lus sont bornés avant tout calcul.</p>
+ * <p>L'archive est un fichier non fiable à la restauration. Chaque nombre lu est borné avant de servir à un calcul ou à
+ * une allocation ; hors bornes : refus. Phrase fausse et fichier modifié donnent le même refus.</p>
  */
 public final class KekArchive {
 
@@ -32,8 +33,10 @@ public final class KekArchive {
     public static final int MIN_PASSPHRASE = 20;
     /** Longueur maximale de la phrase de passe, en points de code. */
     public static final int MAX_PASSPHRASE = 256;
-    /** Taille maximale d'une archive : 65 536 kid au plus. */
-    public static final int MAX_BYTES = 33 + 12 + 2 + 65_536 * 34 + 16;
+    /** Nombre maximal de KEK : le compteur tient sur 2 octets. */
+    public static final int MAX_KEKS = 65_535;
+    /** Taille maximale d'une archive. */
+    public static final int MAX_BYTES = 33 + 12 + 2 + MAX_KEKS * 34 + 16;
 
     private static final byte[] MAGIC = "MIT-KEK1".getBytes(StandardCharsets.US_ASCII);
     private static final int MEMORY_KIB = 262_144;
@@ -44,6 +47,7 @@ public final class KekArchive {
     private static final int KEK_BYTES = KeyDerivation.KEY_BYTES;
     private static final int ENTRY_BYTES = Kid.BYTES + KEK_BYTES;
     private static final int GCM_BYTES = 12 + 16;
+    private static final int MIN_BYTES = HEADER_BYTES + GCM_BYTES + 2 + ENTRY_BYTES;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private KekArchive() {
@@ -61,14 +65,10 @@ public final class KekArchive {
      * @throws IllegalArgumentException aucune KEK, KEK ou phrase de passe de mauvaise longueur
      */
     public static byte[] seal(Map<Integer, SecretKey> keks, char[] passphrase) {
-        if (keks.isEmpty() || !acceptable(passphrase)) {
-            throw new IllegalArgumentException("Archive refusée : KEK ou phrase de passe absente ou trop courte");
+        if (keks.isEmpty() || keks.size() > MAX_KEKS || !acceptable(passphrase)) {
+            throw new IllegalArgumentException("Archive refusée : nombre de KEK ou longueur de la phrase de passe hors bornes");
         }
-        byte[] salt = new byte[SALT_BYTES];
-        RANDOM.nextBytes(salt);
-        byte[] header = ByteBuffer.allocate(HEADER_BYTES).put(MAGIC).putInt(MEMORY_KIB).putInt(ITERATIONS)
-                .put((byte) PARALLELISM).put(salt).array();
-        ByteBuffer plain = ByteBuffer.allocate(2 + keks.size() * ENTRY_BYTES);
+        ByteBuffer plain = ByteBuffer.allocate(Math.addExact(2, Math.multiplyExact(keks.size(), ENTRY_BYTES)));
         try {
             plain.putShort((short) keks.size());
             for (Map.Entry<Integer, SecretKey> e : new TreeMap<>(keks).entrySet()) {
@@ -79,12 +79,20 @@ public final class KekArchive {
                 plain.put(Kid.toBytes(e.getKey())).put(kek);
                 Arrays.fill(kek, (byte) 0);
             }
-            byte[] sealed = AesGcm.encrypt(key(passphrase, salt, MEMORY_KIB, ITERATIONS, PARALLELISM), plain.array(),
-                    header);
-            return ByteBuffer.allocate(HEADER_BYTES + sealed.length).put(header).put(sealed).array();
+            return sealPlain(plain.array(), passphrase);
         } finally {
             Arrays.fill(plain.array(), (byte) 0);
         }
+    }
+
+    /** Chiffre un texte clair déjà formé (tests du format : compteur ou entrées fabriqués). */
+    static byte[] sealPlain(byte[] plain, char[] passphrase) {
+        byte[] salt = new byte[SALT_BYTES];
+        RANDOM.nextBytes(salt);
+        byte[] header = ByteBuffer.allocate(HEADER_BYTES).put(MAGIC).putInt(MEMORY_KIB).putInt(ITERATIONS)
+                .put((byte) PARALLELISM).put(salt).array();
+        byte[] sealed = AesGcm.encrypt(key(passphrase, salt, MEMORY_KIB, ITERATIONS, PARALLELISM), plain, header);
+        return ByteBuffer.allocate(Math.addExact(HEADER_BYTES, sealed.length)).put(header).put(sealed).array();
     }
 
     /**
@@ -95,39 +103,37 @@ public final class KekArchive {
     public static SortedMap<Integer, SecretKey> open(byte[] archive, char[] passphrase) {
         byte[] plain = null;
         try {
-            if (archive == null || archive.length < HEADER_BYTES + GCM_BYTES + 2 + ENTRY_BYTES
-                    || archive.length > MAX_BYTES || !acceptable(passphrase)) {
+            if (archive == null || !acceptable(passphrase)) {
                 throw refused();
             }
-            byte[] header = Arrays.copyOf(archive, HEADER_BYTES);
-            ByteBuffer in = ByteBuffer.wrap(header);
-            byte[] magic = new byte[MAGIC.length];
-            in.get(magic);
-            int memory = in.getInt();
-            int iterations = in.getInt();
-            int parallelism = in.get();
+            bounded(archive.length, MIN_BYTES, MAX_BYTES);
+            if (!Arrays.equals(archive, 0, MAGIC.length, MAGIC, 0, MAGIC.length)) {
+                throw refused(); // autre fichier, ou version inconnue
+            }
+            // Ces trois nombres fixent la mémoire et la durée d'Argon2id, avant toute authentification : seules les valeurs
+            // que cette version écrit sont acceptées.
+            ByteBuffer in = ByteBuffer.wrap(archive, MAGIC.length, HEADER_BYTES - MAGIC.length);
+            int memory = bounded(in.getInt(), MEMORY_KIB, MEMORY_KIB);
+            int iterations = bounded(in.getInt(), ITERATIONS, ITERATIONS);
+            int parallelism = bounded(in.get(), PARALLELISM, PARALLELISM);
             byte[] salt = new byte[SALT_BYTES];
             in.get(salt);
-            // Bornes : ni archive affaiblie, ni calcul sans fin sur un fichier fabriqué.
-            if (!Arrays.equals(MAGIC, magic) || memory < MEMORY_KIB || memory > 4 * MEMORY_KIB
-                    || iterations < ITERATIONS || iterations > 10 || parallelism != PARALLELISM) {
-                throw refused();
-            }
+            byte[] header = Arrays.copyOf(archive, HEADER_BYTES);
             plain = AesGcm.decrypt(key(passphrase, salt, memory, iterations, parallelism),
                     Arrays.copyOfRange(archive, HEADER_BYTES, archive.length), header);
             ByteBuffer out = ByteBuffer.wrap(plain);
-            int count = Short.toUnsignedInt(out.getShort());
-            if (count == 0 || out.remaining() != count * ENTRY_BYTES) {
+            int count = bounded(Short.toUnsignedInt(out.getShort()), 1, MAX_KEKS);
+            if (out.remaining() != Math.multiplyExact(count, ENTRY_BYTES)) {
                 throw refused();
             }
             SortedMap<Integer, SecretKey> keks = new TreeMap<>();
             byte[] kek = new byte[KEK_BYTES];
+            int previous = Kid.MIN - 1;
             for (int i = 0; i < count; i++) {
-                int kid = Short.toUnsignedInt(out.getShort());
+                int kid = bounded(Short.toUnsignedInt(out.getShort()), Math.addExact(previous, 1), Kid.MAX); // croissants
                 out.get(kek);
-                if (keks.put(kid, new SecretKeySpec(kek, "HKDF-SHA256")) != null) {
-                    throw refused();
-                }
+                keks.put(kid, new SecretKeySpec(kek, "HKDF-SHA256"));
+                previous = kid;
             }
             Arrays.fill(kek, (byte) 0);
             return keks;
@@ -138,6 +144,14 @@ public final class KekArchive {
                 Arrays.fill(plain, (byte) 0);
             }
         }
+    }
+
+    /** Nombre lu dans le fichier, rendu seulement s'il est entre {@code min} et {@code max}, bornes comprises. */
+    private static int bounded(int read, int min, int max) {
+        if (read < min || read > max) {
+            throw refused();
+        }
+        return read;
     }
 
     private static IllegalArgumentException refused() {

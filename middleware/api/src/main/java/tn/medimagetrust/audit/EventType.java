@@ -2,7 +2,7 @@ package tn.medimagetrust.audit;
 
 /**
  * Types d'événements journalisés (SEC07). Liste fermée : aucun type libre. C'est la seule liste des types de la chaîne :
- * le {@code CHECK} de {@code db/migration/V1__audit_log.sql} la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
+ * le {@code CHECK} de {@code audit_log} (V1, étendu par V9) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
  * core ({@code AuditEventType}) y a une image fixée et testée ({@code AuditChainSink}, {@code AuditAdaptersTest}).
  */
 public enum EventType {
@@ -22,6 +22,8 @@ public enum EventType {
     COPY_ISSUED_DEGRADED,
     /** Téléchargement d'une copie déjà émise (type commun DOWNLOAD), distinct de son émission (COPY_ISSUED). */
     COPY_DOWNLOADED,
+    /** Aperçu d'une copie reçue, demandé par son destinataire (CU15). */
+    COPY_VIEWED,
     EXTRACTION_PERFORMED,
     /** Extraction du lien patient refusée : comptée par la règle A3. */
     EXTRACTION_DENIED,
@@ -37,6 +39,8 @@ public enum EventType {
     KEY_ROTATION,
     /** Écart de SHA-256 d'un original (SEC05) : déclenche A6. */
     ORIGINAL_HASH_MISMATCH,
+    /** Établissement sans clé utilisable : opération refusée (503), déclenche une alerte du même nom. */
+    SERVICE_NOT_CONFIGURED,
     /** Alerte levée par le moteur de règles, inscrite dans la chaîne pour qu'on ne puisse pas la masquer (CA15). */
     ALERT_RAISED
 }

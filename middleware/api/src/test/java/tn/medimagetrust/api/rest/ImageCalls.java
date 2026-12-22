@@ -9,6 +9,8 @@ import org.jboss.resteasy.spi.Dispatcher;
 import org.jboss.resteasy.mock.MockDispatcherFactory;
 import org.jboss.resteasy.mock.MockHttpRequest;
 import org.jboss.resteasy.mock.MockHttpResponse;
+import tn.medimagetrust.api.emission.EmissionService;
+import tn.medimagetrust.api.emission.ReceptionService;
 import tn.medimagetrust.api.images.ImageService;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
 import tn.medimagetrust.common.audit.AuditSink;
@@ -27,6 +29,7 @@ public final class ImageCalls {
 
     private final Dispatcher dispatcher = MockDispatcherFactory.createDispatcher();
     private MedImagePrincipal who;
+    private DownloadSlot slot;
 
     public ImageCalls(ImageService images, ProcessingQueue queue, AuditSink audit) {
         this(images, queue, audit, Clock.systemUTC());
@@ -37,7 +40,16 @@ public final class ImageCalls {
         dispatcher.getProviderFactory().register(new NoStoreFilter());
         dispatcher.getProviderFactory().register(new WebApplicationExceptionMapper());
         dispatcher.getProviderFactory().register(new ThrowableMapper());
+        dispatcher.getProviderFactory().register(new NotConfiguredMapper(() -> java.util.Optional.of(audit)));
         dispatcher.getRegistry().addSingletonResource(new ImageResource(images, queue, audit, clock));
+    }
+
+    /** Ajoute l'émission et la réception ; la place d'envoi est rendue après chaque réponse, comme sur le serveur. */
+    public ImageCalls with(EmissionService emissions, ReceptionService receptions, ProcessingQueue queue) {
+        slot = new DownloadSlot(queue);
+        dispatcher.getRegistry().addSingletonResource(new EmissionResource(emissions));
+        dispatcher.getRegistry().addSingletonResource(new ReceptionResource(receptions, slot));
+        return this;
     }
 
     public ImageCalls as(MedImagePrincipal principal) {
@@ -76,6 +88,11 @@ public final class ImageCalls {
                 .content(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)).header("Content-Type", "application/json"));
     }
 
+    public MockHttpResponse emit(String json) {
+        return send(request("POST", "/emissions").content(json.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .header("Content-Type", "application/json"));
+    }
+
     public static String digest(byte[] file) {
         try {
             return "sha-256=:" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(file)) + ":";
@@ -95,6 +112,9 @@ public final class ImageCalls {
     private MockHttpResponse send(MockHttpRequest request) {
         MockHttpResponse response = new MockHttpResponse();
         dispatcher.invoke(request, response);
+        if (slot != null) {
+            slot.release();
+        }
         return response;
     }
 

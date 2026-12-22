@@ -14,12 +14,12 @@ import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
-import jakarta.ws.rs.NotAuthorizedException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -27,11 +27,16 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
 import tn.medimagetrust.api.data.ImageRow;
+import tn.medimagetrust.api.data.Page;
 import tn.medimagetrust.api.images.ImageConflictException;
 import tn.medimagetrust.api.images.ImageService;
 import tn.medimagetrust.api.images.RoniDecision;
+import tn.medimagetrust.api.images.SecondPersonException;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
+import tn.medimagetrust.api.keys.ServiceNotConfiguredException;
+import tn.medimagetrust.api.storage.StoredDicom;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.error.Problems;
 import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.common.security.MedImagePrincipal;
 import tn.medimagetrust.common.security.Roles;
@@ -44,7 +49,6 @@ import tn.medimagetrust.embedding.EmbeddingProfile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -99,11 +103,13 @@ public class ImageResource {
     @GET
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed({Roles.CLINICIEN, Roles.SPECIALISTE})
-    public String listerImages(@Context SecurityContext sc) {
-        JsonArrayBuilder out = Json.createArrayBuilder();
-        for (ImageRow row : images.list(principal(sc))) {
-            out.add(json(row));
-        }
+    public String listerImages(@Context SecurityContext sc, @QueryParam("curseur") String cursor,
+                               @QueryParam("taille") String size) {
+        Page<ImageRow> page = images.list(Requests.principal(sc), Requests.position(cursor), Requests.size(size));
+        JsonArrayBuilder rows = Json.createArrayBuilder();
+        page.rows().forEach(row -> rows.add(json(row)));
+        JsonObjectBuilder out = Json.createObjectBuilder().add("images", rows);
+        page.next().ifPresent(next -> out.add("suivant", next.cursor()));
         return out.build().toString();
     }
 
@@ -117,7 +123,7 @@ public class ImageResource {
     @RolesAllowed({Roles.CLINICIEN, Roles.SPECIALISTE})
     public Response importerImage(@Context SecurityContext sc, @HeaderParam("Repr-Digest") String reprDigest,
                                   @HeaderParam(HttpHeaders.CONTENT_LENGTH) String length, InputStream body) {
-        MedImagePrincipal who = principal(sc);
+        MedImagePrincipal who = Requests.principal(sc);
         Matcher announced = REPR_DIGEST.matcher(reprDigest == null ? "" : reprDigest);
         if (!announced.matches() || length == null || !LENGTH.matcher(length).matches() || body == null) {
             throw new BadRequestException();
@@ -132,8 +138,9 @@ public class ImageResource {
         byte[] expected = Base64.getDecoder().decode(announced.group(1));
         ImageRow row;
         try {
+            images.requireConfigured(who);
             row = queue.upload(() -> record(who, body, (int) size, expected));
-        } catch (ServiceUnavailableException e) {
+        } catch (ServiceUnavailableException | ServiceNotConfiguredException e) {
             // Corps lu et jeté : sinon le serveur coupe la connexion et le client perd souvent la réponse 503.
             discard(body);
             throw e;
@@ -145,7 +152,7 @@ public class ImageResource {
     /** Dans une place d'envoi : lecture du corps, contrôle de l'empreinte, import. */
     private ImageRow record(MedImagePrincipal who, InputStream body, int size, byte[] expected) {
         byte[] file = read(body, size);
-        byte[] sha256 = sha256(file);
+        byte[] sha256 = StoredDicom.sha256(file);
         if (!MessageDigest.isEqual(expected, sha256)) {
             images.refused(who, "digest_mismatch");
             throw new ClientErrorException(UNPROCESSABLE);
@@ -163,8 +170,8 @@ public class ImageResource {
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed({Roles.CLINICIEN, Roles.SPECIALISTE})
     public String lireImage(@Context SecurityContext sc, @PathParam("imageId") String imageId) {
-        MedImagePrincipal who = principal(sc);
-        return detail(images.find(who, id(imageId)).orElseThrow(NotFoundException::new), who).toString();
+        MedImagePrincipal who = Requests.principal(sc);
+        return detail(images.find(who, Requests.id(imageId)).orElseThrow(NotFoundException::new), who).toString();
     }
 
     @GET
@@ -173,7 +180,7 @@ public class ImageResource {
     @RolesAllowed({Roles.CLINICIEN, Roles.SPECIALISTE})
     public byte[] apercuImage(@Context SecurityContext sc, @PathParam("imageId") String imageId) {
         try {
-            return images.preview(principal(sc), id(imageId)).orElseThrow(NotFoundException::new);
+            return images.preview(Requests.principal(sc), Requests.id(imageId)).orElseThrow(NotFoundException::new);
         } catch (ImageConflictException e) {
             throw new ClientErrorException(Response.Status.CONFLICT);
         }
@@ -184,7 +191,7 @@ public class ImageResource {
     @Produces("image/png")
     @RolesAllowed({Roles.CLINICIEN, Roles.SPECIALISTE})
     public byte[] masqueRoni(@Context SecurityContext sc, @PathParam("imageId") String imageId) {
-        return images.mask(principal(sc), id(imageId)).orElseThrow(NotFoundException::new);
+        return images.mask(Requests.principal(sc), Requests.id(imageId)).orElseThrow(NotFoundException::new);
     }
 
     @POST
@@ -192,12 +199,15 @@ public class ImageResource {
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed({Roles.CLINICIEN, Roles.SPECIALISTE})
-    public String deciderRoni(@Context SecurityContext sc, @PathParam("imageId") String imageId, InputStream body) {
-        MedImagePrincipal who = principal(sc);
-        UUID id = id(imageId);
+    public Response deciderRoni(@Context SecurityContext sc, @PathParam("imageId") String imageId, InputStream body) {
+        MedImagePrincipal who = Requests.principal(sc);
+        UUID id = Requests.id(imageId);
         RoniDecision decision = decision(body);
         try {
-            return detail(images.decide(who, id, decision).orElseThrow(NotFoundException::new), who).toString();
+            return Response.ok(detail(images.decide(who, id, decision).orElseThrow(NotFoundException::new), who)
+                    .toString()).build();
+        } catch (SecondPersonException e) {
+            return Problems.builder(409, Problems.SECOND_PERSON_REQUIRED).build();
         } catch (ImageConflictException e) {
             throw new ClientErrorException(Response.Status.CONFLICT);
         }
@@ -227,19 +237,6 @@ public class ImageResource {
             throw new BadRequestException();
         }
         throw new BadRequestException();
-    }
-
-    /** Identifiant d'image ; toute autre forme : même 404 qu'une image inexistante. */
-    private static UUID id(String text) {
-        try {
-            UUID id = UUID.fromString(text);
-            if (id.toString().equals(text)) {
-                return id;
-            }
-        } catch (IllegalArgumentException e) {
-            throw new NotFoundException();
-        }
-        throw new NotFoundException();
     }
 
     /**
@@ -283,14 +280,6 @@ public class ImageResource {
         }
     }
 
-    private static byte[] sha256(byte[] data) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(data);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 indisponible");
-        }
-    }
-
     // ---------------------------------------------------------------------------------------------- réponses
 
     private static JsonObjectBuilder json(ImageRow row) {
@@ -309,19 +298,15 @@ public class ImageResource {
     }
 
     /** Une image seule ; la référence de dossier est donnée au clinicien seulement (seul rôle de l'extraction du lien). */
-    private static JsonObject detail(ImageRow row, MedImagePrincipal who) {
+    private JsonObject detail(ImageRow row, MedImagePrincipal who) {
         JsonObjectBuilder out = json(row);
         if (who.roles().contains(Roles.CLINICIEN)) {
             out.add("referenceDossier", row.caseRef.toString());
         }
-        return out.build();
-    }
-
-    private static MedImagePrincipal principal(SecurityContext sc) {
-        if (sc.getUserPrincipal() instanceof MedImagePrincipal principal) {
-            return principal;
+        if (images.otherPersonRequired(who, row)) {
+            out.add("validationAutrePersonne", true);
         }
-        throw new NotAuthorizedException("Bearer");
+        return out.build();
     }
 
     private Optional<AuditSink> audit() {

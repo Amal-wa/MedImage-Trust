@@ -32,6 +32,10 @@ public class ProcessingJobRow {
     @Column(name = "target_id")
     public UUID targetId;
 
+    /** Destinataire d'une émission ; absent des autres traitements. */
+    @Column(name = "recipient_id", updatable = false)
+    public UUID recipientId;
+
     @Column(name = "state", nullable = false, insertable = false)
     public String state;
 

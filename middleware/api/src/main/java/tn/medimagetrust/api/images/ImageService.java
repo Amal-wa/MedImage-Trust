@@ -1,6 +1,5 @@
 package tn.medimagetrust.api.images;
 
-import jakarta.data.Limit;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.event.Startup;
@@ -8,13 +7,17 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.ServiceUnavailableException;
 import tn.medimagetrust.api.data.ApiPersistence;
+import tn.medimagetrust.api.data.DirectoryRepository_;
 import tn.medimagetrust.api.data.ImageRepository_;
 import tn.medimagetrust.api.data.ImageRow;
+import tn.medimagetrust.api.data.Page;
 import tn.medimagetrust.api.data.RoniDecisionRow;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
 import tn.medimagetrust.api.keys.KekStore;
+import tn.medimagetrust.api.keys.ServiceNotConfiguredException;
 import tn.medimagetrust.api.keys.TenantKeyProvider;
 import tn.medimagetrust.api.storage.EncryptedFileStore;
+import tn.medimagetrust.api.storage.StoredDicom;
 import tn.medimagetrust.common.audit.Audit;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
@@ -38,7 +41,6 @@ import java.io.ByteArrayInputStream;
 import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.time.Clock;
-import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -60,9 +62,6 @@ import java.util.function.Supplier;
  */
 @ApplicationScoped
 public class ImageService {
-
-    /** Nombre d'images de la liste, les plus récentes. */
-    public static final int LIST_SIZE = 200;
 
     private final DataSessions given;
     private final Supplier<Optional<AuditSink>> givenAudit;
@@ -109,9 +108,29 @@ public class ImageService {
         }
     }
 
-    /** Images de l'établissement, les plus récentes d'abord ({@value #LIST_SIZE} au plus). */
-    public List<ImageRow> list(MedImagePrincipal who) {
-        return sessions().inTransaction(who.tid(), s -> new ImageRepository_(s).recent(Limit.of(LIST_SIZE)));
+    /** Page des images de l'établissement, les plus récentes d'abord, après {@code from}. */
+    public Page<ImageRow> list(MedImagePrincipal who, Page.Position from, int size) {
+        return sessions().inTransaction(who.tid(), s -> new ImageRepository_(s).page(from, size));
+    }
+
+    /**
+     * Vérifie que l'établissement peut chiffrer un original, avant d'en lire un seul octet.
+     *
+     * @throws ServiceNotConfiguredException aucune KEK active, ou KEK absente du magasin
+     */
+    public void requireConfigured(MedImagePrincipal who) {
+        TenantKeyProvider keys = keys(who);
+        keys.kek(keys.activeKid());
+    }
+
+    /**
+     * Vrai si ce compte ne peut pas valider la RONI proposée : il a importé l'image, et l'établissement exige une autre
+     * personne. Il peut toujours la refuser.
+     */
+    public boolean otherPersonRequired(MedImagePrincipal who, ImageRow row) {
+        return "roni_proposee".equals(row.state) && row.importedBy.toString().equals(who.sub())
+                && sessions().inTransaction(who.tid(), s -> new DirectoryRepository_(s).policy(who.tid()))
+                .map(p -> p.secondPersonRequired).orElse(false);
     }
 
     /** Image de l'établissement ; vide si elle n'existe pas ou appartient à un autre. */
@@ -225,6 +244,8 @@ public class ImageService {
      * Enregistre la décision et le nouvel état ; vide si l'image est introuvable.
      *
      * @throws ImageConflictException aucune proposition en attente, ou décision déjà prise
+     * @throws SecondPersonException  validation par la personne qui a importé, refusée par la politique ; la base la refuse
+     *                                aussi ({@code roni_decision_check_insert})
      */
     public Optional<ImageRow> decide(MedImagePrincipal who, UUID id, RoniDecision decision) {
         Optional<ImageRow> found = find(who, id);
@@ -236,6 +257,10 @@ public class ImageService {
             throw new ImageConflictException();
         }
         AuditEventType type = decision.accepted() ? AuditEventType.RONI_VALIDATED : AuditEventType.RONI_REFUSED;
+        if (decision.accepted() && otherPersonRequired(who, row)) {
+            failure(who, type, id);
+            throw new SecondPersonException();
+        }
         trace(who, type, id, decision.accepted() ? "validated" : decision.refusal().code());
         RoniDecisionRow d = new RoniDecisionRow();
         d.id = UUID.randomUUID();
@@ -297,17 +322,14 @@ public class ImageService {
         }
     }
 
-    /** Original déchiffré et relu, après contrôle de son empreinte. */
+    /** Original déchiffré et relu, après contrôle de son empreinte ; un écart est inscrit au journal (alerte A6). */
     private DicomImage original(MedImagePrincipal who, ImageRow row) {
-        byte[] file = files.read(crypto(who), row.kekKid, row.fileId);
         try {
-            if (!MessageDigest.isEqual(MessageDigest.getInstance("SHA-256").digest(file), row.sha256)) {
-                throw new IllegalStateException("Original différent de son empreinte");
-            }
-            // Déjà contrôlé et inscrit au journal à l'import.
-            return new DicomReader(DicomAuditSink.NONE).read(new ByteArrayInputStream(file), file.length);
-        } catch (DicomRejectedException | java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException("Original illisible");
+            return StoredDicom.image(files, crypto(who), row.kekKid, row.fileId, row.sha256);
+        } catch (StoredDicom.AlteredException e) {
+            Audit.record(audit(), AuditEvent.of(who.tid(), AuditEventType.INTEGRITY_FAILURE, who.sub(),
+                    row.id.toString(), AuditOutcome.FAILURE, "original", clock));
+            throw e;
         }
     }
 
@@ -336,7 +358,11 @@ public class ImageService {
     }
 
     private CryptoService crypto(MedImagePrincipal who) {
-        return new CryptoService(new TenantKeyProvider(sessions(), who.tid(), keks));
+        return new CryptoService(keys(who));
+    }
+
+    private TenantKeyProvider keys(MedImagePrincipal who) {
+        return new TenantKeyProvider(sessions(), who.tid(), keks);
     }
 
     private DataSessions sessions() {

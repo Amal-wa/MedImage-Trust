@@ -40,6 +40,42 @@ describe('T-SEC-M02 validation humaine de la RONI ; motif obligatoire pour un re
   })
 })
 
+describe('politique « deuxième personne » de l’établissement', () => {
+  const uneImage = {
+    id: IDS.imgRoni, etat: 'roni_proposee', modalite: 'CT', lignes: 512, colonnes: 512, importeeLe: '2026-12-01T09:00:00Z',
+    sha256: 'a'.repeat(64), roni: { blocs: 1210, blocsRequis: 290, versionProfil: '4' },
+  }
+
+  it('image importée par ce compte : pas de validation possible, le refus reste possible', async () => {
+    await loginAs('clinicien')
+    server.use(
+      http.get(`${cfg.apiOrigin}/api/images/${IDS.imgRoni}`, () =>
+        HttpResponse.json({ ...uneImage, validationAutrePersonne: true }),
+      ),
+    )
+    renderAt(`/images/${IDS.imgRoni}/roni`)
+    expect((await screen.findByTestId('autre-personne')).textContent).toContain('une autre personne')
+    expect(screen.queryByRole('button', { name: 'Valider la RONI' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Refuser la RONI' })).toBeEnabled()
+  })
+
+  it('refus du serveur (politique activée entre-temps) : message explicite', async () => {
+    await loginAs('clinicien')
+    server.use(
+      http.post(`${cfg.apiOrigin}/api/images/${IDS.imgRoni}/decision-roni`, () =>
+        HttpResponse.json(
+          { type: 'urn:medimage:problem:second-person-required', title: 'x', status: 409, correlationId: 'corr-2p' },
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    renderAt(`/images/${IDS.imgRoni}/roni`)
+    await userEvent.click(await screen.findByLabelText(/aucun texte n’est incrusté/))
+    await userEvent.click(screen.getByRole('button', { name: 'Valider la RONI' }))
+    expect(await screen.findByText(/demande qu'une autre personne valide/)).toBeInTheDocument()
+  })
+})
+
 describe('T-SEC-D08 T-SEC-M04 statut « non marquable » affiché tel quel, sans moyen de le forcer', () => {
   it('motif affiché ; aucun bouton de décision ni de forçage', async () => {
     await loginAs('clinicien')

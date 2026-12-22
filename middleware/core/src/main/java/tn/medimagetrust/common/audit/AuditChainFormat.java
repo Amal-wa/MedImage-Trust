@@ -149,7 +149,11 @@ public final class AuditChainFormat {
             case TOKEN_REVOKED -> "LOGOUT";
             case PRIVILEGE_CHANGE, ACCOUNT_ADMIN -> "ROLE_CHANGE";
             case EMISSION -> "COPY_ISSUED";
+            case EMISSION_DEGRADED -> "COPY_ISSUED_DEGRADED";
             case DOWNLOAD -> "COPY_DOWNLOADED";
+            case COPY_PREVIEW -> "COPY_VIEWED";
+            case INTEGRITY_FAILURE -> "ORIGINAL_HASH_MISMATCH";
+            case SERVICE_NOT_CONFIGURED -> "SERVICE_NOT_CONFIGURED";
             case VERIFICATION -> "VERIFICATION_PERFORMED";
             case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> "ACCESS_DENIED";
             case SUSPICIOUS_FILE, IMPORT -> e.outcome() == AuditOutcome.FAILURE ? "FILE_REJECTED" : "FILE_IMPORTED";

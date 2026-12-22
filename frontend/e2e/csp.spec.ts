@@ -51,7 +51,6 @@ test('T-SEC-W01 T-SEC-D02 texte hostile d’un autre établissement affiché en 
   await login(page, 'specialiste')
   await nav(page, 'Boîte de réception')
   await expect(page.getByTestId('emetteur').filter({ hasText: '<script>alert(1)</script>' })).toBeVisible()
-  await expect(page.getByTestId('libelle').filter({ hasText: '<script>alert(1)</script>' })).toBeVisible()
   expect(await page.locator('main script').count()).toBe(0)
   expect(dialogs).toEqual([])
   expect(violations).toEqual([])

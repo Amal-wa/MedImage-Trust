@@ -21,5 +21,9 @@ public enum AlertRule {
     /** Ancrage impossible (MT28). */
     ANCHOR_FAILURE,
     /** Dernière vérification de chaîne vieille de plus de 26 h (SEC-R04, MT28). */
-    VERIFICATION_STALE
+    VERIFICATION_STALE,
+    /** Toute émission d'une copie non marquée (SEC-D08) ; inscrite par la base, dans la transaction du dépôt. */
+    DEGRADED_EMISSION,
+    /** Établissement sans clé utilisable : import ou émission refusé. */
+    SERVICE_NOT_CONFIGURED
 }

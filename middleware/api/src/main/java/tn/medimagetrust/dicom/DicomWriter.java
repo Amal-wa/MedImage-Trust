@@ -88,12 +88,36 @@ public final class DicomWriter {
             bitsAllocated = a.bitsAllocated();
             outputSigned16 = true;
         }
+        write(original, ds, image, bitsAllocated, outputSigned16, out);
+        return sopInstanceUid;
+    }
+
+    /**
+     * Écrit une copie <strong>non marquée</strong> (mode dégradé, SEC-D08) : mêmes pixels et mêmes attributs
+     * d'interprétation, fichier reconstruit et filtré comme une copie marquée, nouvel identifiant. Ce n'est jamais le
+     * fichier d'origine (SEC-F05).
+     *
+     * @return le nouveau {@code SOPInstanceUID} de la copie
+     * @throws IOException erreur d'écriture
+     */
+    public String writeUnmarkedCopy(DicomImage original, OutputStream out) throws IOException {
+        Objects.requireNonNull(original, "original");
+        Objects.requireNonNull(out, "flux de sortie");
+        Attributes ds = sanitizedCopy(original.dataset());
+        String sopInstanceUid = newUid();
+        ds.setString(Tag.SOPInstanceUID, VR.UI, sopInstanceUid);
+        write(original, ds, original.image(), original.bitsAllocated(), false, out);
+        return sopInstanceUid;
+    }
+
+    private static void write(DicomImage original, Attributes ds, PixelImage image, int bitsAllocated,
+                              boolean outputSigned16, OutputStream out) throws IOException {
         Attributes fmi = ds.createFileMetaInformation(UID.ExplicitVRLittleEndian);
 
         int offset = original.storedValueOffset();
         int bytesPerPixel = bitsAllocated / 8;
         long count = (long) image.pixelCount() * bytesPerPixel;
-        int length = (int) (count + (count & 1));
+        int length = Math.toIntExact(count + (count & 1));
         try (DicomOutputStream dos = new DicomOutputStream(new NonClosing(out), UID.ExplicitVRLittleEndian)) {
             dos.writeDataset(fmi, ds);
             dos.writeHeader(Tag.PixelData, bytesPerPixel == 2 ? VR.OW : VR.OB, length);
@@ -103,7 +127,6 @@ public final class DicomWriter {
             }
             dos.finish();
         }
-        return sopInstanceUid;
     }
 
     private static void writePixels(OutputStream dos, PixelImage image, int offset, int bytesPerPixel,

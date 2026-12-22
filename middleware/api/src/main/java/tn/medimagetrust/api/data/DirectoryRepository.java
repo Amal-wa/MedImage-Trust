@@ -72,6 +72,13 @@ public interface DirectoryRepository {
                 .setParameter("tenant", tenant).setParameter("allowed", degradedAllowed).executeUpdate();
     }
 
+    default void saveSecondPerson(UUID tenant, boolean required) {
+        session().createNativeMutationQuery("INSERT INTO tenant_policy (tenant_id, degraded_emission_allowed, "
+                        + "second_person_required) VALUES (:tenant, false, :required) ON CONFLICT (tenant_id) DO UPDATE "
+                        + "SET second_person_required = excluded.second_person_required, updated_at = now()")
+                .setParameter("tenant", tenant).setParameter("required", required).executeUpdate();
+    }
+
     default void saveCapability(UUID tenant, UUID subject, String capability, boolean active) {
         session().createNativeMutationQuery("INSERT INTO capability (tenant_id, subject, capability, active) "
                         + "VALUES (:tenant, :subject, :capability, :active) "

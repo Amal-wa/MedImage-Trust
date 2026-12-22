@@ -32,6 +32,41 @@ describe('T-SEC-D08 émission clinique : mode dégradé avec avertissement expli
     await waitFor(() => expect(body).toEqual({ imageId: IDS.imgNonMarquable, destinataireId: IDS.destSpec, modeDegradeAccepte: true }))
   })
 
+  it('établissement sans clé : message explicite, sans délai de nouvel essai', async () => {
+    await loginAs('clinicien')
+    server.use(
+      http.post(`${cfg.apiOrigin}/api/emissions`, () =>
+        HttpResponse.json(
+          { type: 'urn:medimage:problem:service-not-configured', title: 'x', status: 503, correlationId: 'corr-cle' },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    renderAt(`/emission?image=${IDS.imgMarquable}`)
+    await chooseDest()
+    await userEvent.click(screen.getByRole('button', { name: 'Émettre la copie' }))
+    expect(await screen.findByText(/Service non configuré/)).toBeInTheDocument()
+    expect(screen.queryByTestId('retry-after')).toBeNull()
+  })
+
+  it('émission annulée : motif affiché, jamais présentée comme émise', async () => {
+    await loginAs('clinicien')
+    server.use(
+      http.get(`${cfg.apiOrigin}/api/emissions/:id`, ({ params }) =>
+        HttpResponse.json({
+          id: params.id, imageId: IDS.imgMarquable, destinataireId: IDS.destSpec, flux: 'clinique', etat: 'annulee',
+          motif: 'delai_depasse', creeeLe: '2026-12-22T10:00:00Z',
+        }),
+      ),
+    )
+    renderAt(`/emission?image=${IDS.imgMarquable}`)
+    await chooseDest()
+    await userEvent.click(screen.getByRole('button', { name: 'Émettre la copie' }))
+    const result = await screen.findByTestId('emission-result')
+    expect(result).toHaveAttribute('data-kind', 'erreur')
+    expect(result.textContent).toContain('Délai dépassé')
+  })
+
   it('image marquable : pas d’avertissement, émission suivie jusqu’à « Émise »', async () => {
     await loginAs('clinicien')
     renderAt(`/emission?image=${IDS.imgMarquable}`)

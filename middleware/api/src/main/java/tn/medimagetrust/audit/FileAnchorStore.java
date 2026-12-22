@@ -1,6 +1,7 @@
 package tn.medimagetrust.audit;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -63,7 +64,13 @@ public final class FileAnchorStore implements AnchorStore {
     public Optional<byte[]> read(LocalDate day) {
         try {
             Path p = fileFor(day);
-            return Files.exists(p) ? Optional.of(Files.readAllBytes(p)) : Optional.empty();
+            if (!Files.exists(p)) {
+                return Optional.empty();
+            }
+            // Un octet de trop suffit au décodage pour refuser : un fichier remplacé n'est jamais lu en entier.
+            try (InputStream in = Files.newInputStream(p)) {
+                return Optional.of(in.readNBytes(Anchor.ENCODED_LENGTH + 1));
+            }
         } catch (IOException e) {
             throw new AuditException("Lecture de l'ancrage impossible", e);
         }

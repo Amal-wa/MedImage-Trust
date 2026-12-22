@@ -22,6 +22,11 @@ public interface JobRepository {
     @Query("from ProcessingJob where id = :id and subject = :subject")
     Optional<ProcessingJobRow> job(UUID id, UUID subject);
 
+    /** Fin normale, dans la transaction qui enregistre le résultat. Rend 0 si le délai est passé ou le traitement déjà clos. */
+    @Query("update ProcessingJob set state = 'termine', finishedAt = :now "
+            + "where id = :id and state = 'en_cours' and deadlineAt > :now")
+    int complete(UUID id, Instant now);
+
     /** Fin d'un traitement. Rend 0 s'il était déjà terminé. */
     @Query("update ProcessingJob set state = :state, reason = :reason, finishedAt = :now "
             + "where id = :id and state = 'en_cours'")

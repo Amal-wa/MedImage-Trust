@@ -21,6 +21,7 @@ export const account = (login: string): TestAccount => {
 }
 export const ETAB_1 = 'Hopital E2E 1'
 export const ETAB_2 = 'Hopital E2E 2'
+export const ETAB_3 = 'Hopital E2E 3'
 const REFUSED = 'Identification refusée. Vérifiez vos informations et réessayez.'
 const DB = process.env.E2E_DB_CONTAINER ?? 'medimage-e2e-iam-db-1'
 
@@ -92,5 +93,7 @@ export async function expectRefused(page: Page): Promise<string> {
   await expect(notice).toBeVisible()
   await expect(page).toHaveURL(/\/connexion$/)
   await expect(page.getByRole('navigation', { name: 'Navigation principale' })).toHaveCount(0)
+  // Écran complet avant de le lire : la liste des établissements arrive après le message.
+  await expect(page.getByLabel('Établissement')).toBeEnabled()
   return (await page.locator('main').innerText()).replace(/\s+/g, ' ')
 }

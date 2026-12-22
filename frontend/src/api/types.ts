@@ -29,6 +29,14 @@ export interface Image {
   importeeLe: string
   sha256: string
   roni?: { blocs: number; blocsRequis: number; versionProfil: string }
+  /** Présent si une autre personne doit valider la RONI (politique de l'établissement) ; absent de la liste. */
+  validationAutrePersonne?: true
+}
+
+/** Page d'une liste ; `suivant` absent : dernière page. */
+export interface PageImages {
+  images: Image[]
+  suivant?: string
 }
 
 export const MOTIFS_REFUS_RONI = [
@@ -67,6 +75,10 @@ export type MotifEmission =
   | 'identifiant_residuel'
   | 'attestation_absente'
   | 'original_altere'
+  | 'mode_degrade_interdit'
+  | 'service_non_configure'
+  | 'depot_refuse'
+  | 'delai_depasse'
 
 export interface Emission {
   id: string
@@ -84,8 +96,12 @@ export interface CopieRecue {
   emetteur: string
   recueLe: string
   modalite: Modalite
-  libelle?: string
-  degradee?: boolean
+  degradee: boolean
+}
+
+export interface PageCopies {
+  copies: CopieRecue[]
+  suivant?: string
 }
 
 export type EtatTraitement = 'en_cours' | 'termine' | 'echec'

@@ -1,6 +1,6 @@
 import { getConfig } from '../config'
 import { getAccessToken } from '../auth/tokenStore'
-import { ApiError, kindForStatus, parseRetryAfter, readProblem } from './errors'
+import { ApiError, kindForProblem, parseRetryAfter, readProblem } from './errors'
 
 /** Type du problème renvoyé par core (Problems.REAUTHENTICATION_REQUIRED) pour une authentification trop ancienne. */
 export const REAUTH_PROBLEM = 'urn:medimage:problem:reauthentication-required'
@@ -77,7 +77,7 @@ export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Resp
     unauthenticatedHandler()
     throw new ApiError('unauthenticated', { status: 401, correlationId: problem.correlationId ?? null })
   }
-  const kind = kindForStatus(res.status)
+  const kind = kindForProblem(res.status, problem.type)
   throw new ApiError(kind, {
     status: res.status,
     correlationId: problem.correlationId ?? null,

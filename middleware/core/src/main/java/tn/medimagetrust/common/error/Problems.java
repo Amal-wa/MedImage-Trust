@@ -15,6 +15,22 @@ public final class Problems {
     /** URN du refus pour authentification trop ancienne (RFC 9470). */
     public static final String REAUTHENTICATION_REQUIRED = "urn:medimage:problem:reauthentication-required";
 
+    /** URN : établissement sans clé utilisable (503) ; attendre ne sert à rien, une personne doit agir. */
+    public static final String SERVICE_NOT_CONFIGURED = "urn:medimage:problem:service-not-configured";
+    /** URN : la RONI doit être validée par une autre personne que celle qui a importé l'image (409). */
+    public static final String SECOND_PERSON_REQUIRED = "urn:medimage:problem:second-person-required";
+    /** URN : mode dégradé interdit par la politique de l'établissement (409). */
+    public static final String DEGRADED_MODE_FORBIDDEN = "urn:medimage:problem:degraded-mode-forbidden";
+    /** URN : nombre maximal de destinataires atteint pour cette image (409). */
+    public static final String RECIPIENT_LIMIT = "urn:medimage:problem:recipient-limit";
+
+    /** Titres propres à un type ; fixes, comme ceux des statuts. */
+    private static final Map<String, String> TYPE_TITLES = Map.of(
+            SERVICE_NOT_CONFIGURED, "Service non configuré",
+            SECOND_PERSON_REQUIRED, "Validation par une autre personne exigée",
+            DEGRADED_MODE_FORBIDDEN, "Mode dégradé interdit",
+            RECIPIENT_LIMIT, "Nombre maximal de destinataires atteint");
+
     private static final Map<Integer, String> TITLES = Map.ofEntries(
             Map.entry(400, "Requête invalide"),
             Map.entry(401, "Authentification requise"),
@@ -50,7 +66,7 @@ public final class Problems {
     /** Corps d'erreur du statut, avec l'identifiant de corrélation courant. */
     public static Problem problem(int status, String type) {
         String corr = Correlation.current();
-        return new Problem(type, title(status), status, null, Correlation.NONE.equals(corr) ? null : corr);
+        return new Problem(type, TYPE_TITLES.getOrDefault(type, title(status)), status, null, Correlation.NONE.equals(corr) ? null : corr);
     }
 
     /** Réponse d'erreur générique. */
