@@ -45,6 +45,12 @@
       <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- PostgresSupport : base de test commune aux groupes « postgres » d'api et d'iam (jar de tests, jamais livré). -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -63,6 +69,14 @@
             </manifest>
           </archive>
         </configuration>
+        <executions>
+          <execution>
+            <id>test-support</id>
+            <goals>
+              <goal>test-jar</goal>
+            </goals>
+          </execution>
+        </executions>
       </plugin>
       <!-- Bibliothèques d'exécution seulement (portées compile et runtime), copiées dans target/lib à l'empaquetage. -->
       <plugin>

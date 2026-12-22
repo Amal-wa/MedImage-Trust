@@ -376,7 +376,7 @@ chemin fourni par le client pour une ressource. Modèle et règle pour les table
 | N° | Gravité | Fichier(s) | Constat | Preuve | Correction proposée | Risque de la correction | Statut |
 |---|---|---|---|---|---|---|---|
 | 54 | Moyen | `core/.../token/AccessTokenVerifier.java`, constructeur public à `Predicate<String>` | Le constructeur gardé pour les tests lit la liste de révocation **sans tenant** (`tenantBlind`). Un futur appel de production par ce constructeur ignorerait le tenant de la révocation. | Recherche dans `src/main` : seuls `AuthenticationFilter` et `OAuthService.verifyIamToken` construisent un vérificateur, tous deux par `ofTenants`. Le constructeur reste nécessaire à `EndToEndTest` (gelé). | Règle ArchUnit 16 (api et iam) : aucune classe de production, core compris, n'appelle ce constructeur ; il ne reste utilisable que depuis `src/test`. | Faible. | Corrigé : `ArchitectureTest.R16_VERIFICATEUR_PAR_TENANT`, `IamArchitectureTest.R16_VERIFICATEUR_PAR_TENANT` ; `ArchitectureRuleSelfTest` et `IamArchitectureRuleSelfTest` (classe factice `TenantBlindVerifier` / `IamTenantBlindVerifier` détectée ; code de production accepté) |
-| 55 | Faible | api : `AuditStore.genesis()`, `AuditVerifier` | La chaîne écrite avant la migration (tenant par défaut, `tenant.legacy_chain`) part de la genèse à zéro ; un futur `AuditStore` en base devra rendre cette genèse pour ce seul tenant, sinon `AuditVerifier` refusera la chaîne historique. | `V2__audit_log_multi_tenant.sql` : `legacy_chain` vrai seulement si `audit_log` avait des lignes ; magasin d'api encore en mémoire. | Au prompt 14 (magasin PostgreSQL d'api) : `genesis()` = zéro si `legacy_chain`, sinon `audit_genesis(tenant)` ; test sur une base migrée avec des lignes. | Faible. | Signalé (prompt 14) |
+| 55 | Faible | api : `AuditStore.genesis()`, `AuditVerifier` | La chaîne écrite avant la migration (tenant par défaut, `tenant.legacy_chain`) part de la genèse à zéro ; un futur `AuditStore` en base devra rendre cette genèse pour ce seul tenant, sinon `AuditVerifier` refusera la chaîne historique. | `V2__audit_log_multi_tenant.sql` : `legacy_chain` vrai seulement si `audit_log` avait des lignes ; magasin d'api encore en mémoire. | `audit_chain_genesis()` (V7) : zéro si `legacy_chain`, sinon `audit_genesis(tenant)`, lue par `PostgresAuditStore`. | Faible. | Corrigé (section 16, constat 111) |
 | 56 | Faible | api, filtres de core | Un tenant suspendu ne coupe pas les jetons d'accès déjà émis : api ne lit pas le registre (droit refusé à `app_role`). | `TenantIsolationTest.suspendedTenantStopsRefresh` : rafraîchissement refusé ; le jeton d'accès vit encore 5 min au plus. | Au besoin, révocation des familles du tenant à la suspension (outil d'administration). | Faible. | Accepté, documenté (`iam.md`) |
 | 57 | Faible | `LoginService.loginKey`, `login_throttle` | Le compteur d'un identifiant inconnu est indexé par « tenant déclaré/identifiant » : varier le tenant donne un compteur neuf par couple. Le compteur par adresse IP (tenant plateforme) reste commun, et un compte réel n'est atteint qu'en déclarant son tenant (compteur du compte). | Lecture ; `ThrottleTest`, `EndToEndTest.ipThrottle` (inchangé). | Aucune. | — | Accepté, documenté (`iam.md`) |
 | 58 | Faible | `cli/CreateAccount.java` ; PWA | L'outil de création n'avait pas de test automatique (mots de passe lus au clavier) ; la PWA n'a pas encore de page de connexion et devra envoyer `tenant`. | Aucune classe de test ne l'appelait ; aucun formulaire de connexion dans `frontend/`. | Lecture des options, choix du tenant et création extraits de `main`, testés sans console ; page de connexion avec le choix de l'établissement. | Faible : `main` garde la saisie au clavier et l'affichage. | Outil : corrigé (`CreateAccountTest`, 6 tests dont 1 PostgreSQL) ; PWA : signalé |
@@ -570,3 +570,64 @@ ni push.
 | actionlint (image Docker `rhysd/actionlint` déjà présente) sur `ci.yml` et `cd.yml` | 0 erreur |
 | `gitleaks git --pre-commit --staged` (après `git add -A`) | aucune fuite (un faux positif corrigé : mot de passe faux du test de contrat désormais dérivé pendant le test) |
 | Job `e2e-iam` sur un runner GitHub | **non lancé** (ni commit ni push) |
+
+## 16. Endpoints métier (`feat/endpoints-metier`), phase 1 : socle, constats 109 à 126
+
+Socle seulement : schéma, droits, clés, stockage, outils. Aucun endpoint métier n'est encore servi (phases 2 à 5). Le
+serveur de prod n'a pas été touché. Ni commit ni push.
+
+### 16.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Données métier persistantes, cloisonnées par établissement, rôle applicatif sans DDL ni `BYPASSRLS` | `V7__api_core.sql`, `V8__api_emission_exchange.sql` ; rôles `api_owner`, `api_app`, `api_admin` ; `middleware/api/docs/schema.md` | `003_api_business_test.sql` ; `ApiPostgresTest` ; `DatabaseRolesTest` (aucune table sans `ENABLE` + `FORCE`, sauf `tenant`) |
+| Dépôts Jakarta Data, plus de registre en mémoire en production | `api/data/*Repository`, `PostgresAuditStore`, `PostgresKeyRegistry` | `ApiPostgresTest`, `ApiPersistenceXmlTest` |
+| Matrice des droits en source unique, parcourue en entier ; autre tenant : 404 | `AccessMatrix`, `AccessMatrixFeature`, `AccessMatrixFilter` ; `middleware/api/docs/droits.md` | `AccessMatrixTest` : chaque rôle × chaque endpoint du contrat |
+| Dépôt chez un autre établissement, sans lecture possible | `tenant_exchange`, `deposit_reception` (`SECURITY DEFINER`) | `003_api_business_test.sql`, `ApiPostgresTest` (dépôts croisés simultanés) |
+| Rôle dédié à l'API des comptes, jamais `iam_admin` dans WildFly | rôle `iam_account_manager` créé par `roles.conf` ; droits et code en phase 4a | — (phase 4a) |
+| KEK par établissement, kid unique sur la plateforme, export chiffré et restauration | `KekStore`, `TenantKeyProvider`, `KekArchive`, `ApiAdmin` (`key-new`, `key-export`, `key-restore`) | `KekStoreTest`, `KekArchiveTest`, `ApiAdminPostgresTest.exportAndRestore`, banc `e2e-iam` |
+| Fichiers chiffrés hors de `releases/`, noms aléatoires, compte `deploy` seul | `EncryptedFileStore` ; `middleware/api/docs/stockage.md` | `EncryptedFileStoreTest` (droits POSIX : sous Linux) |
+| Tas explicite, file bornée, 503 avec `Retry-After` | `tune_api_conf` (`common.sh`), `ProcessingQueue` | `ProcessingQueueTest`, banc (`wildfly.sh check-api`) |
+| Ordre des étapes du serveur, script idempotent | `prepare-api.sh`, arrêt d'`activate.sh` avant la migration ; `docs/mise-en-production.md` | banc pour les fonctions communes ; `prepare-api.sh` lui-même jamais exécuté sur un serveur |
+
+### 16.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 109 | Moyen | api, contrat de la PWA | Un rôle interdit recevait 403 : la réponse révélait que l'endpoint ou la ressource existe. | 404 partout sur les endpoints métier, même corps que « ressource absente », événement `ACCESS_DENIED`. | `AccessMatrixTest` | Corrigé côté serveur ; contrat et mock : phases 2 à 5 |
+| 110 | Moyen | core : `WebApplicationExceptionMapper` | Un 403 levé par le serveur ou un cadre ne laissait aucune trace. | Événement `ACCESS_DENIED` ; audit impossible : 503. | `ExceptionMappersTest` | Corrigé |
+| 111 | Faible | `PostgresAuditStore`, V7 | Constat 55 : genèse à zéro d'une chaîne antérieure à V2. | `audit_chain_genesis()`. | `003_api_business_test.sql`, `ApiPostgresTest` | Corrigé |
+| 112 | Élevé | api | Le journal d'audit et les alertes d'api étaient en mémoire : perdus à chaque redémarrage. | Chaîne dans `audit_log` ; alertes inscrites dans la chaîne. | `ApiPostgresTest` | Corrigé |
+| 113 | Moyen | KEK | Le dossier (§8.2, §8.6) demande un credential store à mot de passe masqué. Ici : key-store PKCS#12, mot de passe dans un fichier 600, l'environnement de WildFly et `standalone.xml`, comme iam. | Écart gardé : un mot de passe masqué est réversible, la protection réelle est celle du compte `deploy`. | — | Ouvert, à valider |
+| 114 | Faible | ordre des étapes | La consigne voulait la KEK avant la migration. Le kid vient d'une séquence créée par V7. | Magasin, mot de passe et rôles SQL avant ; KEK juste après. Sans KEK, import et émission refusés. | — | Écart, à valider |
+| 115 | Moyen | KEK | La perte du serveur sans export des KEK rend tous les fichiers illisibles. Rien n'oblige à faire l'export. | Procédure écrite ; à faire après chaque `key-new`. | `exportAndRestore` | Procédure manuelle |
+| 116 | Moyen | sauvegardes | Base et fichiers chiffrés sont sauvegardés sur le même serveur. | À prévoir : copie hors serveur à rétention immuable. | — | Ouvert |
+| 117 | Moyen | conservation | Aucune suppression ni durée de conservation des images en v1. La loi organique tunisienne n° 2004-63 du 27 juillet 2004 (protection des données à caractère personnel) encadre la conservation. | Rien en v1, par décision. À définir avec le responsable du traitement : durée, suppression, preuve de la suppression. | — | Ouvert |
+| 118 | Moyen | alertes | Les fenêtres de comptage sont propres à une instance. Les événements écrits par une fonction SQL ou par iam ne passent pas par le moteur. | Phase 4b. | — | Ouvert |
+| 119 | Faible | audit | Pas de type d'événement pour l'annuaire, les protocoles et les relations d'échange. | Audités en `ROLE_CHANGE`, avec une ressource distincte. Un type dédié demande une migration. | `ApiAdminPostgresTest` | Écart assumé |
+| 120 | Moyen | iam : `CreateAccount` | Un compte peut cumuler administrateur et responsable sécurité : une seule personne peut agir et surveiller. | Phase 4a. | — | Ouvert |
+| 121 | Moyen | api : `DicomWriter` | Refuse d'écrire une copie non marquée : l'émission dégradée est impossible en l'état. | Phase 3a. | — | Ouvert |
+| 122 | Faible | contrat de la PWA | 12 motifs de vérification au contrat, 8 dans `VerificationReason`. | Contrat corrigé en phase 3b. | — | Ouvert |
+| 123 | Faible | stockage | Un arrêt brutal entre le fichier et la ligne en base laisse un fichier chiffré sans ligne. Les fichiers temporaires ne sont pas encore nettoyés au démarrage. | Nettoyage branché en phase 2 ; contrôle quotidien en phase 4b. | `EncryptedFileStoreTest.cleanTemporaries` | Ouvert |
+| 124 | Faible | annuaire | `recipient-add` ne vérifie pas que le compte destinataire a un rôle de réception. | Phase 3a. | — | Ouvert |
+| 125 | Moyen | réception | Une copie déposée ailleurs reste chiffrée sous la KEK de l'émetteur, que `TenantKeyProvider` refuse au destinataire. | À trancher en phase 3a : rechiffrer, ou lecture limitée à une réception enregistrée. | — | Ouvert |
+| 126 | Faible | mémoire | Tas de 2,5 Go, 4 traitements et 3 envois : valeurs calculées, pas mesurées. | Mesure avec des tailles réelles en phases 2 et 3. | — | Ouvert |
+
+### 16.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266 (265 avant), api 560 (531 avant ; 1 sauté, même raison), iam 206 |
+| Tests POSIX du stockage et du magasin des KEK, sous Linux (conteneur) | succès : 10 tests, 0 sauté |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 20 (nouveaux), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh` | succès : 116 et 71 contrôles |
+| `flyway-empty-db.sh`, `db-window-test.sh`, `check-migrations-immutable.sh main` | succès : 8 migrations sur base vide ; V1 à V6 inchangées |
+| `frontend/` : `lint`, `typecheck`, Vitest | succès : 141 tests (frontend inchangé) |
+| Playwright, mocks et build de production | succès : 17 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 6 scénarios ; KEK créée, exportée, restaurée dans un magasin vide ; tas et répertoire de données contrôlés |
+| ShellCheck (38 scripts), actionlint, gitleaks (fichiers modifiés) | 0 alerte |
+| CI GitHub, `prepare-api.sh`, `api-admin.sh` et copie des fichiers sur le vrai serveur | **non lancés** |
+
+Trouvé par ces vérifications et corrigé, dans les tests seulement : avec une grappe fournie par `MEDIMAGE_TEST_PG_URL`,
+`PostgresSupport` appliquait les migrations en superutilisateur (sans effet en CI, qui utilise Testcontainers) ; le test
+« écriture d'audit refusée » utilisait le compte d'api, qui a maintenant ce droit : il utilise un compte sans rôle.

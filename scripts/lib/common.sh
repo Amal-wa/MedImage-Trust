@@ -15,6 +15,12 @@ MIT_TLS_DIR="${MIT_BASE}/tls"
 MIT_SITES_DIR="${MIT_BASE}/sites"
 # Secrets et magasin de clés d'iam (prompt 13) : dossier 700, fichiers 600, hors dépôt.
 MIT_IAM_DIR="${MIT_BASE}/iam"
+# Magasin des KEK d'api (dossier 700, fichiers 600) et fichiers DICOM chiffrés (700), hors de releases/ et des sites.
+MIT_API_DIR="${MIT_BASE}/api"
+MIT_DATA_DIR="${MIT_BASE}/data"
+# Tas de WildFly, explicite : VM de 8 Go partagée avec PostgreSQL (shared_buffers 1 Go, cache du système).
+MIT_HEAP_MIN="${MIT_HEAP_MIN:-1g}"
+MIT_HEAP_MAX="${MIT_HEAP_MAX:-2560m}"
 
 # Contrôleur de gestion : toujours l'interface « management » locale (127.0.0.1:9990), jamais l'interface publique.
 MIT_CONTROLLER="${MIT_CONTROLLER:-127.0.0.1:9990}"
@@ -290,9 +296,10 @@ iam_host_properties() {
 # en-têtes de la PWA sur www (frontend/security/www-headers.<env>.cli : CSP, Referrer-Policy, Permissions-Policy, COOP,
 # CORP ; filtre existant mis à jour), add-api.cli deux fois (api-host pour api.<domaine>, puis iam-host pour iam.<domaine> : deux hôtes distincts),
 # cors.cli (valeurs CORS de la PWA sur api et iam), api-properties.cli, sources de données (dev : iam-datasources.cli ; prod : iam-datasources-prod.cli, mots de passe
-# dans le magasin d'identifiants Elytron de bootstrap-postgres.sh), iam-keys.cli, iam-properties.cli, rechargement.
+# dans le magasin d'identifiants Elytron de bootstrap-postgres.sh), api-keys.cli, iam-keys.cli, iam-properties.cli, rechargement.
 configure_wildfly() {
     local home="$1" env="$2" props iam_props tmpdir secret secrets=(keystore.pass) datasources=iam-datasources.cli
+    prepare_api
     if [[ "$env" == "dev" ]]; then
         secrets+=(db-api.pass db-iam.pass)
     else
@@ -308,6 +315,7 @@ configure_wildfly() {
         [[ -s "${MIT_IAM_DIR}/${secret}" ]] || { rm -rf "$tmpdir"; die "secret d'iam absent (${MIT_IAM_DIR}/${secret})"; }
     done
     printf 'iam.keystore.password=%s\n' "$(cat "${MIT_IAM_DIR}/keystore.pass")" >> "$props"
+    printf 'api.keystore.password=%s\n' "$(cat "${MIT_API_DIR}/keystore.pass")" >> "$props"
     if [[ "$env" == "dev" ]]; then
         {
             printf 'db.api.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-api.pass")"
@@ -345,7 +353,7 @@ configure_wildfly() {
     log "jboss-cli : cors.cli (origine https://www.$(domain_for "$env") seulement sur api et iam)"
     jboss_cli "$home" --file="${MIT_CLI_DIR}/cors.cli" --properties="$props" \
         || { rm -rf "$tmpdir"; die "échec de cors.cli"; }
-    for step in api-properties.cli ${datasources} iam-keys.cli iam-properties.cli; do
+    for step in api-properties.cli api-keys.cli ${datasources} iam-keys.cli iam-properties.cli; do
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
@@ -378,6 +386,62 @@ tune_standalone_conf() {
             log "attention : ports ${http_port}/${https_port} au lieu de 80/443 (essai local) ; redirection ou HSTS inactifs"
         fi
     fi
+    tune_api_conf "$1" > /dev/null
+}
+
+# Bloc d'api dans bin/standalone.conf de l'instance $1 : tas explicite et mot de passe du magasin des KEK (variable
+# MEDIMAGE_API_KEYSTORE_PASSWORD, fichier 600 hors dépôt). Bloc à part, réécrit s'il diffère : une instance installée
+# avant lui le reçoit aussi. Écrit « modifié » ou « inchangé » sur la sortie standard ; une modification ne prend effet
+# qu'au redémarrage.
+tune_api_conf() {
+    local conf="$1/bin/standalone.conf" begin='# >>> medimage-api' end='# <<< medimage-api' block current tmp
+    [[ -f "$conf" ]] || die "fichier introuvable : $conf"
+    [[ "$MIT_HEAP_MIN" =~ ^[1-9][0-9]*[mg]$ && "$MIT_HEAP_MAX" =~ ^[1-9][0-9]*[mg]$ ]] \
+        || die "MIT_HEAP_MIN et MIT_HEAP_MAX : nombre suivi de m ou g attendu"
+    # $JAVA_OPTS est écrit tel quel ; les dernières options -Xms et -Xmx l'emportent sur celles de WildFly.
+    # shellcheck disable=SC2016
+    block="$(
+        echo "$begin (scripts/lib/common.sh, tune_api_conf)"
+        printf 'JAVA_OPTS="$JAVA_OPTS -Xms%s -Xmx%s -XX:+ExitOnOutOfMemoryError"\n' "$MIT_HEAP_MIN" "$MIT_HEAP_MAX"
+        printf 'if [ -r "%s" ]; then . "%s"; fi\n' "${MIT_API_DIR}/api.env" "${MIT_API_DIR}/api.env"
+        echo "$end"
+    )"
+    current="$(sed -n "/^${begin}/,/^${end}/p" "$conf")"
+    if [[ "$current" == "$block" ]]; then
+        echo "inchangé"
+        return 0
+    fi
+    tmp="$(mktemp "${conf}.XXXXXX")"
+    { sed "/^${begin}/,/^${end}/d" "$conf"; printf '%s\n' "$block"; } > "$tmp"
+    chmod --reference="$conf" "$tmp"
+    mv -f "$tmp" "$conf"
+    echo "modifié"
+}
+
+# Prépare le magasin des KEK d'api et le répertoire de données, avant le démarrage et avant les migrations. Idempotent :
+# rien d'existant n'est remplacé. Aucune KEK ici : elle appartient à un établissement et porte un numéro (kid) tiré par
+# la base, donc créée après les migrations (scripts/prod/api-admin.sh key-new).
+prepare_api() {
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
+    mkdir -p "$MIT_API_DIR" "$MIT_DATA_DIR"
+    chmod 700 "$MIT_API_DIR" "$MIT_DATA_DIR"
+    if [[ ! -s "${MIT_API_DIR}/keystore.pass" ]]; then
+        [[ ! -e "${MIT_API_DIR}/api-keys.p12" ]] \
+            || die "magasin des KEK présent sans son mot de passe (${MIT_API_DIR}/keystore.pass) : ne rien recréer, voir docs/mise-en-production.md"
+        openssl rand -hex 24 > "${MIT_API_DIR}/keystore.pass"
+    fi
+    printf 'MEDIMAGE_API_KEYSTORE_PASSWORD=%s\nexport MEDIMAGE_API_KEYSTORE_PASSWORD\n' \
+        "$(cat "${MIT_API_DIR}/keystore.pass")" > "${MIT_API_DIR}/api.env"
+    chmod 600 "${MIT_API_DIR}"/*
+    umask "$old_umask"
+}
+
+# Vrai si l'instance $1 est prête pour api : magasin des KEK, répertoire de données et bloc de standalone.conf.
+api_prepared() {
+    [[ -s "${MIT_API_DIR}/keystore.pass" && -s "${MIT_API_DIR}/api.env" && -d "$MIT_DATA_DIR" ]] \
+        && grep -q '^# >>> medimage-api' "$1/bin/standalone.conf"
 }
 
 # Installe dans l'instance $1 le module org.postgresql (pilote JDBC des sources MedImageDS et MedImageIamDS) : jar de

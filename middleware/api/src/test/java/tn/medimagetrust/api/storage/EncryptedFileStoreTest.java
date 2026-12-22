@@ -1,0 +1,180 @@
+package tn.medimagetrust.api.storage;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tn.medimagetrust.crypto.CryptoService;
+import tn.medimagetrust.crypto.InMemoryKeyProvider;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@DisplayName("Fichiers chiffrés : rien en clair sur le disque, noms aléatoires, liés à leur identifiant, droits")
+class EncryptedFileStoreTest {
+
+    private static final byte[] DATA = "PATIENT-SYNTHETIQUE^NOM original.dcm DICM".getBytes(StandardCharsets.UTF_8);
+
+    @TempDir
+    Path temp;
+    private Path root;
+    private CryptoService crypto;
+
+    @BeforeEach
+    void prepare() throws IOException {
+        root = directory(temp.resolve("data"));
+        InMemoryKeyProvider keys = new InMemoryKeyProvider();
+        keys.registerNewKek(1);
+        keys.registerNewKek(2);
+        crypto = new CryptoService(keys);
+    }
+
+    private static boolean posix(Path p) {
+        return p.getFileSystem().supportedFileAttributeViews().contains("posix");
+    }
+
+    private static Path directory(Path p) throws IOException {
+        Files.createDirectories(p);
+        if (posix(p)) {
+            Files.setPosixFilePermissions(p, PosixFilePermissions.fromString("rwx------"));
+        }
+        return p;
+    }
+
+    private static EncryptedFileStore store(Path root) {
+        return new EncryptedFileStore(Map.of(EncryptedFileStore.ROOT_PROPERTY, root.toString())::get);
+    }
+
+    private List<Path> files() throws IOException {
+        try (Stream<Path> s = Files.walk(root)) {
+            return s.filter(Files::isRegularFile).toList();
+        }
+    }
+
+    @Test
+    @DisplayName("Écrit, relu à l'identique par une autre instance ; ni contenu, ni nom d'origine sur le disque")
+    void roundTrip() throws IOException {
+        UUID id = store(root).store(crypto, 1, DATA);
+        assertArrayEquals(DATA, store(root).read(crypto, 1, id));
+        List<Path> files = files();
+        assertEquals(1, files.size());
+        assertEquals("files/" + id.toString().substring(0, 2) + "/" + id,
+                root.relativize(files.getFirst()).toString().replace('\\', '/'));
+        String raw = Files.readString(files.getFirst(), StandardCharsets.ISO_8859_1);
+        for (String clear : List.of("PATIENT", "original", "DICM")) {
+            assertFalse(raw.contains(clear));
+        }
+        assertNotEquals(id, store(root).store(crypto, 1, DATA), "deux enregistrements, deux noms");
+    }
+
+    @Test
+    @DisplayName("Fichier modifié, renommé, d'un autre kid ou absent : même refus")
+    void sameRefusal() throws IOException {
+        EncryptedFileStore store = store(root);
+        UUID id = store.store(crypto, 1, DATA);
+        Path file = files().getFirst();
+        String expected = assertThrows(IllegalStateException.class,
+                () -> store.read(crypto, 1, UUID.randomUUID())).getMessage();
+        assertEquals(expected, assertThrows(IllegalStateException.class, () -> store.read(crypto, 2, id)).getMessage());
+
+        UUID other = UUID.fromString(id.toString().substring(0, 35) + (id.toString().endsWith("0") ? "1" : "0"));
+        Files.copy(file, file.resolveSibling(other.toString()));
+        assertEquals(expected, assertThrows(IllegalStateException.class,
+                () -> store.read(crypto, 1, other)).getMessage(), "fichier copié sous un autre nom");
+
+        byte[] sealed = Files.readAllBytes(file);
+        sealed[sealed.length / 2] ^= 1;
+        Files.write(file, sealed);
+        assertEquals(expected, assertThrows(IllegalStateException.class, () -> store.read(crypto, 1, id)).getMessage());
+        assertFalse(expected.contains(id.toString()));
+    }
+
+    @Test
+    @DisplayName("Suppression après un échec en base ; sans effet si le fichier n'existe pas")
+    void delete() throws IOException {
+        EncryptedFileStore store = store(root);
+        UUID id = store.store(crypto, 1, DATA);
+        store.delete(id);
+        store.delete(id);
+        assertTrue(files().isEmpty());
+    }
+
+    @Test
+    @DisplayName("Écriture impossible : refus, aucun reste")
+    void failedWriteLeavesNothing() throws IOException {
+        EncryptedFileStore store = store(root);
+        store.delete(store.store(crypto, 1, DATA));
+        // Un fichier à la place de chaque sous-dossier : toute création échoue.
+        Path files = root.resolve("files");
+        for (int i = 0; i < 256; i++) {
+            Path prefix = files.resolve(String.format("%02x", i));
+            Files.deleteIfExists(prefix);
+            Files.createFile(prefix);
+        }
+        assertThrows(IllegalStateException.class, () -> store.store(crypto, 1, DATA));
+        for (Path f : files()) {
+            assertEquals(0, Files.size(f));
+        }
+    }
+
+    @Test
+    @DisplayName("Nettoyage : vieux temporaires seulement ; fichiers complets et temporaires récents gardés")
+    void cleanTemporaries() throws IOException {
+        EncryptedFileStore store = store(root);
+        UUID id = store.store(crypto, 1, DATA);
+        Path complete = files().getFirst();
+        Path old = Files.createFile(complete.resolveSibling(UUID.randomUUID() + ".part"));
+        Path recent = Files.createFile(complete.resolveSibling(UUID.randomUUID() + ".part"));
+        Instant now = Instant.now();
+        Files.setLastModifiedTime(old, FileTime.from(now.minusSeconds(7200)));
+        Files.setLastModifiedTime(complete, FileTime.from(now.minusSeconds(7200)));
+        assertEquals(1, store.cleanTemporaries(now));
+        assertTrue(Files.exists(recent));
+        assertArrayEquals(DATA, store.read(crypto, 1, id));
+    }
+
+    @Test
+    @DisplayName("Racine refusée : non configurée, relative, absente, dossier de version ou publié")
+    void refusedRoots() throws IOException {
+        assertThrows(IllegalStateException.class, () -> new EncryptedFileStore(n -> null).store(crypto, 1, DATA));
+        assertThrows(IllegalStateException.class, () -> store(Path.of("data")).store(crypto, 1, DATA));
+        assertThrows(IllegalStateException.class, () -> store(temp.resolve("absent")).store(crypto, 1, DATA));
+        for (String name : List.of("releases/x/data", "sites/www", "deployments")) {
+            Path refused = directory(temp.resolve(name));
+            assertThrows(IllegalStateException.class, () -> store(refused).store(crypto, 1, DATA), name);
+        }
+    }
+
+    @Test
+    @DisplayName("POSIX : 700 et 600 ; racine ouverte au groupe ou lien symbolique refusés")
+    void permissions() throws IOException {
+        Assumptions.assumeTrue(posix(root), "droits POSIX absents (Windows) : vérifié par la CI sous Linux");
+        store(root).store(crypto, 1, DATA);
+        Path file = files().getFirst();
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+        for (Path d : List.of(file.getParent(), file.getParent().getParent())) {
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(d)));
+        }
+        Path link = Files.createSymbolicLink(temp.resolve("lien"), root);
+        assertThrows(IllegalStateException.class, () -> store(link).store(crypto, 1, DATA));
+        Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwxr-x---"));
+        assertThrows(IllegalStateException.class, () -> store(root).store(crypto, 1, DATA));
+    }
+}

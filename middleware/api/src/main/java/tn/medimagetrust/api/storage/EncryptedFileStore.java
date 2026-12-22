@@ -1,0 +1,239 @@
+package tn.medimagetrust.api.storage;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import tn.medimagetrust.common.log.SafeLog;
+import tn.medimagetrust.crypto.CryptoService;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.EnumSet;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+
+/**
+ * Fichiers DICOM au repos (dossier v2.4, §8.2) : un fichier chiffré par objet, dans le répertoire de données
+ * ({@value #ROOT_PROPERTY}, {@code /opt/medimage/data} en production), hors de {@code releases/} et des sites publiés.
+ *
+ * <ul>
+ *   <li>Contenu : {@code nonce(12) ‖ chiffré ‖ étiquette(16)} de {@link CryptoService#encryptFile}, clé propre au
+ *       fichier, liée à son identifiant et au kid : un fichier déplacé ou renommé ne se déchiffre pas.</li>
+ *   <li>Nom : {@code files/<2 caractères>/<UUID aléatoire>}. Aucun nom d'origine, aucune métadonnée, aucun tenant
+ *       sur le disque ; le lien avec l'image est en base seulement.</li>
+ *   <li>Droits : répertoires 700, fichiers 600. Racine ouverte au groupe ou aux autres, lien symbolique, dossier
+ *       publié ou de version : refus.</li>
+ *   <li>Écriture : fichier temporaire, synchronisation, renommage atomique. Un fichier visible est complet.</li>
+ * </ul>
+ *
+ * <p>Ordre attendu de l'appelant : fichier d'abord, ligne en base ensuite, {@link #delete} si la transaction échoue.
+ * Messages fixes : ni chemin ni identifiant.</p>
+ */
+@ApplicationScoped
+public class EncryptedFileStore {
+
+    /** Propriété système : racine du répertoire de données. */
+    public static final String ROOT_PROPERTY = "medimage.data.path";
+    /** Âge au-delà duquel un fichier temporaire est un reste d'arrêt brutal. */
+    static final Duration STALE = Duration.ofHours(1);
+
+    private static final Set<String> FORBIDDEN_PARENTS = Set.of("releases", "current", "previous", "sites", "deployments");
+    private static final String TMP = ".part";
+
+    private final Function<String, String> properties;
+    private volatile Path files;
+
+    /** Bean CDI : propriétés système du processus. */
+    public EncryptedFileStore() {
+        this(System::getProperty);
+    }
+
+    /** Source de configuration donnée (tests). */
+    public EncryptedFileStore(Function<String, String> properties) {
+        this.properties = properties;
+    }
+
+    /**
+     * Chiffre et enregistre un fichier.
+     *
+     * @return identifiant aléatoire du fichier, à garder en base avec le kid
+     * @throws IllegalStateException répertoire refusé ou écriture impossible ; aucun fichier ne reste
+     */
+    public UUID store(CryptoService crypto, int kid, byte[] data) {
+        Path root = files();
+        UUID id = UUID.randomUUID();
+        byte[] sealed = crypto.encryptFile(kid, bytes(id), data);
+        Path target = path(root, id);
+        Path part = target.resolveSibling(id + TMP);
+        try {
+            createDirectory(target.getParent());
+            try (FileChannel out = FileChannel.open(part, Set.of(StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), attributes(root, "rw-------"))) {
+                ByteBuffer buffer = ByteBuffer.wrap(sealed);
+                while (buffer.hasRemaining()) {
+                    out.write(buffer);
+                }
+                out.force(true);
+            }
+            Files.move(part, target, StandardCopyOption.ATOMIC_MOVE);
+            syncDirectory(target.getParent());
+            return id;
+        } catch (IOException e) {
+            deleteQuietly(part);
+            deleteQuietly(target);
+            SafeLog.warn("Écriture d'un fichier chiffré en échec ({0})", e.getClass().getSimpleName());
+            throw new IllegalStateException("Écriture du fichier chiffré impossible");
+        }
+    }
+
+    /**
+     * Lit et déchiffre un fichier.
+     *
+     * @throws IllegalStateException fichier absent, illisible, modifié ou d'un autre identifiant : même message
+     */
+    public byte[] read(CryptoService crypto, int kid, UUID id) {
+        Path file = path(files(), id);
+        try {
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                throw new NoSuchFileException("fichier");
+            }
+            return crypto.decryptFile(kid, bytes(id), Files.readAllBytes(file));
+        } catch (IOException | IllegalArgumentException e) {
+            SafeLog.warn("Lecture d'un fichier chiffré en échec ({0})", e.getClass().getSimpleName());
+            throw new IllegalStateException("Fichier chiffré illisible");
+        }
+    }
+
+    /** Supprime un fichier écrit dont l'enregistrement en base a échoué. Sans effet s'il n'existe pas. */
+    public void delete(UUID id) {
+        deleteQuietly(path(files(), id));
+    }
+
+    /**
+     * Supprime les fichiers temporaires laissés par un arrêt brutal (plus vieux qu'une heure). Les fichiers complets
+     * ne sont jamais touchés.
+     *
+     * @return nombre de fichiers supprimés
+     */
+    public int cleanTemporaries(Instant now) {
+        int deleted = 0;
+        try (DirectoryStream<Path> prefixes = Files.newDirectoryStream(files(), "[0-9a-f][0-9a-f]")) {
+            for (Path prefix : prefixes) {
+                try (DirectoryStream<Path> parts = Files.newDirectoryStream(prefix, "*" + TMP)) {
+                    for (Path part : parts) {
+                        if (Files.getLastModifiedTime(part, LinkOption.NOFOLLOW_LINKS).toInstant()
+                                .isBefore(now.minus(STALE)) && Files.deleteIfExists(part)) {
+                            deleted++;
+                        }
+                    }
+                }
+            }
+        } catch (IOException e) {
+            SafeLog.warn("Nettoyage des fichiers temporaires incomplet ({0})", e.getClass().getSimpleName());
+        }
+        return deleted;
+    }
+
+    /** Racine vérifiée une fois par processus, à la première utilisation. */
+    private Path files() {
+        Path f = files;
+        if (f == null) {
+            String configured = properties.apply(ROOT_PROPERTY);
+            if (configured == null || configured.isBlank()) {
+                throw new IllegalStateException("Répertoire de données non configuré (" + ROOT_PROPERTY + ")");
+            }
+            try {
+                f = open(Path.of(configured));
+            } catch (IOException e) {
+                throw new IllegalStateException("Répertoire de données absent ou inaccessible");
+            }
+            files = f;
+        }
+        return f;
+    }
+
+    private static Path open(Path configured) throws IOException {
+        if (!configured.isAbsolute() || Files.isSymbolicLink(configured) || !Files.isDirectory(configured)) {
+            throw new IllegalStateException("Répertoire de données refusé : chemin absolu d'un vrai répertoire attendu");
+        }
+        Path root = configured.toRealPath();
+        for (Path name : root) {
+            if (FORBIDDEN_PARENTS.contains(name.toString())) {
+                throw new IllegalStateException("Répertoire de données refusé : dossier de version ou dossier publié");
+            }
+        }
+        requireOwnerOnly(root);
+        Path files = root.resolve("files");
+        createDirectory(files);
+        if (Files.isSymbolicLink(files)) {
+            throw new IllegalStateException("Répertoire de données refusé : lien symbolique");
+        }
+        requireOwnerOnly(files);
+        return files;
+    }
+
+    private static void requireOwnerOnly(Path directory) throws IOException {
+        if (posix(directory)) {
+            Set<PosixFilePermission> open = EnumSet.copyOf(Files.getPosixFilePermissions(directory));
+            open.removeAll(PosixFilePermissions.fromString("rwx------"));
+            if (!open.isEmpty()) {
+                throw new IllegalStateException("Répertoire de données refusé : ouvert au groupe ou aux autres (700 attendu)");
+            }
+        }
+    }
+
+    private static void createDirectory(Path directory) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectories(directory, attributes(directory.getParent(), "rwx------"));
+        }
+    }
+
+    private static FileAttribute<?>[] attributes(Path existing, String mode) {
+        return posix(existing)
+                ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(mode))}
+                : new FileAttribute<?>[0];
+    }
+
+    private static boolean posix(Path path) {
+        return path.getFileSystem().supportedFileAttributeViews().contains("posix");
+    }
+
+    /** Rend le renommage durable (POSIX ; un répertoire ne s'ouvre pas comme un fichier sous Windows). */
+    private static void syncDirectory(Path directory) throws IOException {
+        if (posix(directory)) {
+            try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+                channel.force(true);
+            }
+        }
+    }
+
+    private static Path path(Path root, UUID id) {
+        String name = Objects.requireNonNull(id, "identifiant").toString();
+        return root.resolve(name.substring(0, 2)).resolve(name);
+    }
+
+    private static byte[] bytes(UUID id) {
+        return ByteBuffer.allocate(16).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).array();
+    }
+
+    private static void deleteQuietly(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            SafeLog.warn("Suppression d'un fichier de données en échec ({0})", e.getClass().getSimpleName());
+        }
+    }
+}

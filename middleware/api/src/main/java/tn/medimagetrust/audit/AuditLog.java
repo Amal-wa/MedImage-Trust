@@ -18,8 +18,6 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class AuditLog {
 
-    private static final int MAX_ATTEMPTS = 3;
-
     private final AuditStore store;
     private final AlertEngine engine;
     private final AlertSink sink;
@@ -56,19 +54,7 @@ public final class AuditLog {
     }
 
     private synchronized AuditEntry write(AuditEvent event) {
-        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-            Optional<AuditEntry> head = store.head();
-            long seq = head.map(h -> h.seq() + 1).orElse(1L);
-            byte[] prev = head.map(AuditEntry::entryHash).orElseGet(store::genesis);
-            AuditEntry entry = AuditChain.build(seq, event, prev);
-            try {
-                store.append(entry);
-                return entry;
-            } catch (AuditConflictException conflict) {
-                // un autre nœud a écrit entre-temps : relire la tête et recommencer
-            }
-        }
-        throw new AuditException("Journal indisponible : conflits d'écriture répétés");
+        return store.appendNext(event);
     }
 
     private void deliver(Alert alert) {

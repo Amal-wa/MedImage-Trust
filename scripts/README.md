@@ -42,7 +42,10 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `prod/add-account.sh --tenant <uuid> --login <id> --etab <code> --roles <rôles>` | prod, en deploy, dans un terminal : compte ajouté à un tenant existant (`CreateAccount --tenant`), mêmes règles que `create-first-admin.sh` ; refus précis (format, rôle, tenant inconnu ou suspendu, identifiant pris) |
 | `prod/disable-account.sh --tenant <uuid> --login <id> [--enable]` | prod, en deploy, dans un terminal : compte désactivé (connexion, échange, rafraîchissement, ré-authentification refusés ; famille présentée révoquée) ou réactivé ; audit `ACCOUNT_ADMIN` d'abord (`AccountAdmin`) |
 | `prod/reset-mfa.sh --tenant <uuid> --login <id>` | prod, en deploy, dans un terminal : nouveau secret TOTP en attente et 10 nouveaux codes de secours, affichés une fois ; audit `ACCOUNT_ADMIN` (`mfa_reset`) |
-| `lib/iam-tool.sh` | chargé par les quatre scripts de comptes : contrôles communs (deploy, terminal, version active, base à jour) et lancement de l'outil Java d'iam |
+| `prod/prepare-api.sh` | prod, en deploy, avant le premier déploiement qui apporte V7 et V8, idempotent : magasin des KEK (dossier, mot de passe, Elytron), répertoire de données, tas mémoire explicite ; redémarre WildFly si quelque chose a changé |
+| `prod/api-admin.sh <commande>` | prod, en deploy, dans un terminal : établissement émetteur, KEK (`key-new`, `keys`, `key-export`, `key-restore`), émission dégradée, relations d'échange, annuaire, protocoles, habilitations (`ApiAdmin`) ; audit d'abord ; `--help` |
+| `wildfly/api-keys.cli` | magasin Elytron `medimage-api-keys`, propriétés `medimage.api.keystore.path` et `medimage.data.path` |
+| `lib/tool.sh`, `lib/iam-tool.sh`, `lib/api-tool.sh` | contrôles communs (deploy, terminal, version active, base à jour) et lancement des outils Java d'iam et d'api |
 | `lib/db.sh` | migrations des bases par l'outil `db-migrate` (module Maven `middleware/db`, livré avec chaque version, lancé par le java du serveur ou du runner) : `validate`, `migrate`, `info`, aucune commande `clean` ; configuration `middleware/db/flyway.conf`, connexion par fichier (600), jamais en argument |
 | `ci/check-migrations-immutable.sh <référence>` | CI : migrations publiées inchangées, noms, versions uniques et croissantes |
 | `ci/flyway-empty-db.sh <base>` | CI : outil de migration sur une base vide (validate, migrate, second migrate sans effet, validate, info, clean refusé) ; outil construit d'abord (`mvn -pl db package`) |
@@ -88,12 +91,13 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
    des comptes de base (aléatoires en dev ; aucun en prod : `prod/bootstrap-postgres.sh` les met dans le magasin
    d'identifiants Elytron), `iam.env`
    lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
-   `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ;
+   `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ; prépare api : `$MIT_BASE/api`
+   (mot de passe du magasin des KEK, `api.env`), `$MIT_BASE/data` (700), tas `-Xms1g -Xmx2560m` ;
 5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin), `hsts.cli`,
    les en-têtes de la PWA sur www (`frontend/security/www-headers.<env>.cli` ; prod : `@MIT_DOMAIN@` remplacé par
    `MIT_DOMAIN` ; un filtre existant reçoit la valeur courante), `add-api.cli` (hôtes api et iam), `cors.cli`
    (origine `https://www.<domaine>` seulement sur api et iam, `repr-digest` autorisé, en-têtes exposés),
-   `api-properties.cli`, `iam-datasources.cli` (prod :
+   `api-properties.cli`, `api-keys.cli`, `iam-datasources.cli` (prod :
    `iam-datasources-prod.cli`), `iam-keys.cli`,
    `iam-properties.cli`, et recharge ;
 6. prod : arrête l'instance lancée par `nohup` et confie WildFly au service systemd `medimage-wildfly` (créé par
@@ -213,7 +217,7 @@ clé d'hôte ; secrets et variables GitHub ; premier `install-wildfly.sh prod` ;
 ## Limites connues
 
 - Le mot de passe du magasin TLS est généré par `install-wildfly.sh` (`/opt/medimage/tls/keystore.pass`, mode 600) et
-  écrit en clair dans `standalone.xml` par la référence d'identifiant Elytron. Amélioration possible : un credential
-  store Elytron, comme pour la KEK.
+  écrit en clair dans `standalone.xml` par la référence d'identifiant Elytron. Même limite pour les magasins d'iam et
+  des KEK (`middleware/api/docs/stockage.md`). Amélioration possible : un credential store Elytron.
 - `default-host.cli` (script fourni) n'est pas idempotent : `install-wildfly.sh` part toujours d'une installation neuve.
 - WildFly est lancé par `nohup` (runner, poste de dev) ; en prod, par le service systemd `medimage-wildfly`.

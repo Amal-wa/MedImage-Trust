@@ -8,6 +8,9 @@
 #   tools.sh account <fichier> <options de CreateAccount…>
 #       compte de test créé par l'outil réel CreateAccount, dans un terminal (« script ») : mot de passe tiré ici,
 #       saisi deux fois sans écho ; sortie gardée dans /opt/medimage/e2e/<fichier>.out (600), jamais affichée ;
+#   tools.sh keys <tenant>
+#       établissement émetteur, KEK, export et contrôle par l'outil réel ApiAdmin (api), dans un terminal ; la phrase de
+#       passe de l'export est tirée ici ; aucune sortie secrète ;
 #   tools.sh secrets
 #       JSON des comptes (tenant, identifiant, mot de passe, secret TOTP, codes de secours) sur la sortie standard,
 #       pour run.sh, qui l'écrit hors du dépôt (600). Rien de tout cela n'est commité ni journalisé.
@@ -25,16 +28,34 @@ URL="$(read_prop "${MIT_CLI_DIR}/dev.properties" db.url)"
 mkdir -p "$E2E_DIR"
 chmod 700 "$E2E_DIR"
 
-# Classes d'iam (WAR extrait une fois), bibliothèques de l'outil et pilote PostgreSQL du module WildFly.
+# Classes du module $1 (WAR extrait une fois), bibliothèques des outils et pilote PostgreSQL du module WildFly.
 classpath() {
-    local version jdbc
+    local module="$1" version jdbc
     version="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_JDBC_VERSION)"
     jdbc="$(ls "${MIT_BASE}"/wildfly-*/modules/org/postgresql/main/postgresql-"${version}".jar)"
-    if [[ ! -d "${E2E_DIR}/war/WEB-INF/classes" ]]; then
-        mkdir -p "${E2E_DIR}/war"
-        (cd "${E2E_DIR}/war" && "${JAVA_HOME}/bin/jar" xf /repo/middleware/iam/target/iam-1.0.war WEB-INF/classes WEB-INF/lib)
+    if [[ ! -d "${E2E_DIR}/${module}/WEB-INF/classes" ]]; then
+        mkdir -p "${E2E_DIR}/${module}"
+        (cd "${E2E_DIR}/${module}" \
+            && "${JAVA_HOME}/bin/jar" xf "/repo/middleware/${module}/target/${module}-1.0.war" WEB-INF/classes WEB-INF/lib)
     fi
-    printf '%s' "${E2E_DIR}/war/WEB-INF/classes:${E2E_DIR}/war/WEB-INF/lib/*:/repo/middleware/iam/target/cli-lib/*:${jdbc}"
+    printf '%s' "${E2E_DIR}/${module}/WEB-INF/classes:${E2E_DIR}/${module}/WEB-INF/lib/*:/repo/middleware/iam/target/cli-lib/*:${jdbc}"
+}
+
+# Lance ApiAdmin dans un terminal ; $1 : lignes saisies au clavier (phrase de passe), puis les arguments de l'outil.
+api_admin() {
+    local typed="$1" cp_ command arg status=0 out="${E2E_DIR}/api-admin.log"
+    shift
+    cp_="$(classpath api)"
+    command="stty -echo; MEDIMAGE_API_KEYSTORE_PASSWORD=\$(cat ${MIT_API_DIR}/keystore.pass) ${JAVA_HOME}/bin/java"
+    command+=" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dmedimage.api.keystore.path=${MIT_API_DIR}/api-keys.p12 -cp '${cp_}' tn.medimagetrust.api.cli.ApiAdmin"
+    for arg in "$@"; do
+        [[ "$arg" =~ ^[A-Za-z0-9._:,/\ -]+$ ]] || die "argument refusé : $arg"
+        command+=" '${arg}'"
+    done
+    command+=" --jdbc-url ${URL} --db-user medimage_admin --db-password-file ${MIT_IAM_DIR}/db-admin.pass"
+    { sleep 4; if [[ -n "$typed" ]]; then cat "$typed"; sleep 1; cat "$typed"; fi; } \
+        | (umask 077 && script -qefc "$command" /dev/null > "$out") || status=$?
+    (( status == 0 )) || { tail -n 5 "$out" >&2; die "ApiAdmin $1 : code ${status}"; }
 }
 
 case "${1:-}" in
@@ -57,7 +78,7 @@ case "${1:-}" in
         pass="${E2E_DIR}/${name}.pass"
         # Mot de passe de test tiré à chaque lancement (24 caractères hexadécimaux, préfixe pour la règle de longueur).
         (umask 077 && printf 'E2e-%s\n' "$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$pass")
-        cp_="$(classpath)"
+        cp_="$(classpath iam)"
         command="stty -echo; MEDIMAGE_IAM_KEYSTORE_PASSWORD=\$(cat ${MIT_IAM_DIR}/keystore.pass) ${JAVA_HOME}/bin/java"
         command+=" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dmedimage.iam.keystore.path=${MIT_IAM_DIR}/iam-keys.p12 -cp '${cp_}' tn.medimagetrust.iam.cli.CreateAccount"
         command+=" --jdbc-url ${URL} --db-user medimage_admin --db-password-file ${MIT_IAM_DIR}/db-admin.pass"
@@ -72,6 +93,22 @@ case "${1:-}" in
         (( status == 0 )) || { sed -n '/Compte créé\|Tenant\|refus\|Usage\|Erreur\|Exception/p' "${E2E_DIR}/${name}.out" | head -5 >&2; die "CreateAccount : code ${status}"; }
         grep -q '^otpauth://\|  otpauth://' "${E2E_DIR}/${name}.out" || die "CreateAccount : aucune URI otpauth"
         log "OK : compte de test « ${name} » créé par CreateAccount"
+        ;;
+    keys)
+        tenant="${2:?tenant}"
+        [[ "$tenant" =~ ^[0-9a-f-]{36}$ ]] || die "tenant refusé"
+        phrase="${E2E_DIR}/export.phrase"
+        (umask 077 && printf '%s\n' "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$phrase")
+        api_admin "" issuer --tenant "$tenant" --label "Hopital E2E 1"
+        api_admin "" key-new --tenant "$tenant"
+        api_admin "$phrase" key-export --file "${E2E_DIR}/export.kek"
+        # Restauration dans un magasin vide : même contrôle que sur un serveur neuf.
+        mv "${MIT_API_DIR}/api-keys.p12" "${E2E_DIR}/api-keys.avant"
+        api_admin "$phrase" key-restore --file "${E2E_DIR}/export.kek"
+        api_admin "" keys --tenant "$tenant"
+        [[ "$(stat -c %a "${MIT_API_DIR}/api-keys.p12")" == "600" ]] || die "magasin des KEK : 600 attendu"
+        rm -f "$phrase" "${E2E_DIR}/export.kek" "${E2E_DIR}/api-keys.avant"
+        log "OK : KEK créée, exportée, restaurée dans un magasin vide et contrôlée (ApiAdmin)"
         ;;
     secrets)
         first=1
@@ -91,6 +128,6 @@ case "${1:-}" in
         printf '}\n'
         ;;
     *)
-        die "usage : $0 <migrate|account|secrets>"
+        die "usage : $0 <migrate|account|keys|secrets>"
         ;;
 esac

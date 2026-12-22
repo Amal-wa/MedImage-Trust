@@ -79,6 +79,9 @@ up() {
     in_tools account e2e-autre --create-tenant "Hopital E2E 2" --login e2e-autre --etab E2E-2 --roles clinicien
     t2="$(tenant_of e2e-autre)"
     [[ -n "$t2" ]] || die "tenant du second compte introuvable"
+    log "KEK de l'établissement 1 (ApiAdmin)"
+    in_tools keys "$t1"
+    in_wildfly check-api
     log "déploiement d'api, d'iam et de la PWA"
     printf '[{"id":"%s","libelle":"Hopital E2E 1"},{"id":"%s","libelle":"Hopital E2E 2"}]\n' "$t1" "$t2" \
         | in_wildfly publish

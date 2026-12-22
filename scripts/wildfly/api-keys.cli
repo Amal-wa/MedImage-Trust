@@ -1,0 +1,23 @@
+# KEK d'api dans Elytron et répertoire de données : ressource key-store PKCS#12 (alias mit-kek-<kid>, une KEK de 256
+# bits par kid) et propriétés système lues par tn.medimagetrust.api.keys.KekStore et api.storage.EncryptedFileStore.
+#
+# Même modèle qu'iam-keys.cli, avec un autre fichier et un autre mot de passe : les clés d'iam et les KEK d'api ne se
+# lisent pas l'une avec l'autre. Le fichier peut manquer : la première KEK est créée après les migrations par
+# scripts/prod/api-admin.sh key-new. D'ici là, toute opération qui a besoin d'une KEK est refusée (échec fermé).
+#
+# Propriétés : api.keystore.path et medimage.data.path (<env>.properties), api.keystore.password (fichier temporaire
+# créé à partir de $MIT_BASE/api/keystore.pass, jamais dans le dépôt). api lit le même mot de passe dans la variable
+# d'environnement MEDIMAGE_API_KEYSTORE_PASSWORD (posée par bin/standalone.conf).
+set apiKsPath=`:resolve-expression(expression="${api.keystore.path}")`
+set apiKsPass=`:resolve-expression(expression="${api.keystore.password}")`
+set dataPath=`:resolve-expression(expression="${medimage.data.path}")`
+if (outcome != success) of /subsystem=elytron/key-store=medimage-api-keys:read-resource
+    echo ">>> api : magasin de KEK Elytron medimage-api-keys"
+    batch
+    /subsystem=elytron/key-store=medimage-api-keys:add(path=$apiKsPath,type=PKCS12,required=false,credential-reference={clear-text=$apiKsPass})
+    /system-property=medimage.api.keystore.path:add(value=$apiKsPath)
+    /system-property=medimage.data.path:add(value=$dataPath)
+    run-batch
+else
+    echo ">>> api : magasin medimage-api-keys déjà présent"
+end-if

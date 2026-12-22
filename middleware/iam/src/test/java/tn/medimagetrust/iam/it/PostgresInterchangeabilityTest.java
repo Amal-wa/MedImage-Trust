@@ -10,6 +10,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.AuthenticationFilter;
 import tn.medimagetrust.common.security.FingerprintCookie;

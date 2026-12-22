@@ -24,7 +24,7 @@ tn.medimagetrust.iam
 ├── throttle/   ThrottlePolicy, ThrottleStore (compteurs en base : IP, identifiants inconnus), ClientAddress
 ├── keys/       SigningKeyProvider, KeySchedule (publication puis activation), LocalKeyProvider, LocalKeySchedule
 │               (clés symétriques v4.local), KeyStoreSigningKeyProvider (PKCS#12)
-├── data/       IamPersistence (unité iam hors serveur : CLI, tests), NoJsonFormatMapper
+├── data/       IamPersistence (unité iam hors serveur : CLI, tests ; réglages communs : core, LocalPersistence)
 ├── store/      Account (tenant compris), IamStore ; data/ : entités (@TenantId), TenantEntity (registre),
 │               IamRepository (Jakarta Data), RepositoryIamStore,
 │               RepositoryThrottleStore (login_throttle)
@@ -466,7 +466,7 @@ au niveau des lignes (`ENABLE` + `FORCE`), fonction `iam_purge_expired()` (`SECU
 Deux sortes de rôles. Les rôles de groupe (`NOLOGIN`) portent les droits ; ils sont créés par les migrations et
 listés dans `middleware/db/roles.conf`. Les comptes de connexion (`LOGIN`) n'ont aucun droit propre : ils héritent
 d'un ou deux groupes. `roles.conf` est la seule liste ; `scripts/prod/bootstrap-postgres.sh` (serveur) et
-`PostgresSupport` (tests) la lisent.
+`PostgresSupport` (tests, module `db`) la lisent.
 
 | Rôle | Sorte | Droits |
 |---|---|---|
@@ -616,7 +616,7 @@ sécurité au niveau des lignes, identifiant unique par tenant, purge par tenant
   une adresse donnée (c'est une pseudonymisation, pas une anonymisation) ; la purge limite la durée de conservation
   (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas tournée : la changer remettrait les compteurs à zéro.
 - L'alerte au 20e échec en 1 h (A1B) est calculée par le moteur d'alertes d'api, en mémoire : les échecs écrits par
-  iam dans `audit_log` ne l'alimentent pas encore (persistance de la chaîne d'api au prompt 14).
+  iam dans `audit_log` ne l'alimentent pas encore (chaîne d'api persistante depuis V7 ; comptage commun : phase 4b).
 - Pas de page de connexion : la PWA (ou une page d'iam à venir) poste vers `/oauth/authorize`, avec `tenant` et le
   mot de passe tel que saisi (revue de la PWA, F-M3 reporté).
 - Multi-tenant **non vérifié sur un serveur réel** : `@TenantId` avec `StatelessSession` et le réglage

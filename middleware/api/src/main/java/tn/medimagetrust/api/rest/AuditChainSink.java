@@ -1,11 +1,12 @@
 package tn.medimagetrust.api.rest;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tn.medimagetrust.api.data.ApiPersistence;
+import tn.medimagetrust.api.data.PostgresAuditStore;
 import tn.medimagetrust.audit.AlertEngine;
 import tn.medimagetrust.audit.AuditLog;
 import tn.medimagetrust.audit.EventType;
-import tn.medimagetrust.audit.InMemoryAlertSink;
-import tn.medimagetrust.audit.InMemoryAuditStore;
 import tn.medimagetrust.audit.Result;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditChainFormat;
@@ -48,9 +49,9 @@ import java.util.function.Function;
  * tenant, de sorte que la chaîne d'un établissement se vérifie seule. Les événements de la plateforme (jeton refusé
  * avant d'en connaître le tenant, rotation des clés) vont dans la chaîne du tenant plateforme.</p>
  *
- * <p><b>Écart connu.</b> La chaîne est encore en mémoire ({@link InMemoryAuditStore}) et les alertes restent dans un
- * {@link InMemoryAlertSink} : la persistance (PostgreSQL, table {@code audit_log} à colonne {@code tenant_id} et
- * sécurité au niveau des lignes) et la livraison des alertes viennent au prompt 14.</p>
+ * <p><b>Persistance.</b> En production, la chaîne est la table {@code audit_log} ({@link PostgresAuditStore}), la même
+ * que celle d'iam. Les alertes sont inscrites dans la chaîne ({@code ALERT_RAISED}) et signalées dans le journal du
+ * serveur ({@link AlertLog}). Les fenêtres de comptage du moteur d'alertes restent propres à une instance.</p>
  *
  * <p>Une écriture impossible lève l'exception de {@link AuditLog} : l'appelant refuse l'opération (échec fermé).</p>
  */
@@ -60,10 +61,13 @@ public class AuditChainSink implements AuditSink {
     private final Function<UUID, AuditLog> factory;
     private final Map<UUID, AuditLog> logs = new ConcurrentHashMap<>();
 
-    /** Bean CDI : une chaîne en mémoire par tenant (écart, persistance au prompt 14), alertes communes. */
+    @Inject
+    ApiPersistence persistence;
+
+    /** Bean CDI : la chaîne de chaque tenant dans PostgreSQL. */
     public AuditChainSink() {
-        InMemoryAlertSink alerts = new InMemoryAlertSink();
-        this.factory = tenant -> new AuditLog(new InMemoryAuditStore(tenant), new AlertEngine(), alerts);
+        this.factory = tenant -> new AuditLog(new PostgresAuditStore(persistence.sessions(), tenant), new AlertEngine(),
+                new AlertLog());
     }
 
     /** Chaînes données (tests) : {@code factory} fournit la chaîne d'un tenant, appelée une fois par tenant. */

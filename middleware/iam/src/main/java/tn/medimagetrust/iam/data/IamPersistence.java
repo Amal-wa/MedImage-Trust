@@ -1,8 +1,8 @@
 package tn.medimagetrust.iam.data;
 
 import jakarta.persistence.EntityManagerFactory;
-import jakarta.persistence.PersistenceUnitTransactionType;
 import org.hibernate.jpa.HibernatePersistenceConfiguration;
+import tn.medimagetrust.common.data.LocalPersistence;
 import tn.medimagetrust.common.security.data.RevokedToken;
 import tn.medimagetrust.iam.audit.data.AuditLogEntry;
 import tn.medimagetrust.iam.store.data.AccountEntity;
@@ -10,10 +10,8 @@ import tn.medimagetrust.iam.store.data.LoginThrottleEntity;
 import tn.medimagetrust.iam.store.data.RecoveryCodeEntity;
 import tn.medimagetrust.iam.store.data.TenantEntity;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Définition de l'unité de persistance {@code iam} hors serveur (outil CLI de création de compte, tests) : mêmes
@@ -35,25 +33,10 @@ public final class IamPersistence {
     /** Entités de l'unité {@code revocation} (lecture seule, api et iam). */
     public static final List<Class<?>> REVOCATION_ENTITIES = List.of(RevokedToken.class);
 
-    /**
-     * Réglages communs aux unités {@code iam} et {@code revocation} (api et iam) : dialecte PostgreSQL 18 déclaré,
-     * aucune connexion au démarrage (un déploiement sans base réussit, la première requête échoue), aucune action sur
-     * le schéma.
-     */
-    public static final Map<String, String> PROPERTIES = properties();
+    /** Réglages communs aux unités {@code iam} et {@code revocation} ({@link LocalPersistence#PROPERTIES}). */
+    public static final Map<String, String> PROPERTIES = LocalPersistence.PROPERTIES;
 
     private IamPersistence() {
-    }
-
-    private static Map<String, String> properties() {
-        Map<String, String> p = new LinkedHashMap<>();
-        p.put("hibernate.dialect", "org.hibernate.dialect.PostgreSQLDialect");
-        p.put("jakarta.persistence.database-product-name", "PostgreSQL");
-        p.put("jakarta.persistence.database-major-version", "18");
-        p.put("hibernate.boot.allow_jdbc_metadata_access", "false");
-        p.put("jakarta.persistence.schema-generation.database.action", "none");
-        p.put("hibernate.hbm2ddl.auto", "none");
-        return Map.copyOf(p);
     }
 
     /**
@@ -65,36 +48,14 @@ public final class IamPersistence {
         return open(UNIT, ENTITIES, jdbcUrl, user, password, overrides);
     }
 
-    /**
-     * Unité nommée, avec ses entités, sur une connexion JDBC donnée (transactions locales, réglages communs, pool
-     * interne d'Hibernate : il ouvre une connexion dès la construction de l'unité).
-     */
+    /** Unité nommée, avec ses entités ({@link LocalPersistence#open}). */
     public static EntityManagerFactory open(String unit, List<Class<?>> entities, String jdbcUrl, String user,
                                             String password, Map<String, String> overrides) {
-        Objects.requireNonNull(jdbcUrl, "jdbcUrl");
-        Objects.requireNonNull(user, "user");
-        Objects.requireNonNull(password, "password");
-        HibernatePersistenceConfiguration c = configuration(unit, entities)
-                .jdbcUrl(jdbcUrl)
-                .jdbcCredentials(user, password)
-                .property("hibernate.connection.pool_size", "1");
-        overrides.forEach(c::property);
-        return c.createEntityManagerFactory();
+        return LocalPersistence.open(unit, entities, jdbcUrl, user, password, overrides);
     }
 
-    /**
-     * Configuration hors serveur d'une unité, sans connexion : entités, réglages communs, transactions locales. Les
-     * tests y ajoutent une source de données ({@code hibernate.connection.datasource}), comme WildFly le fait avec
-     * {@code jta-data-source}.
-     */
+    /** Configuration hors serveur d'une unité, sans connexion ({@link LocalPersistence#configuration}). */
     public static HibernatePersistenceConfiguration configuration(String unit, List<Class<?>> entities) {
-        HibernatePersistenceConfiguration c = new HibernatePersistenceConfiguration(unit)
-                .transactionType(PersistenceUnitTransactionType.RESOURCE_LOCAL)
-                .property("hibernate.type.json_format_mapper", NoJsonFormatMapper.class.getName());
-        for (Class<?> entity : entities) {
-            c.managedClass(entity);
-        }
-        PROPERTIES.forEach(c::property);
-        return c;
+        return LocalPersistence.configuration(unit, entities);
     }
 }

@@ -1,5 +1,6 @@
 package tn.medimagetrust.common.security;
 
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
@@ -14,7 +15,7 @@ import java.time.Clock;
 import java.util.Optional;
 
 /** Refus d'autorisation : événement d'audit puis réponse générique. */
-final class Denials {
+public final class Denials {
 
     private Denials() {
     }
@@ -23,6 +24,17 @@ final class Denials {
     static MedImagePrincipal principal(ContainerRequestContext request) {
         SecurityContext sc = request.getSecurityContext();
         return sc != null && sc.getUserPrincipal() instanceof MedImagePrincipal p ? p : null;
+    }
+
+    /**
+     * Audite un 403 levé par une exception (filtre de rôles, code applicatif) pour une requête authentifiée : les
+     * filtres de ce package auditent les leurs eux-mêmes. L'échec d'écriture est journalisé ; la réponse reste un refus.
+     */
+    public static void recordForbidden(SecurityContext context, Instance<AuditSink> sinks, Clock clock) {
+        if (context != null && context.getUserPrincipal() instanceof MedImagePrincipal p) {
+            Audit.record(Beans.single(() -> sinks).get(), AuditEvent.of(p.tid(), AuditEventType.ACCESS_DENIED, p.sub(),
+                    null, AuditOutcome.FAILURE, "forbidden", clock));
+        }
     }
 
     /**

@@ -25,6 +25,32 @@ public interface AuditStore {
      */
     void append(AuditEntry entry);
 
+    /** Essais de {@link #appendNext} quand un autre écrivain passe avant. */
+    int MAX_ATTEMPTS = 3;
+
+    /**
+     * Ajoute {@code event} à la suite de la tête et renvoie l'entrée écrite. Par défaut : lecture de la tête, puis
+     * {@link #append}, {@value #MAX_ATTEMPTS} fois au plus en cas de conflit. Un magasin qui sait verrouiller sa chaîne
+     * fait les deux dans la même transaction.
+     *
+     * @throws AuditException l'entrée n'a pas été écrite : l'appelant refuse l'opération
+     */
+    default AuditEntry appendNext(AuditEvent event) {
+        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+            Optional<AuditEntry> head = head();
+            long seq = head.map(h -> h.seq() + 1).orElse(1L);
+            byte[] prev = head.map(AuditEntry::entryHash).orElseGet(this::genesis);
+            AuditEntry entry = AuditChain.build(seq, event, prev);
+            try {
+                append(entry);
+                return entry;
+            } catch (AuditConflictException conflict) {
+                // un autre nœud a écrit entre-temps : relire la tête et recommencer
+            }
+        }
+        throw new AuditException("Journal indisponible : conflits d'écriture répétés");
+    }
+
     /**
      * {@code prev_hash} de la première entrée de cette chaîne : {@link AuditChainFormat#genesis(java.util.UUID)} pour
      * la chaîne d'un tenant ; 32 octets à zéro ({@link AuditChain#GENESIS}) pour la chaîne historique d'un tenant

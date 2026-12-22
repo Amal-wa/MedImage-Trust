@@ -61,8 +61,10 @@ class IamArchitectureRuleSelfTest {
     @Test
     @DisplayName("Règle 14 : le code de production d'iam, outil CLI compris, passe par les dépôts")
     void productionUsesRepositories() {
+        // DoNotIncludeTests ne reconnaît pas le jar de tests du module db : son seul package est écarté à la main.
         IamArchitectureTest.R14_DONNEES_PAR_JAKARTA_DATA.check(new ClassFileImporter()
                 .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .withImportOption(l -> !l.contains("/tn/medimagetrust/db/testsupport/"))
                 .importPackages("tn.medimagetrust"));
     }
 

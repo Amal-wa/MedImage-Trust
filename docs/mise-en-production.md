@@ -246,7 +246,9 @@ d'audit, registre des tenants, iam) ; schémas appliqués par **Flyway** au dép
 | Fenêtre de migration : script root, configuration, règle sudo, fermeture au démarrage | `/usr/local/sbin/medimage-db-window` (root, 755), `/usr/local/lib/medimage/db-window.conf` (root, 644), `/etc/sudoers.d/medimage-db-window` (440), `medimage-db-window-boot.service` | idem |
 | Mot de passe de l'outil d'administration (`medimage_admin`) | `/etc/medimage/db-admin.pass` (deploy, 600) | idem |
 | Mots de passe d'api et d'iam (`medimage_api`, `medimage_iam`) | magasin d'identifiants Elytron `medimage-db` (`/opt/medimage/iam/db-credentials.cs`), lu par les sources de données | idem |
-| Schémas (migrations `V1` à `V5`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
+| Magasin des KEK, son mot de passe, répertoire de données | `/opt/medimage/api` (deploy, 700), `/opt/medimage/data` (deploy, 700) | `scripts/prod/prepare-api.sh` (deploy) |
+| Copie des fichiers chiffrés, sans les KEK | `/var/backups/medimage-files` (deploy, 700), `medimage-files-backup.service` | `bootstrap-postgres.sh` |
+| Schémas (migrations `V1` à `V8`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
 
 Les mots de passe sont tirés sur le serveur (`openssl rand`, 32 octets), jamais affichés, jamais passés en argument,
 et **ne sortent jamais du serveur**. WildFly ne peut pas lire `/etc/medimage` (`InaccessiblePaths` dans le service
@@ -351,7 +353,7 @@ livraison) arrive avec la version et tourne avec le java du serveur. `activate.s
 Une migration en échec arrête tout avant la bascule : la fenêtre est refermée, la version active reste en service,
 la base est inchangée (transaction annulée). Ensuite seulement : bascule, redéploiement, test de fumée (serveur et
 internet), avec les contrôles de base décrits plus bas. Journal attendu : `OK : base à jour, fenêtre de migration
-refermée : 5 migrations appliquées, dernière version V5`. Journal système :
+refermée : 8 migrations appliquées, dernière version V8`. Journal système :
 
 ```bash
 journalctl -t medimage-db-window -t medimage-activate --since today   # ouvertures, fermetures, version, résultat
@@ -460,11 +462,82 @@ bash scripts/prod/smoke-public.sh medimage-trust.dev
 
 Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne complète : PWA, iam, base, TOTP.
 
+### Fonctions métier d'api : ordre des étapes
+
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 et V8. L'ordre compte.
+
+| # | Où | Commande | Si elle manque |
+|---|---|---|---|
+| 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés | la migration échoue, la base et la version active restent inchangées |
+| 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire | `activate.sh` s'arrête avant la migration |
+| 3 | poste | déploiement (étape 2) : V7 et V8, puis bascule | — |
+| 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés |
+
+Le magasin est prêt avant la migration, mais chaque KEK est créée après : son numéro (kid) vient d'une séquence que V7
+installe.
+
+Étape 2, en `<admin>` ; WildFly redémarre une fois (quelques secondes de coupure). Relancer ne change rien :
+
+```bash
+sudo -iu deploy
+git clone --depth 1 https://github.com/<dépôt>.git /opt/medimage/install-src
+MIT_DOMAIN=medimage-trust.dev bash /opt/medimage/install-src/scripts/prod/prepare-api.sh
+rm -rf /opt/medimage/install-src
+exit
+```
+
+Étape 4, dans un terminal :
+
+```bash
+sudo -iu deploy
+a=/opt/medimage/current/scripts/prod/api-admin.sh
+bash $a issuer --tenant <uuid> --label "<libellé pseudonyme>"
+bash $a key-new --tenant <uuid>
+bash $a keys --tenant <uuid>        # attendu : « actif, KEK conforme au registre »
+bash $a --help                      # politique, échanges, annuaire, protocoles, habilitations
+exit
+```
+
+### KEK : exporter, garder hors ligne, restaurer
+
+**À faire après chaque `key-new`.** Sans export, la perte du serveur rend tous les fichiers et toutes les copies émises
+illisibles, même avec les sauvegardes : elles ne contiennent jamais les KEK.
+
+Exporter, sur le serveur en `deploy` :
+
+```bash
+umask 077
+bash /opt/medimage/current/scripts/prod/api-admin.sh key-export --file ~/kek-$(date +%Y%m%d).kek
+```
+
+La phrase de passe (20 caractères au moins) est demandée deux fois. Puis :
+
+1. en `<admin>`, déplacer le fichier : `sudo mv ~deploy/kek-*.kek ~/ && sudo chown "$USER" ~/kek-*.kek` ;
+2. le copier sur le poste avec `scp`, puis sur deux supports hors ligne ;
+3. le supprimer du serveur : `shred -u ~/kek-*.kek` ;
+4. garder la phrase de passe ailleurs que le fichier. Perdue, elle ne se retrouve pas : refaire un export.
+
+Restaurer, sur un serveur neuf, **dans cet ordre** :
+
+1. installer WildFly, PostgreSQL et déployer (sections 3 à 6, `prepare-api.sh` compris) ;
+2. restaurer la base : le registre des clés publiques sert à contrôler les KEK ;
+3. recopier les fichiers chiffrés de `/var/backups/medimage-files/` dans `/opt/medimage/data/files/` (deploy, 700 et
+   600) ;
+4. `api-admin.sh key-restore --file <export>` : une KEK qui ne correspond pas au registre est refusée, rien n'est
+   écrit ;
+5. `api-admin.sh keys --tenant <uuid>` pour chaque établissement ; supprimer l'export du serveur.
+
+Essai sans toucher à la production : test `ApiAdminPostgresTest.exportAndRestore` et banc `e2e-iam`. Une fois par an,
+refaire l'essai avec le vrai export, sur une machine jetable.
+
 ### Étape 5 : restaurer une sauvegarde dans une base de test
 
 Sauvegarde : `medimage-pg-backup.timer` chaque nuit (02:30 UTC, rattrapée au démarrage si la VM était arrêtée),
 `pg_dump -Fc` contrôlé par `pg_restore --list` avant d'être gardé, rôles sans mot de passe
 (`pg_dumpall --globals-only --no-role-passwords`), dans `/var/backups/medimage/` (postgres, 700), **7 jours gardés**.
+Après chaque sauvegarde réussie, `medimage-files-backup.service` copie les nouveaux fichiers chiffrés d'api dans
+`/var/backups/medimage-files/` : tout fichier cité par la base sauvegardée y est. Rien n'y est supprimé : surveiller
+l'espace disque (les fichiers occupent deux fois leur taille).
 **Aucune copie hors du serveur pour l'instant** : la perte du disque de la VM perd aussi les sauvegardes (voir « Ce
 qui n'est pas automatisé »).
 
@@ -480,7 +553,7 @@ sudo -u postgres psql -d medimage_restore_test -Atc "SELECT (SELECT count(*) FRO
 sudo -u postgres dropdb medimage_restore_test
 ```
 
-Attendu : `5` (dernière migration), puis des nombres égaux à ceux de `medimage` au moment de la sauvegarde. Aucun
+Attendu : `8` (dernière migration), puis des nombres égaux à ceux de `medimage` au moment de la sauvegarde. Aucun
 compte d'application ne peut se connecter à `medimage_restore_test` (`pg_hba.conf` : base `medimage` seulement).
 
 ### Migrations : règles
@@ -555,6 +628,9 @@ Pendant l'arrêt, un job `deploy-prod` approuvé échoue (SSH injoignable) sans 
   `/var/backups/medimage` sont sur le disque de la VM : sa perte (suppression de la VM, du disque, chiffrement par un
   attaquant) perd aussi les sauvegardes. À prévoir : Azure Backup de la VM, ou copie chiffrée vers un compte de
   stockage à rétention immuable.
+- Copie hors du serveur des fichiers chiffrés (`/var/backups/medimage-files`) : aucune, même risque.
+- Export des KEK après chaque `key-new`, et sa conservation hors ligne : à la main, « KEK ».
+- Suppression et durée de conservation des images : rien en v1 (`docs/revue-coherence.md`, section 16).
 - Lancement de `bootstrap-postgres.sh` (root, une fois, puis à chaque changement de `roles.conf`) et de
   `create-first-admin.sh` (une fois) : à la main, « Base de données », étapes 1 et 3.
 - Contrôle de restauration d'une sauvegarde : à la main, « Base de données », étape 5.

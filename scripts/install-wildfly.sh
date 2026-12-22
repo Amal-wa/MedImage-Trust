@@ -53,6 +53,7 @@ main() {
     home="$(install_version "$WILDFLY_VERSION" "$WILDFLY_URL" "$WILDFLY_SHA256")"
     prepare_tls "$ENV_NAME"
     prepare_iam "$ENV_NAME"
+    prepare_api
     migrate_iam_keys "$home" "$ENV_NAME"
     prepare_sites
     start_wildfly "$home"

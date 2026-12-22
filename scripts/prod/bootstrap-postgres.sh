@@ -23,7 +23,8 @@
 #      /etc/medimage/db-admin.pass (deploy, 600, illisibles pour WildFly : InaccessiblePaths), comptes d'api et d'iam
 #      dans le magasin d'identifiants Elytron que lisent les sources de données ;
 #   5. sources de données de prod (iam-datasources-prod.cli), rechargement, test de connexion de chaque pool ;
-#   6. sauvegarde quotidienne (pg_dump -Fc, minuteur systemd) dans /var/backups/medimage, 7 jours gardés ;
+#   6. sauvegarde quotidienne (pg_dump -Fc, minuteur systemd) dans /var/backups/medimage, 7 jours gardés ; puis copie des
+#      fichiers chiffrés d'api (/opt/medimage/data) dans /var/backups/medimage-files, sans les KEK ;
 #   7. résumé (version, base, rôles, écoute, prochaine sauvegarde), sans aucun mot de passe.
 #
 # Les migrations (schémas d'api et d'iam) ne sont PAS appliquées ici : le déploiement les applique (activate.sh).
@@ -57,6 +58,10 @@ DROPIN="/etc/systemd/system/${MIT_SERVICE}.d/20-medimage-db.conf"
 BACKUP_DIR="/var/backups/medimage"
 BACKUP_SCRIPT="/usr/local/lib/medimage/pg-backup.sh"
 BACKUP_UNIT="medimage-pg-backup"
+# Fichiers chiffrés d'api : copie lancée après chaque sauvegarde réussie de la base, en deploy (seul lecteur du dossier).
+FILES_BACKUP_DIR="/var/backups/medimage-files"
+FILES_BACKUP_SCRIPT="/usr/local/lib/medimage/files-backup.sh"
+FILES_BACKUP_UNIT="medimage-files-backup"
 OBSOLETE_PASSWORDS=("${MIT_IAM_DIR}/db-api.pass" "${MIT_IAM_DIR}/db-iam.pass")
 # Fenêtre de migration (constat 62 de docs/revue-coherence.md) : script root hors de releases/, sa configuration, la
 # seule règle sudo de deploy pour la base, la fermeture au démarrage du serveur.
@@ -822,6 +827,7 @@ EOF
 Description=MedImage-Trust : sauvegarde PostgreSQL (pg_dump -Fc)
 After=${PG_UNIT}
 Requires=${PG_UNIT}
+OnSuccess=${FILES_BACKUP_UNIT}.service
 
 [Service]
 Type=oneshot
@@ -849,12 +855,61 @@ Persistent=true
 WantedBy=timers.target
 EOF
     chmod 644 "/etc/systemd/system/${BACKUP_UNIT}.service" "/etc/systemd/system/${BACKUP_UNIT}.timer"
+    setup_files_backup
     systemctl daemon-reload
     systemctl enable --now "${BACKUP_UNIT}.timer" >/dev/null
     systemctl is-active --quiet "${BACKUP_UNIT}.timer" || die "${BACKUP_UNIT}.timer n'est pas actif"
     log "sauvegarde de contrôle (${BACKUP_UNIT}.service)"
     systemctl start "${BACKUP_UNIT}.service" || die "sauvegarde de contrôle en échec : journalctl -u ${BACKUP_UNIT}.service"
     compgen -G "${BACKUP_DIR}/${DB_NAME}-*.dump" > /dev/null || die "aucune sauvegarde dans ${BACKUP_DIR}"
+}
+
+# Copie des fichiers chiffrés, lancée par la réussite de la sauvegarde de la base (OnSuccess) : tout fichier cité par la
+# base sauvegardée est donc copié après elle. Un fichier ne change jamais et n'est jamais supprimé : seuls les nouveaux
+# sont copiés. Les KEK ne sont pas copiées ici (export chiffré, gardé hors du serveur : api-admin.sh key-export).
+setup_files_backup() {
+    install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$FILES_BACKUP_DIR"
+    cat > "$FILES_BACKUP_SCRIPT" <<EOF
+#!/usr/bin/env bash
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : copie des nouveaux fichiers chiffrés d'api, lancée par
+# ${FILES_BACKUP_UNIT}.service en ${DEPLOY_USER}. Copie dans un fichier temporaire, comparée puis renommée.
+set -euo pipefail
+umask 077
+src="${MIT_DATA_DIR}/files"
+dst="${FILES_BACKUP_DIR}"
+[[ -d "\$src" ]] || { echo "aucun fichier chiffré à copier"; exit 0; }
+count=0
+cd "\$src"
+while IFS= read -r -d '' f; do
+    [[ -e "\${dst}/\${f}" ]] && continue
+    mkdir -p "\${dst}/\$(dirname "\$f")"
+    cp -p -- "\$f" "\${dst}/\${f}.part"
+    cmp -s -- "\$f" "\${dst}/\${f}.part"
+    mv -f -- "\${dst}/\${f}.part" "\${dst}/\${f}"
+    count=\$(( count + 1 ))
+done < <(find . -type f ! -name '*.part' -print0)
+echo "fichiers chiffrés copiés : \${count}"
+EOF
+    chmod 755 "$FILES_BACKUP_SCRIPT"
+    cat > "/etc/systemd/system/${FILES_BACKUP_UNIT}.service" <<EOF
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : copie des fichiers chiffrés d'api.
+[Unit]
+Description=MedImage-Trust : copie des fichiers chiffrés
+
+[Service]
+Type=oneshot
+User=${DEPLOY_USER}
+Group=${DEPLOY_USER}
+ExecStart=${FILES_BACKUP_SCRIPT}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=${FILES_BACKUP_DIR}
+InaccessiblePaths=${SECRETS_DIR} -${MIT_API_DIR} -${MIT_IAM_DIR}
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+EOF
+    chmod 644 "/etc/systemd/system/${FILES_BACKUP_UNIT}.service"
 }
 
 # --- 7. Résumé ------------------------------------------------------------------------------------------------------
@@ -890,6 +945,7 @@ ORDER BY 2, 1"
 Magasin        : ${STORE} (${STORE_PATH}) : alias $(cli_result "/subsystem=elytron/credential-store=${STORE}:read-aliases" | tr -d '[]"')
 Secrets outils : ${OWNER_FILE}, ${ADMIN_FILE} ($(stat -c '%U %a' "$OWNER_FILE"), illisibles pour WildFly)
 Sauvegardes    : ${BACKUP_DIR} ($(stat -c '%U %a' "$BACKUP_DIR")), 7 jours, aucune copie hors du serveur
+Fichiers       : ${FILES_BACKUP_DIR} ($(stat -c '%U %a' "$FILES_BACKUP_DIR")), copie après chaque sauvegarde de la base, sans les KEK
 Dernière       : $(find "$BACKUP_DIR" -maxdepth 1 -name "${DB_NAME}-*.dump" -printf '%f (%s octets)\n' | sort | tail -n 1)
 Prochaine      : $(systemctl show -p NextElapseUSecRealtime --value "${BACKUP_UNIT}.timer")
 EOF

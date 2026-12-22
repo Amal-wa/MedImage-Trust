@@ -2,11 +2,13 @@
 # Banc de bout en bout (scripts/ci/e2e-iam) : WildFly dans le conteneur « wildfly », par les fonctions réelles de
 # scripts/lib/common.sh (mêmes réglages qu'install-wildfly.sh dev et deploy.sh dev, environnement dev).
 #
-# Usage (dans le conteneur, lancé par run.sh) : wildfly.sh <prepare|keys|start|publish>
+# Usage (dans le conteneur, lancé par run.sh) : wildfly.sh <prepare|keys|start|check-api|publish>
 #   prepare : distribution de l'image (version vérifiée), standalone.conf, module PostgreSQL (Maven Central, somme
-#             SHA-256 vérifiée), magasin TLS de dev, secrets et magasin de clés d'iam, sites ;
+#             SHA-256 vérifiée), magasin TLS de dev, secrets et magasin de clés d'iam, magasin des
+#             KEK et répertoire de données d'api, sites ;
 #   keys    : clés symétrique et HMAC du magasin d'iam (migrate_iam_keys, base déjà migrée) ;
 #   start   : démarrage, puis toute la configuration jboss-cli (configure_wildfly dev) ;
+#   check-api : KEK vues par Elytron, tas explicite, répertoire de données (après tools.sh keys) ;
 #   publish : WAR d'api et d'iam, PWA (frontend/dist), liste des établissements (entrée standard), réglages web,
 #             rechargement.
 set -euo pipefail
@@ -34,6 +36,7 @@ case "${1:-}" in
         install_jdbc_module "$HOME_WF"
         prepare_tls dev
         prepare_iam dev
+        prepare_api
         prepare_sites
         ln -sfn "$HOME_WF" "${MIT_BASE}/wildfly"
         ;;
@@ -43,6 +46,18 @@ case "${1:-}" in
     start)
         start_wildfly "$HOME_WF"
         configure_wildfly "$HOME_WF" dev
+        ;;
+    check-api)
+        # Magasin des KEK lu par Elytron, propriétés, tas explicite, droits du répertoire de données.
+        jboss_cli "$HOME_WF" --command="/subsystem=elytron/key-store=medimage-api-keys:load" > /dev/null \
+            || die "magasin des KEK refusé par Elytron"
+        aliases="$(jboss_cli "$HOME_WF" --command="/subsystem=elytron/key-store=medimage-api-keys:read-aliases")"
+        grep -q 'mit-kek-' <<<"$aliases" || die "aucune KEK vue par Elytron"
+        heap="$(jboss_cli "$HOME_WF" --command="/core-service=platform-mbean/type=memory:read-attribute(name=heap-memory-usage)")"
+        grep -Eq '"max" => 2[0-9]{9}L' <<<"$heap" || die "tas maximal inattendu : ${heap}"
+        [[ "$(stat -c %a "$MIT_DATA_DIR")" == "700" ]] || die "répertoire de données : 700 attendu"
+        [[ "$(tune_api_conf "$HOME_WF")" == "inchangé" ]] || die "bloc d'api de standalone.conf non idempotent"
+        log "OK : KEK, tas et répertoire de données d'api"
         ;;
     publish)
         for war in /repo/middleware/api/target/api-1.0.war /repo/middleware/iam/target/iam-1.0.war; do
@@ -61,6 +76,6 @@ case "${1:-}" in
         reload_wildfly "$HOME_WF"
         ;;
     *)
-        die "usage : $0 <prepare|keys|start|publish>"
+        die "usage : $0 <prepare|keys|start|check-api|publish>"
         ;;
 esac

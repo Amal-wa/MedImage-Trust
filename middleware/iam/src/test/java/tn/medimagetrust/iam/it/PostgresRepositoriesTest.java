@@ -6,6 +6,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import jakarta.persistence.EntityManagerFactory;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
@@ -521,14 +522,14 @@ class PostgresRepositoriesTest {
                 assertArrayEquals(AuditChainFormat.genesis(tenantB), b.getBytes(9), "genèse propre au tenant B");
             }
         }
-        RepositoryAuditSink noRights = new RepositoryAuditSink(() -> revocationUnitWithAudit(db.user("api")));
+        RepositoryAuditSink noRights = new RepositoryAuditSink(() -> unitWithoutAuditRights(db.user("aucun")));
         assertThrows(IllegalStateException.class, () -> noRights.record(new AuditEvent(tenantA,
                 AuditEventType.LOGIN_SUCCESS, now(), "none", "u-1", null, AuditOutcome.SUCCESS, "x")),
                 "écriture refusée : exception, jamais silence");
     }
 
-    /** Fabrique de l'unité iam (entité d'audit comprise) sur le compte d'api, qui n'a aucun droit sur audit_log. */
-    private static EntityManagerFactory revocationUnitWithAudit(String user) {
+    /** Fabrique de l'unité iam (entité d'audit comprise) sur un compte sans aucun rôle, donc sans droit sur audit_log. */
+    private static EntityManagerFactory unitWithoutAuditRights(String user) {
         return IamPersistence.open(db.jdbcUrl(), user, db.password(), Map.of());
     }
 

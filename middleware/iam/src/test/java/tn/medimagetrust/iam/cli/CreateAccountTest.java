@@ -9,7 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.data.IamPersistence;
-import tn.medimagetrust.iam.it.PostgresSupport;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.iam.mfa.TotpSecretCipher;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.password.PasswordPolicy;

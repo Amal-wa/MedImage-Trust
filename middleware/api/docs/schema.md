@@ -1,0 +1,59 @@
+# Schéma des données métier d'api
+
+Migrations `V7__api_core.sql` et `V8__api_emission_exchange.sql`. Tests SQL : `db/test/003_api_business_test.sql`.
+Journal d'audit : [`audit-schema.md`](audit-schema.md).
+
+## Règles communes
+
+- `tenant_id` partout, sécurité au niveau des lignes `ENABLE` + `FORCE`, clés étrangères `(tenant_id, id)` : une ligne
+  ne peut pas désigner l'objet d'un autre établissement.
+- Propriétaire `api_owner` (NOLOGIN). `api_app` (WildFly) : ni DDL, ni `DELETE`, droits par colonne ; dates écrites par
+  la base. `api_admin` (outil en ligne de commande) : données de référence et numéros de clés, jamais les images.
+- Aucune donnée de santé, aucune métadonnée DICOM identifiante : identifiants, empreintes, dimensions, modalité.
+- La référence de dossier (`image.case_ref`) est un UUID opaque tiré à l'import.
+
+## Tables
+
+| Table | Contenu | Écrite par |
+|---|---|---|
+| `tenant_issuer` | numéro d'émetteur de W, libellé | outil |
+| `tenant_policy` | émission dégradée autorisée ; pas de ligne : interdite | outil |
+| `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil |
+| `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil |
+| `image` | image importée : empreinte, dimensions, état, fichier chiffré et son kid, masque RONI proposé | api |
+| `roni_decision` | une décision par image, liée à l'empreinte du masque ; absence de texte incrusté attestée | api |
+| `recipient`, `protocol`, `capability` | annuaire, protocoles, habilitations | outil |
+| `processing_job` | traitements, avec échéance ; lus par leur demandeur | api |
+| `tenant_exchange` | relations d'échange autorisées ; pas de ligne : aucun dépôt | outil |
+| `emission` | copies émises : destinataire, empreintes, paramètres de marquage, dégradé oui ou non ; ajout seul | api |
+| `reception` | copies reçues | `deposit_reception` seulement |
+
+Une image ne devient `marquable` qu'après une décision « valider » du **même** masque : contrôle fait par la base.
+
+## Kid et registre
+
+Le kid est sur 16 bits et unique sur la plateforme : la séquence `kek_kid_seq` ne redonne jamais un numéro. W ne porte
+que le kid : la fonction `signing_key_lookup(kid)` rend la clé publique, quel que soit l'établissement, et rien d'autre.
+Aucun droit de lecture directe sur les clés d'un autre établissement.
+
+## Dépôt chez un autre établissement
+
+`deposit_reception(émission, corrélation)` est la seule écriture d'api hors de son tenant. `SECURITY DEFINER`,
+propriétaire `api_owner`, `search_path` fixé. Elle :
+
+1. lit l'émission dans le tenant de la session seulement ;
+2. exige deux tenants actifs, un destinataire actif et une relation d'échange active pour ce flux ;
+3. insère **une** ligne de réception, faite uniquement de valeurs de l'émission enregistrée ;
+4. écrit un événement dans la chaîne d'audit de chaque établissement ;
+5. ne rend rien : ni ligne, ni compteur. Tout refus a le même message.
+
+Chez le destinataire, l'événement porte l'acteur `system` : ni le compte ni la corrélation de l'émetteur ne passent.
+Les deux chaînes sont verrouillées dans un ordre fixe : deux dépôts croisés ne se bloquent pas. L'appelant n'écrit
+aucun événement d'audit avant elle dans la même transaction.
+
+## Tests
+
+- SQL (`003`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
+  donnée de l'autre tenant lisible par la fonction.
+- Java, groupe `postgres` (`ApiPostgresTest`) : entités conformes au schéma, isolation, tenant forgé refusé, huit
+  écrivains sur une chaîne, dépôts croisés simultanés. `DatabaseRolesTest` : aucune table sans `ENABLE` + `FORCE`.

@@ -90,8 +90,10 @@ détectera. Voir `docs/revue-coherence.md`, constat 62.
   d'acteur, de ressource et de corrélation identiques dans core, dans `AuditEvent` (api) et dans les `CHECK`. Tournent
   dans `mvn verify`.
 * Concurrence : `AuditLogTest` (Java, magasin en mémoire `InMemoryAuditStore`) : 8 écrivains × 25 ajouts → 200 lignes,
-  200 `seq` distincts, aucun maillon cassé. Aucune écriture concurrente n'est testée contre PostgreSQL : le verrou
-  consultatif du trigger d'insertion n'est vérifié que par lecture du code.
+  200 `seq` distincts, aucun maillon cassé. Sur PostgreSQL 18, `ApiPostgresTest` (groupe `postgres`) : 8 écrivains × 10
+  ajouts avec une instance chacun, et dépôts croisés entre deux tenants ; chaînes recalculées en entier.
+* `PostgresAuditStore` (api) écrit en une transaction : verrou de la chaîne, lecture de la tête, insertion. La genèse
+  vient de `audit_chain_genesis()` (V7) : zéro pour une chaîne antérieure à V2, sinon `audit_genesis(tenant)`.
 
 ## Limites assumées
 

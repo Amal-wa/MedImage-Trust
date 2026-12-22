@@ -76,7 +76,7 @@ la même valeur.
 4. **Relecture d'une copie signée.** `signedCopyImage(B, PixelRepresentation)` a besoin de B **et** de la
    représentation de l'original : pour un original signé, la valeur stockée de la copie vaut valeur de l'embedding
    moins 2^(B − 1). Les deux valeurs viennent du registre d'émission, jamais de la copie : le registre doit donc aussi
-   enregistrer `PixelRepresentation` de l'original (ajout au registre SEC06, à prévoir dans la couche REST).
+   enregistrer `PixelRepresentation` de l'original (colonne `emission.pixel_representation`, V8).
 5. **Plage de remplissage (profil 4, prompt 11).** `PixelPaddingValue` et `PixelPaddingRangeLimit` sont transmis
    ensemble à l'embedding (`PixelImage.withPixelPaddingRange`, même décalage que les pixels) : toute valeur de la plage
    est du remplissage, jamais modifiée, et son bloc n'entre pas dans la RONI. `PADDING_RANGE_UNSUPPORTED` est supprimé.

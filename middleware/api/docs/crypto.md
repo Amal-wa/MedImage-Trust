@@ -99,14 +99,13 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 - encodage exact des `info` HKDF, absence de sel, cinq clés distinctes, kid sur 16 bits, messages sans détail
   (`KeyHierarchyTest`).
 
-## Reste à faire pour la production
+## En production
 
-- **`ElytronKeyProvider`** (module web) : implémenter `KeyProvider` sur le credential store WildFly Elytron. Une
-  entrée par kid contenant la KEK, ouverture au démarrage par un mot de passe masqué (`credential-reference`), jamais
-  en clair, ni en variable d'environnement, ni dans un journal. Le contrat complet est dans la Javadoc de
-  `KeyProvider`.
-- Gestion du kid actif et de la rotation (registre SEC06) : qui crée le kid suivant, et quand il devient actif.
-- Registre des clés publiques des autres établissements (`publicKey(kid)` à publier ; SEC-K05).
+- KEK : `api.keys.KekStore` (PKCS#12 déclaré dans Elytron) et `api.keys.TenantKeyProvider` (kid de l'établissement
+  seulement), voir [`stockage.md`](stockage.md).
+- Kid actif et rotation : `scripts/prod/api-admin.sh key-new` ; le nouveau kid est actif aussitôt.
+- Registre des clés publiques de tous les établissements : table `signing_key`, voir [`schema.md`](schema.md).
+- Export chiffré des KEK : `KekArchive`.
 - Révocation : crypto ne connaît que la rotation par kid. La révocation d'une clé de signature est décidée par le
   registre des clés publiques, côté watermark : une clé révoquée refuse toutes les copies, même antérieures (écart au
   dossier v2.6, voir [`watermark.md`](watermark.md)).

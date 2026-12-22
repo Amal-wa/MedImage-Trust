@@ -366,6 +366,7 @@ jobs:
         run: |
           bash middleware/api/db/test/run.sh | tee "$RUNNER_TEMP/audit-schema.log"
           grep -q 'TOUS LES TESTS DU SCHEMA AUDIT_LOG SONT PASSES' "$RUNNER_TEMP/audit-schema.log"
+          grep -q 'TOUS LES TESTS DES DONNEES METIER SONT PASSES' "$RUNNER_TEMP/audit-schema.log"
 
   iam-postgres:
     # Fournisseur d'identité (prompt 13) : tests SQL du schéma d'iam (middleware/iam/db, service postgres:18), outil de
@@ -418,14 +419,15 @@ jobs:
         # scripts/prod/db-window.sh en mode test (sans root ni systemd) et db_migrate_in_window, ceux du déploiement.
         run: bash scripts/ci/db-window-test.sh medimage_window_ci
       - name: Tests des dépôts Jakarta Data sur PostgreSQL 18 (Testcontainers, groupe postgres)
-        run: mvn -B -o -f middleware/pom.xml -pl iam -am test -Dgroups=postgres -Dsurefire.failIfNoSpecifiedTests=false
+        run: mvn -B -o -f middleware/pom.xml -pl api,iam -am test -Dgroups=postgres -Dsurefire.failIfNoSpecifiedTests=false
       - name: Tests PostgreSQL réellement exécutés (aucun test sauté)
         # Sans Docker, les tests seraient sautés avec un message : ici, un test sauté fait échouer le job.
         run: |
           python3 - <<'EOF'
           import glob, sys, xml.etree.ElementTree as ET
           runs = skipped = 0
-          for f in glob.glob('middleware/iam/target/surefire-reports/TEST-tn.medimagetrust.iam.it.*.xml'):
+          for f in (glob.glob('middleware/iam/target/surefire-reports/TEST-tn.medimagetrust.iam.it.*.xml')
+                    + glob.glob('middleware/api/target/surefire-reports/TEST-tn.medimagetrust.api.*PostgresTest.xml')):
               s = ET.parse(f).getroot()
               runs += int(s.get('tests', 0))
               skipped += int(s.get('skipped', 0))

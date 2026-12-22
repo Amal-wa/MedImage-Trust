@@ -82,6 +82,13 @@
       <artifactId>medimage-db-migrate</artifactId>
     </dependency>
     <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>org.flywaydb</groupId>
       <artifactId>flyway-core</artifactId>
       <scope>test</scope>

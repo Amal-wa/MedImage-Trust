@@ -73,13 +73,13 @@ la nouvelle clé. Une simple rotation (`EXPIRED` avec `validTo`) n'a pas cet eff
 restent valides (test `kidRetireValidePourUneCopieAnterieureAuRetraitSeulement`). Le refus total est vérifié par
 `kidRevoqueEstRefuseMemeSiLaDateDeWEstAnterieure`.
 
-Prévu au prompt 14 (intégration du registre) :
+Prévu en phases 3b et 4b (registre `emission` et table `signing_key` créés par V7 et V8, voir [`schema.md`](schema.md)) :
 
 - accepter les copies antérieures à la révocation, en comparant `revokedAt` à la date d'émission **enregistrée dans le
   registre d'émission** (écrite par le serveur, pas par le signataire), jamais à `issuedAt` lu dans W ;
 - émettre `KEY_REGISTRY_CHANGE` (déjà dans `EventType` et dans le `CHECK` SQL) à chaque écriture du registre des clés
-  (ajout, rotation, révocation, CU17). Aujourd'hui `PublicKeyStatusRegistry` n'est qu'une interface de lecture : aucun
-  code n'écrit le registre, donc aucun événement n'est émis.
+  (ajout, rotation, révocation, CU17). L'outil `ApiAdmin` (`key-new`, `key-restore`) l'émet déjà ; la révocation et
+  l'enregistrement d'une clé par la PWA arrivent en phase 4b. Lecture du registre : `PostgresKeyRegistry`.
 
 Émetteur différent de celui de la clé : le dossier (§8.4, V4) ne prévoit que « inconnu, expiré ou révoqué ». Un
 émetteur qui ne possède pas ce kid n'est ni une expiration ni une révocation : la paire (kid, émetteur) est absente du
@@ -150,10 +150,10 @@ par ArchUnit :
 ## Points à brancher (hors de ce package)
 
 1. **Registre** : B_eff et clé publique du kid viennent de l'appelant (registre).
-2. **Version du jeton S — `StegoService.TOKEN_S_VERSION`, à brancher au prompt 14.** W n'a pas de champ libre et S
+2. **Version du jeton S — `StegoService.TOKEN_S_VERSION`, à brancher en phase 3a (`emission.token_version`).** W n'a pas de champ libre et S
    ne contient la version qu'en AAD : l'appelant de `StegoService.extract` la fournit. Pour l'instant c'est la
    constante `StegoService.TOKEN_S_VERSION` (égale à `CryptoService.TOKEN_FORMAT_VERSION`), utilisée à l'émission et
-   dans `EmissionPipelineTest`. Au prompt 14, elle doit être lue dans le registre d'émission, enregistrée avec
+   dans `EmissionPipelineTest`. En phase 3a, elle doit être lue dans le registre d'émission, enregistrée avec
    l'émission, pour qu'un futur format 3 ne casse pas la lecture des copies émises en format 2. Le commentaire de
    `StegoService` qui disait la version « portée par W » est corrigé.
 3. **UUID de `fingerprint`** : `Messages.uuidBytes` n'est pas utilisable depuis `watermark`. Une méthode publique est
