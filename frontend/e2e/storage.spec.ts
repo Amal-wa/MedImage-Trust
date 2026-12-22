@@ -53,10 +53,10 @@ test('T-SEC04 T-SEC02 aucune donnée sensible dans le stockage du navigateur, pe
 test('T-SEC02 déconnexion puis retour arrière : aucune donnée affichée sans nouvelle connexion', async ({ page }) => {
   await login(page, 'clinicien')
   await nav(page, 'Images et RONI')
-  await expect(page.getByTestId('libelle').first()).toBeVisible()
+  await expect(page.getByTestId('image-id').first()).toBeVisible()
   await logout(page)
   await page.goBack()
-  await expect(page.getByTestId('libelle')).toHaveCount(0)
+  await expect(page.getByTestId('image-id')).toHaveCount(0)
   await page.reload()
   await expect(page.getByRole('heading', { name: /Connexion/ })).toBeVisible()
 })

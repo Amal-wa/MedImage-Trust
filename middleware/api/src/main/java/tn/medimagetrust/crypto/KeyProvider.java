@@ -15,9 +15,8 @@ import javax.crypto.SecretKey;
  *       vérifier les anciennes copies (rotation sans coupure) ;</li>
  *   <li>{@link #kek(int)} renvoie une KEK de 32 octets ; un kid inconnu ou hors de {@code [0, 65 535]} lève une
  *       {@link IllegalArgumentException} au message fixe, qui ne contient ni le kid ni aucun octet de clé ;</li>
- *   <li>en production, la KEK est l'unique entrée par kid du magasin PKCS#12 déclaré dans Elytron ({@code KekStore}) :
- *       jamais en base ni dans un journal. Écart avec le dossier (§8.6 : credential store) : voir
- *       {@code middleware/api/docs/stockage.md} ;</li>
+ *   <li>en production, la KEK est l'unique entrée par kid du credential store Elytron ({@code KekStore}) :
+ *       jamais en base ni dans un journal (dossier §8.6 ; {@code middleware/api/docs/stockage.md}) ;</li>
  *   <li>aucune méthode {@code toString()} n'imprime d'octet de clé.</li>
  * </ul>
  */

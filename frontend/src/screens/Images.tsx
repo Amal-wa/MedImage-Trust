@@ -2,7 +2,7 @@ import { Link } from 'react-router'
 import type { Image } from '../api/types'
 import { hasRole, useSession } from '../auth/useSession'
 import { ErrorNotice } from '../ui/ErrorNotice'
-import { ETAT_IMAGE, MOTIF_NON_MARQUABLE, formatDate } from '../ui/libelles'
+import { ETAT_IMAGE, MOTIF_NON_MARQUABLE, formatDate, imageCourte } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
 import { useApi } from '../ui/useApi'
 
@@ -22,7 +22,7 @@ export function Images() {
           <caption>Images archivées</caption>
           <thead>
             <tr>
-              <th scope="col">Description</th>
+              <th scope="col">Image</th>
               <th scope="col">Modalité</th>
               <th scope="col">Dimensions</th>
               <th scope="col">Importée le</th>
@@ -33,7 +33,7 @@ export function Images() {
           <tbody>
             {state.data.map((img) => (
               <tr key={img.id}>
-                <td data-testid="libelle">{img.libelle ?? '—'}</td>
+                <td data-testid="image-id">{imageCourte(img)}</td>
                 <td>{img.modalite}</td>
                 <td>
                   {img.colonnes} × {img.lignes}

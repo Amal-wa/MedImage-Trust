@@ -5,7 +5,7 @@ import { uploadDicom, type UploadResult } from '../api/upload'
 import { Digests } from '../ui/Digests'
 import { ErrorNotice } from '../ui/ErrorNotice'
 import { FilePicker } from '../ui/FilePicker'
-import { ETAT_IMAGE, MOTIF_NON_MARQUABLE } from '../ui/libelles'
+import { ETAT_IMAGE, MOTIF_NON_MARQUABLE, imageCourte } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
 
 /** CU02 : import avec SHA-256 (SEC-F03) et limite de taille (SEC-F02) ; délai de 120 s. */
@@ -42,6 +42,16 @@ export function Import() {
       {result && <Digests client={result.clientSha256} server={result.serverSha256} confirmed={result.confirmed} />}
       {image && result?.confirmed && (
         <Notice kind="resultat" title="Original archivé">
+          <p>
+            Image <span data-testid="image-id">{imageCourte(image)}</span>
+            {image.referenceDossier && (
+              <>
+                {' '}
+                · référence de dossier à reporter dans le dossier du patient :{' '}
+                <code data-testid="reference-dossier">{image.referenceDossier}</code>
+              </>
+            )}
+          </p>
           <p>
             État : <span data-testid="etat-image">{ETAT_IMAGE[image.etat]}</span>
             {image.motifNonMarquable && ` — ${MOTIF_NON_MARQUABLE[image.motifNonMarquable]}`}

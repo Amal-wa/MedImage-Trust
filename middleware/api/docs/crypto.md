@@ -101,7 +101,7 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 
 ## En production
 
-- KEK : `api.keys.KekStore` (PKCS#12 déclaré dans Elytron) et `api.keys.TenantKeyProvider` (kid de l'établissement
+- KEK : `api.keys.KekStore` (credential store Elytron) et `api.keys.TenantKeyProvider` (kid de l'établissement
   seulement), voir [`stockage.md`](stockage.md).
 - Kid actif et rotation : `scripts/prod/api-admin.sh key-new` ; le nouveau kid est actif aussitôt.
 - Registre des clés publiques de tous les établissements : table `signing_key`, voir [`schema.md`](schema.md).

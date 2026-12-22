@@ -5,7 +5,7 @@ export type Role = 'clinicien' | 'specialiste' | 'chercheur' | 'responsable_secu
 export const ROLES: readonly Role[] = ['clinicien', 'specialiste', 'chercheur', 'responsable_securite', 'administrateur']
 
 export type Flux = 'clinique' | 'recherche'
-export type Modalite = 'CR' | 'DX' | 'CT' | 'MR'
+export type Modalite = 'CR' | 'DX' | 'CT' | 'MR' | 'MG'
 export type EtatImage = 'analyse_en_cours' | 'roni_proposee' | 'marquable' | 'non_marquable'
 
 export type MotifNonMarquable =
@@ -24,14 +24,25 @@ export interface Image {
   modalite: Modalite
   lignes: number
   colonnes: number
-  /** Texte non fiable issu du fichier : affiché comme texte seulement (SEC-W01). */
-  libelle?: string
+  /** Référence opaque tirée à l'import ; reçue par le clinicien seulement, jamais dans la liste. */
+  referenceDossier?: string
   importeeLe: string
   sha256: string
   roni?: { blocs: number; blocsRequis: number; versionProfil: string }
 }
 
-export type DecisionRoni = { decision: 'valider' } | { decision: 'refuser'; motif: string }
+export const MOTIFS_REFUS_RONI = [
+  'zone_utile_couverte',
+  'masque_incorrect',
+  'texte_incruste',
+  'qualite_insuffisante',
+  'autre',
+] as const
+export type MotifRefusRoni = (typeof MOTIFS_REFUS_RONI)[number]
+
+export type DecisionRoni =
+  | { decision: 'valider'; aucunTexteIncruste: true }
+  | { decision: 'refuser'; motif: MotifRefusRoni }
 
 export interface Destinataire {
   id: string

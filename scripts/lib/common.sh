@@ -299,7 +299,7 @@ iam_host_properties() {
 # dans le magasin d'identifiants Elytron de bootstrap-postgres.sh), api-keys.cli, iam-keys.cli, iam-properties.cli, rechargement.
 configure_wildfly() {
     local home="$1" env="$2" props iam_props tmpdir secret secrets=(keystore.pass) datasources=iam-datasources.cli
-    prepare_api
+    prepare_api "$home"
     if [[ "$env" == "dev" ]]; then
         secrets+=(db-api.pass db-iam.pass)
     else
@@ -315,7 +315,7 @@ configure_wildfly() {
         [[ -s "${MIT_IAM_DIR}/${secret}" ]] || { rm -rf "$tmpdir"; die "secret d'iam absent (${MIT_IAM_DIR}/${secret})"; }
     done
     printf 'iam.keystore.password=%s\n' "$(cat "${MIT_IAM_DIR}/keystore.pass")" >> "$props"
-    printf 'api.keystore.password=%s\n' "$(cat "${MIT_API_DIR}/keystore.pass")" >> "$props"
+    printf 'api.credential-store.mask=%s\n' "$(cat "${MIT_API_DIR}/kek-store.cs.mask")" >> "$props"
     if [[ "$env" == "dev" ]]; then
         {
             printf 'db.api.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-api.pass")"
@@ -389,23 +389,36 @@ tune_standalone_conf() {
     tune_api_conf "$1" > /dev/null
 }
 
-# Bloc d'api dans bin/standalone.conf de l'instance $1 : tas explicite et mot de passe du magasin des KEK (variable
-# MEDIMAGE_API_KEYSTORE_PASSWORD, fichier 600 hors dépôt). Bloc à part, réécrit s'il diffère : une instance installée
-# avant lui le reçoit aussi. Écrit « modifié » ou « inchangé » sur la sortie standard ; une modification ne prend effet
+# Bloc d'api dans bin/standalone.conf de l'instance $1 : tas explicite. Bloc à part, réécrit s'il diffère : une instance
+# installée avant lui le reçoit aussi. Écrit « modifié » ou « inchangé » sur la sortie standard ; une modification ne prend effet
 # qu'au redémarrage.
 tune_api_conf() {
-    local conf="$1/bin/standalone.conf" begin='# >>> medimage-api' end='# <<< medimage-api' block current tmp
-    [[ -f "$conf" ]] || die "fichier introuvable : $conf"
     [[ "$MIT_HEAP_MIN" =~ ^[1-9][0-9]*[mg]$ && "$MIT_HEAP_MAX" =~ ^[1-9][0-9]*[mg]$ ]] \
         || die "MIT_HEAP_MIN et MIT_HEAP_MAX : nombre suivi de m ou g attendu"
     # $JAVA_OPTS est écrit tel quel ; les dernières options -Xms et -Xmx l'emportent sur celles de WildFly.
     # shellcheck disable=SC2016
-    block="$(
-        echo "$begin (scripts/lib/common.sh, tune_api_conf)"
-        printf 'JAVA_OPTS="$JAVA_OPTS -Xms%s -Xmx%s -XX:+ExitOnOutOfMemoryError"\n' "$MIT_HEAP_MIN" "$MIT_HEAP_MAX"
-        printf 'if [ -r "%s" ]; then . "%s"; fi\n' "${MIT_API_DIR}/api.env" "${MIT_API_DIR}/api.env"
-        echo "$end"
-    )"
+    conf_block "$1" medimage-api tune_api_conf \
+        "$(printf 'JAVA_OPTS="$JAVA_OPTS -Xms%s -Xmx%s -XX:+ExitOnOutOfMemoryError"' "$MIT_HEAP_MIN" "$MIT_HEAP_MAX")"
+}
+
+# Dev seulement, après prepare_tls dev : la JVM de l'instance $1 fait confiance au certificat autosigné de dev, et à lui
+# seul. Sans cela, api ne peut pas lire les clés publiques d'iam en https et refuse tous les jetons (échec fermé). En
+# prod, le certificat Let's Encrypt est déjà reconnu : cette fonction n'est jamais appelée.
+tune_dev_trust() {
+    local store="${MIT_TLS_DIR}/truststore.p12"
+    [[ -s "$store" ]] || die "magasin de confiance de dev absent : $store"
+    # Mot de passe public : le magasin ne contient qu'un certificat public (prepare_tls).
+    # shellcheck disable=SC2016
+    conf_block "$1" medimage-dev-trust tune_dev_trust \
+        "$(printf 'JAVA_OPTS="$JAVA_OPTS -Djavax.net.ssl.trustStore=%s -Djavax.net.ssl.trustStorePassword=changeit"' "$store")"
+}
+
+# Écrit la ligne $4 dans le bloc $2 de bin/standalone.conf de l'instance $1 ($3 : fonction appelante) ; bloc réécrit s'il
+# diffère. « modifié » ou « inchangé » sur la sortie standard.
+conf_block() {
+    local conf="$1/bin/standalone.conf" begin="# >>> $2" end="# <<< $2" block current tmp
+    [[ -f "$conf" ]] || die "fichier introuvable : $conf"
+    block="$(printf '%s (scripts/lib/common.sh, %s)\n%s\n%s\n' "$begin" "$3" "$4" "$end")"
     current="$(sed -n "/^${begin}/,/^${end}/p" "$conf")"
     if [[ "$current" == "$block" ]]; then
         echo "inchangé"
@@ -418,29 +431,38 @@ tune_api_conf() {
     echo "modifié"
 }
 
-# Prépare le magasin des KEK d'api et le répertoire de données, avant le démarrage et avant les migrations. Idempotent :
-# rien d'existant n'est remplacé. Aucune KEK ici : elle appartient à un établissement et porte un numéro (kid) tiré par
+# Bibliothèques Elytron de l'instance WildFly $1 (chemin de classes de java), à la version du serveur.
+elytron_classpath() {
+    local base="$1/modules/system/layers/base/org"
+    compgen -G "${base}/wildfly/security/elytron-base/main/wildfly-elytron-credential-store-*.jar" > /dev/null \
+        || die "bibliothèques Elytron absentes de $1"
+    printf '%s' "${base}/wildfly/security/elytron-base/main/*:${base}/wildfly/common/main/*:${base}/jboss/logging/main/*"
+}
+
+# Prépare le magasin des KEK d'api (vide, avec son mot de passe masqué, tiré par KekStoreInit.java) et le répertoire de
+# données, avant le démarrage et avant les migrations ; $1 : instance WildFly installée. Idempotent : rien d'existant
+# n'est remplacé. Aucune KEK ici : elle appartient à un établissement et porte un numéro (kid) tiré par
 # la base, donc créée après les migrations (scripts/prod/api-admin.sh key-new).
 prepare_api() {
-    local old_umask
+    local home="$1" store="${MIT_API_DIR}/kek-store.cs" old_umask
     old_umask="$(umask)"
     umask 077
     mkdir -p "$MIT_API_DIR" "$MIT_DATA_DIR"
     chmod 700 "$MIT_API_DIR" "$MIT_DATA_DIR"
-    if [[ ! -s "${MIT_API_DIR}/keystore.pass" ]]; then
-        [[ ! -e "${MIT_API_DIR}/api-keys.p12" ]] \
-            || die "magasin des KEK présent sans son mot de passe (${MIT_API_DIR}/keystore.pass) : ne rien recréer, voir docs/mise-en-production.md"
-        openssl rand -hex 24 > "${MIT_API_DIR}/keystore.pass"
+    if [[ ! -e "$store" && ! -e "${store}.mask" ]]; then
+        "${JAVA_HOME:+${JAVA_HOME}/bin/}java" -cp "$(elytron_classpath "$home")" "${MIT_CLI_DIR}/KekStoreInit.java" "$store" \
+            || die "création du magasin des KEK en échec"
+        log "magasin des KEK créé, vide (${store})"
     fi
-    printf 'MEDIMAGE_API_KEYSTORE_PASSWORD=%s\nexport MEDIMAGE_API_KEYSTORE_PASSWORD\n' \
-        "$(cat "${MIT_API_DIR}/keystore.pass")" > "${MIT_API_DIR}/api.env"
-    chmod 600 "${MIT_API_DIR}"/*
+    [[ -s "$store" && -s "${store}.mask" ]] \
+        || die "magasin des KEK incomplet (${store} et ${store}.mask) : ne rien recréer, voir docs/mise-en-production.md"
+    chmod 600 "$store" "${store}.mask"
     umask "$old_umask"
 }
 
 # Vrai si l'instance $1 est prête pour api : magasin des KEK, répertoire de données et bloc de standalone.conf.
 api_prepared() {
-    [[ -s "${MIT_API_DIR}/keystore.pass" && -s "${MIT_API_DIR}/api.env" && -d "$MIT_DATA_DIR" ]] \
+    [[ -s "${MIT_API_DIR}/kek-store.cs" && -s "${MIT_API_DIR}/kek-store.cs.mask" && -d "$MIT_DATA_DIR" ]] \
         && grep -q '^# >>> medimage-api' "$1/bin/standalone.conf"
 }
 

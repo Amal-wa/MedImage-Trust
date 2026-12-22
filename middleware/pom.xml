@@ -49,6 +49,8 @@
     -->
     <testcontainers.version>1.21.4</testcontainers.version>
     <postgresql.version>42.7.15</postgresql.version>
+    <!-- Magasin d'identifiants des KEK (api). Fourni par WildFly : version de son module, contrôlée comme Hibernate. -->
+    <elytron.version>2.9.4.Final</elytron.version>
     <!-- Lecture du contrat OpenAPI de la PWA par AccessMatrixTest (api), portée test. -->
     <snakeyaml.version>2.4</snakeyaml.version>
     <!--
@@ -107,6 +109,24 @@
         <artifactId>slf4j-api</artifactId>
         <version>${slf4j.version}</version>
         <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.wildfly.security</groupId>
+        <artifactId>wildfly-elytron-credential-store</artifactId>
+        <version>${elytron.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.wildfly.security</groupId>
+        <artifactId>wildfly-elytron-password-impl</artifactId>
+        <version>${elytron.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.wildfly.security</groupId>
+        <artifactId>wildfly-elytron-encryption</artifactId>
+        <version>${elytron.version}</version>
+        <scope>test</scope>
       </dependency>
       <dependency>
         <groupId>tn.medimage</groupId>

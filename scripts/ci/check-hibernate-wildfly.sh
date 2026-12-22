@@ -26,6 +26,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 VERSIONS="${MIT_CLI_DIR}/versions.properties"
 WILDFLY_VERSION="$(read_prop "$VERSIONS" WILDFLY_VERSION)"
 MODULE_DIR="modules/system/layers/base/org/hibernate/main"
+ELYTRON_DIR="modules/system/layers/base/org/wildfly/security/elytron-base/main"
 
 # Version d'Hibernate du POM parent : la propriété, une seule fois, et toute version explicite de hibernate-core ou
 # de hibernate-processor dans les POM du middleware égale à ${hibernate.version} (aucune version écrite en dur).
@@ -84,8 +85,8 @@ main() {
         fi
         TMP_DIR="$(mktemp -d)"
         trap 'rm -rf "$TMP_DIR"' EXIT
-        tar -xzf "$archive" -C "$TMP_DIR" "wildfly-${WILDFLY_VERSION}/${MODULE_DIR}/" \
-            || die "module ${MODULE_DIR} absent de l'archive $(basename "$archive")"
+        tar -xzf "$archive" -C "$TMP_DIR" "wildfly-${WILDFLY_VERSION}/${MODULE_DIR}/" "wildfly-${WILDFLY_VERSION}/${ELYTRON_DIR}/" \
+            || die "modules ${MODULE_DIR} et ${ELYTRON_DIR} absents de l'archive $(basename "$archive")"
         home="${TMP_DIR}/wildfly-${WILDFLY_VERSION}"
     fi
     wf_version="$(wildfly_hibernate_version "$home")"
@@ -93,6 +94,11 @@ main() {
         die "Hibernate du POM (${pom_version}) différent de celui de WildFly ${WILDFLY_VERSION} (${wf_version}) : aligner hibernate.version de middleware/pom.xml sur WildFly, ou changer de WildFly dans scripts/wildfly/versions.properties"
     fi
     log "Hibernate ${pom_version} : POM aligné sur WildFly ${WILDFLY_VERSION}"
+    # Elytron (magasin d'identifiants des KEK) : même règle, propriété elytron.version.
+    pom_version="$(sed -n 's:.*<elytron\.version>\(.*\)</elytron\.version>.*:\1:p' "${MIT_REPO}/middleware/pom.xml" | tr -d '\r')"
+    [[ -n "$pom_version" && -f "${home}/${ELYTRON_DIR}/wildfly-elytron-credential-store-${pom_version}.jar" ]] \
+        || die "Elytron du POM (${pom_version:-absent}) différent de celui de WildFly ${WILDFLY_VERSION} : aligner elytron.version de middleware/pom.xml"
+    log "Elytron ${pom_version} : POM aligné sur WildFly ${WILDFLY_VERSION}"
 }
 
 main "$@"

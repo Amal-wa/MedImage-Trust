@@ -36,12 +36,13 @@ import java.util.function.Function;
  *   <tr><td>DOWNLOAD</td><td>COPY_DOWNLOADED</td></tr>
  *   <tr><td>VERIFICATION</td><td>VERIFICATION_PERFORMED</td></tr>
  *   <tr><td>ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED</td><td>ACCESS_DENIED</td></tr>
- *   <tr><td>SUSPICIOUS_FILE</td><td>FILE_REJECTED si refusé (alerte A2), FILE_IMPORTED sinon</td></tr>
+ *   <tr><td>SUSPICIOUS_FILE, IMPORT</td><td>FILE_REJECTED si refusé (alerte A2), FILE_IMPORTED sinon</td></tr>
  *   <tr><td>KEY_ROTATION</td><td>KEY_ROTATION</td></tr>
+ *   <tr><td>RONI_VALIDATED, RONI_REFUSED</td><td>ROI_VALIDATED, ROI_REFUSED (alerte A4)</td></tr>
  * </table>
  *
  * <p>Les seuls regroupements sont des variantes d'un même fait, comptées ensemble par les alertes : échec
- * d'authentification (A1, A1B) et accès refusé. Ils sont figés par {@code AuditAdaptersTest} : un nouveau
+ * d'authentification (A1, A1B), accès refusé et fichier entrant. Ils sont figés par {@code AuditAdaptersTest} : un nouveau
  * regroupement fait échouer le test. Le type commun exact reste dans {@code resource}.</p>
  *
  * <p><b>Une chaîne par tenant.</b> Chaque événement est écrit dans la chaîne du tenant qu'il porte

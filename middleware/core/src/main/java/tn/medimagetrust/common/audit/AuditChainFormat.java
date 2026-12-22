@@ -152,8 +152,10 @@ public final class AuditChainFormat {
             case DOWNLOAD -> "COPY_DOWNLOADED";
             case VERIFICATION -> "VERIFICATION_PERFORMED";
             case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> "ACCESS_DENIED";
-            case SUSPICIOUS_FILE -> e.outcome() == AuditOutcome.FAILURE ? "FILE_REJECTED" : "FILE_IMPORTED";
+            case SUSPICIOUS_FILE, IMPORT -> e.outcome() == AuditOutcome.FAILURE ? "FILE_REJECTED" : "FILE_IMPORTED";
             case KEY_ROTATION -> "KEY_ROTATION";
+            case RONI_VALIDATED -> "ROI_VALIDATED";
+            case RONI_REFUSED -> "ROI_REFUSED";
         };
     }
 

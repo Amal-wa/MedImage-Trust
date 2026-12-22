@@ -47,6 +47,19 @@
       <groupId>org.hibernate.orm</groupId>
       <artifactId>hibernate-core</artifactId>
     </dependency>
+    <!-- Magasin d'identifiants des KEK. Fourni par WildFly (module public org.wildfly.security.elytron). -->
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-credential-store</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-password-impl</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-encryption</artifactId>
+    </dependency>
     <!-- Lecture et écriture DICOM : réservées au package dicom (règle ArchUnit). -->
     <dependency>
       <groupId>org.dcm4che</groupId>
@@ -129,6 +142,12 @@
         <artifactId>maven-war-plugin</artifactId>
         <configuration>
           <failOnMissingWebXml>false</failOnMissingWebXml>
+          <archive>
+            <manifestEntries>
+              <!-- API publique d'Elytron (credential store des KEK), demandée explicitement. -->
+              <Dependencies>org.wildfly.security.elytron</Dependencies>
+            </manifestEntries>
+          </archive>
         </configuration>
       </plugin>
       <plugin>

@@ -24,6 +24,10 @@ import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tn.medimagetrust.api.data.ImageRow;
+import tn.medimagetrust.api.images.ImageService;
+import tn.medimagetrust.api.images.RoniDecision;
+import tn.medimagetrust.api.jobs.ProcessingQueue;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditSink;
@@ -33,6 +37,7 @@ import tn.medimagetrust.common.security.RecentAuthenticationFilter;
 import tn.medimagetrust.common.security.RequireRecentAuth;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.security.TokenSecurityContext;
+import tn.medimagetrust.dicom.DicomAuditSink;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -101,7 +106,7 @@ class AccessMatrixTest {
         providers.register(new AccessMatrixFilter(() -> Optional.of(sink), clock));
         providers.register(new RecentAuthenticationFilter(new CurrentResource(), () -> Optional.of(sink), clock));
         providers.register(new WebApplicationExceptionMapper());
-        for (Object resource : List.of(new HealthResource(), new WhoAmIResource(), new MatrixStubs())) {
+        for (Object resource : List.of(new HealthResource(), new WhoAmIResource(), images(), new MatrixStubs())) {
             dispatcher.getRegistry().addSingletonResource(resource);
         }
     }
@@ -137,7 +142,8 @@ class AccessMatrixTest {
                 events.clear();
                 Answer a = call(o.method(), o.uri(), r);
                 if (o.isPublic() || o.roles().contains(r)) {
-                    assertTrue(a.status() == 200 || a.status() == 204, label + " : " + a.status());
+                    assertTrue(a.status() == (o.id().equals("importerImage") ? 201 : 200) || a.status() == 204,
+                            label + " : " + a.status());
                     assertTrue(events.isEmpty(), label);
                 } else {
                     assertEquals(404, a.status(), label);
@@ -184,7 +190,8 @@ class AccessMatrixTest {
                     assertEquals(401, status, r + " " + o.id());
                     critical++;
                 } else {
-                    assertTrue(status == 200 || status == 204, r + " " + o.id());
+                    assertTrue(status == (o.id().equals("importerImage") ? 201 : 200) || status == 204,
+                            r + " " + o.id());
                 }
             }
         }
@@ -227,7 +234,8 @@ class AccessMatrixTest {
     @Test
     @DisplayName("Démarrage refusé : opération absente, rôles différents, ré-authentification absente ou différente")
     void startupValidation() {
-        for (Class<?> type : List.of(HealthResource.class, WhoAmIResource.class, MatrixStubs.class)) {
+        for (Class<?> type : List.of(HealthResource.class, WhoAmIResource.class, ImageResource.class,
+                MatrixStubs.class)) {
             for (Method m : type.getDeclaredMethods()) {
                 if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && !m.isSynthetic()) {
                     AccessMatrix.validate(type, m);
@@ -242,6 +250,49 @@ class AccessMatrixTest {
     }
 
     // ---------------------------------------------------------------------------------------------------- aides
+
+    /** La vraie ressource, sur un service qui répond toujours : seuls les droits sont en jeu ici. */
+    private ImageResource images() {
+        ImageRow row = new ImageRow();
+        row.id = UUID.randomUUID();
+        row.caseRef = UUID.randomUUID();
+        row.state = "marquable";
+        row.modality = "CT";
+        row.importedAt = NOW;
+        row.sha256 = new byte[32];
+        ImageService service = new ImageService() {
+            @Override
+            public List<ImageRow> list(MedImagePrincipal who) {
+                return List.of(row);
+            }
+
+            @Override
+            public Optional<ImageRow> find(MedImagePrincipal who, UUID id) {
+                return Optional.of(row);
+            }
+
+            @Override
+            public ImageRow importImage(MedImagePrincipal who, byte[] file, byte[] sha256, DicomAuditSink dicom) {
+                return row;
+            }
+
+            @Override
+            public Optional<byte[]> preview(MedImagePrincipal who, UUID id) {
+                return Optional.of(new byte[1]);
+            }
+
+            @Override
+            public Optional<byte[]> mask(MedImagePrincipal who, UUID id) {
+                return Optional.of(new byte[1]);
+            }
+
+            @Override
+            public Optional<ImageRow> decide(MedImagePrincipal who, UUID id, RoniDecision decision) {
+                return Optional.of(row);
+            }
+        };
+        return new ImageResource(service, new ProcessingQueue(Runnable::run), sink, Clock.systemUTC());
+    }
 
     /** Opérations servies par api : celles du contrat, plus whoami. */
     private static List<Operation> operations() throws IOException {
@@ -277,7 +328,16 @@ class AccessMatrixTest {
         try {
             role = as;
             MockHttpResponse response = new MockHttpResponse();
-            dispatcher.invoke(MockHttpRequest.create(method, uri), response);
+            MockHttpRequest request = MockHttpRequest.create(method, uri);
+            if (method.equals("POST") && uri.endsWith("/images")) {
+                byte[] file = {1};
+                request.content(file).header("Content-Type", "application/dicom").header("Content-Length", "1")
+                        .header("Repr-Digest", ImageCalls.digest(file));
+            } else if (uri.endsWith("/decision-roni")) {
+                request.content("{\"decision\":\"refuser\",\"motif\":\"autre\"}".getBytes(StandardCharsets.UTF_8))
+                        .header("Content-Type", "application/json");
+            }
+            dispatcher.invoke(request, response);
             Object challenge = response.getOutputHeaders().getFirst("WWW-Authenticate");
             return new Answer(response.getStatus(), response.getContentAsString(),
                     challenge == null ? null : challenge.toString());

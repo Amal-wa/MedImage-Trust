@@ -1,8 +1,9 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { IDS } from '../../src/mocks/apiHandlers'
-import { loginAs, recordRequests, renderAt } from './helpers'
+import { cfg, loginAs, recordRequests, renderAt, server } from './helpers'
 
 describe('T-SEC-M02 validation humaine de la RONI ; motif obligatoire pour un refus', () => {
   it('aperçu étiqueté avec la RONI superposée, puis validation', async () => {
@@ -12,7 +13,10 @@ describe('T-SEC-M02 validation humaine de la RONI ; motif obligatoire pour un re
     expect(await screen.findByTestId('roni-overlay')).toBeInTheDocument()
     await userEvent.click(screen.getByLabelText('Afficher la RONI superposée'))
     expect(screen.queryByTestId('roni-overlay')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Valider la RONI' }))
+    const valider = screen.getByRole('button', { name: 'Valider la RONI' })
+    expect(valider).toBeDisabled()
+    await userEvent.click(screen.getByLabelText(/aucun texte n’est incrusté/))
+    await userEvent.click(valider)
     expect(await screen.findByText('RONI validée : l’image est marquable.')).toBeInTheDocument()
     expect(screen.getByTestId('etat-image').textContent).toBe('Marquable (RONI validée)')
   })
@@ -26,7 +30,9 @@ describe('T-SEC-M02 validation humaine de la RONI ; motif obligatoire pour un re
     expect(screen.getByText(/Le motif est obligatoire/)).toBeInTheDocument()
     expect(screen.getByLabelText('Motif du refus (obligatoire)')).toHaveAttribute('aria-invalid', 'true')
     expect(seen.filter((s) => s.url.endsWith('/decision-roni'))).toHaveLength(0)
-    await userEvent.type(screen.getByLabelText('Motif du refus (obligatoire)'), 'La RONI recouvre une zone utile')
+    // Liste fermée : aucun champ de texte libre, où une donnée de santé pourrait être écrite.
+    expect(screen.queryByRole('textbox')).toBeNull()
+    await userEvent.selectOptions(screen.getByLabelText('Motif du refus (obligatoire)'), 'zone_utile_couverte')
     await userEvent.click(screen.getByRole('button', { name: 'Confirmer le refus' }))
     await waitFor(() => expect(seen.filter((s) => s.url.endsWith('/decision-roni'))).toHaveLength(1))
     expect(await screen.findByText(/Refus enregistré/)).toBeInTheDocument()
@@ -43,5 +49,22 @@ describe('T-SEC-D08 T-SEC-M04 statut « non marquable » affiché tel quel, sans
     expect(notice.textContent).toContain('ne peut pas être modifié')
     const buttons = screen.queryAllByRole('button').map((b) => b.textContent ?? '')
     expect(buttons.filter((t) => /valider|forcer|marquer|refuser/i.test(t))).toEqual([])
+  })
+
+  it('annotation incrustée déclarée : aucun aperçu demandé ni affiché', async () => {
+    await loginAs('clinicien')
+    const seen = recordRequests()
+    server.use(
+      http.get(`${cfg.apiOrigin}/api/images/${IDS.imgNonMarquable}`, () =>
+        HttpResponse.json({
+          id: IDS.imgNonMarquable, etat: 'non_marquable', motifNonMarquable: 'annotation_incrustee', modalite: 'CR',
+          lignes: 256, colonnes: 256, importeeLe: '2026-12-01T09:05:00Z', sha256: 'a'.repeat(64),
+        }),
+      ),
+    )
+    renderAt(`/images/${IDS.imgNonMarquable}/roni`)
+    expect(await screen.findByTestId('apercu-refuse')).toBeInTheDocument()
+    expect(screen.queryByTestId('preview')).toBeNull()
+    expect(seen.filter((s) => /apercu|roni-masque/.test(s.url))).toHaveLength(0)
   })
 })

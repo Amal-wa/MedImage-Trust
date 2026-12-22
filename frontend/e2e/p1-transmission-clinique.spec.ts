@@ -9,14 +9,19 @@ test('P1 transmission clinique : import, RONI, émission, consultation, téléch
   await page.getByRole('button', { name: 'Importer', exact: true }).click()
   // SEC-F03 : SHA-256 client et serveur affichés et concordants.
   await expect(page.getByTestId('sha-serveur')).toHaveText(await page.getByTestId('sha-client').innerText())
+  const image = await page.getByTestId('image-id').innerText()
+  await expect(page.getByTestId('reference-dossier')).toHaveText(/^[A-Za-z0-9._:-]{1,64}$/)
   await page.getByRole('link', { name: 'Examiner et valider la RONI proposée' }).click()
   await expect(page.getByText('Aperçu non diagnostique')).toBeVisible()
   await expect(page.getByTestId('roni-overlay')).toBeVisible()
+  // SEC-M02 : validation impossible sans attester l'absence de texte incrusté.
+  await expect(page.getByRole('button', { name: 'Valider la RONI' })).toBeDisabled()
+  await page.getByLabel(/aucun texte n’est incrusté/).check()
   await page.getByRole('button', { name: 'Valider la RONI' }).click()
   await expect(page.getByText('RONI validée : l’image est marquable.')).toBeVisible()
 
   await nav(page, 'Images et RONI')
-  await page.getByRole('row', { name: /Import synthétique/ }).getByRole('link', { name: 'Émettre' }).click()
+  await page.getByRole('row', { name: image }).getByRole('link', { name: 'Émettre' }).click()
   await page.getByLabel('Destinataire (spécialiste)').selectOption({ index: 1 })
   await expect(page.getByTestId('avertissement-degrade')).toHaveCount(0)
   await page.getByRole('button', { name: 'Émettre la copie' }).click()

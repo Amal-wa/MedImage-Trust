@@ -14,6 +14,7 @@ import tn.medimagetrust.api.data.DirectoryRepository_;
 import tn.medimagetrust.api.data.PostgresAuditStore;
 import tn.medimagetrust.api.data.PostgresKeyRegistry;
 import tn.medimagetrust.api.keys.KekStore;
+import tn.medimagetrust.api.keys.StoreMasks;
 import tn.medimagetrust.api.keys.TenantKeyProvider;
 import tn.medimagetrust.api.storage.EncryptedFileStore;
 import tn.medimagetrust.audit.AuditEntry;
@@ -107,8 +108,8 @@ class ApiAdminPostgresTest {
     }
 
     private KekStore store(String file) {
-        return new KekStore(Map.of(KekStore.PATH_PROPERTY, dir.resolve(file).toString())::get,
-                name -> storePassword, Clock.systemUTC());
+        StoreMasks.write(dir.resolve(file), storePassword);
+        return new KekStore(Map.of(KekStore.PATH_PROPERTY, dir.resolve(file).toString())::get, Clock.systemUTC());
     }
 
     private Run run(KekStore store, List<String> phrases, String... args) {

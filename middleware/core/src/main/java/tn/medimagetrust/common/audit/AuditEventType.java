@@ -20,6 +20,12 @@ public enum AuditEventType {
     SUSPICIOUS_FILE,
     /** Nouvelle clé de signature des jetons devenue active (iam). */
     KEY_ROTATION,
+    /** Import d'une image (ressource : son identifiant), ou fichier refusé à l'entrée (motif codé). */
+    IMPORT,
+    /** Masque RONI validé par une personne. */
+    RONI_VALIDATED,
+    /** Masque RONI refusé par une personne (compté par l'alerte A4). */
+    RONI_REFUSED,
     /**
      * Refus de connexion d'iam ({@code /oauth/authorize}, {@code /reauth}) : la raison précise (code court) est le
      * motif de l'événement ; la réponse au client, elle, ne la révèle jamais.

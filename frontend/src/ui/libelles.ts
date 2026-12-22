@@ -1,4 +1,4 @@
-import type { EtatEmission, EtatImage, MotifEmission, MotifNonMarquable, RegleAlerte, Role } from '../api/types'
+import type { EtatEmission, EtatImage, Image, MotifEmission, MotifNonMarquable, MotifRefusRoni, RegleAlerte, Role } from '../api/types'
 
 export const ROLE_LABELS: Record<Role, string> = {
   clinicien: 'Clinicien',
@@ -23,6 +23,14 @@ export const MOTIF_NON_MARQUABLE: Record<MotifNonMarquable, string> = {
   roi_insuffisante: 'ROI inférieure à 5 % de l’image',
   roni_refusee: 'Proposition de RONI refusée par un utilisateur',
   controle_copie_echec: 'Contrôle de la copie en échec',
+}
+
+export const MOTIF_REFUS_RONI: Record<MotifRefusRoni, string> = {
+  zone_utile_couverte: 'La RONI couvre une zone utile au diagnostic',
+  masque_incorrect: 'Le masque ne suit pas le fond de l’image',
+  texte_incruste: 'Du texte est incrusté dans l’image',
+  qualite_insuffisante: 'La qualité de l’image ne permet pas de juger',
+  autre: 'Autre raison',
 }
 
 export const ETAT_EMISSION: Record<EtatEmission, string> = {
@@ -68,6 +76,16 @@ export const REGLES_ALERTE: Record<RegleAlerte, string> = {
   A5: 'Changement de privilège',
   A6: 'Écart de SHA-256 d’un original',
   A7: 'Rupture de la chaîne du journal',
+}
+
+/** Fin de l'identifiant technique : distingue deux images de même modalité et de mêmes dimensions. */
+export function imageCourte(i: Pick<Image, 'id'>): string {
+  return i.id.slice(-8)
+}
+
+/** Libellé d'une image, sans aucun texte venu du fichier : modalité, dimensions, date d'import, identifiant court. */
+export function imageLabel(i: Image): string {
+  return `${i.modalite} ${i.colonnes} × ${i.lignes}, importée le ${formatDate(i.importeeLe)} (image ${imageCourte(i)})`
 }
 
 export function formatDate(iso: string): string {

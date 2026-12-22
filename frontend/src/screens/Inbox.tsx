@@ -31,7 +31,7 @@ export function Inbox() {
             {state.data.map((c) => (
               <tr key={c.id}>
                 <td>{formatDate(c.recueLe)}</td>
-                <td>{c.emetteur}</td>
+                <td data-testid="emetteur">{c.emetteur}</td>
                 <td>{c.flux === 'clinique' ? 'Clinique' : 'Recherche'}</td>
                 <td>{c.modalite}</td>
                 <td>

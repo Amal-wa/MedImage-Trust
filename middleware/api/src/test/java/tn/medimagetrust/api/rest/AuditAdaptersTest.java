@@ -107,6 +107,10 @@ class AuditAdaptersTest {
             Map.entry(AuditEventType.REAUTH_REQUIRED, new EventType[] {EventType.ACCESS_DENIED, EventType.ACCESS_DENIED}),
             Map.entry(AuditEventType.SUSPICIOUS_FILE,
                     new EventType[] {EventType.FILE_IMPORTED, EventType.FILE_REJECTED}),
+            Map.entry(AuditEventType.IMPORT, new EventType[] {EventType.FILE_IMPORTED, EventType.FILE_REJECTED}),
+            Map.entry(AuditEventType.RONI_VALIDATED,
+                    new EventType[] {EventType.ROI_VALIDATED, EventType.ROI_VALIDATED}),
+            Map.entry(AuditEventType.RONI_REFUSED, new EventType[] {EventType.ROI_REFUSED, EventType.ROI_REFUSED}),
             Map.entry(AuditEventType.KEY_ROTATION, new EventType[] {EventType.KEY_ROTATION, EventType.KEY_ROTATION}),
             Map.entry(AuditEventType.LOGIN_REFUSED, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
             Map.entry(AuditEventType.TOKEN_REFUSED, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
@@ -121,6 +125,9 @@ class AuditAdaptersTest {
                     AuditEventType.LOGIN_REFUSED, AuditEventType.TOKEN_REFUSED),
             // Désactivation, réactivation ou nouveau second facteur d'un compte : changement de ses droits (alerte A5).
             EventType.ROLE_CHANGE, EnumSet.of(AuditEventType.PRIVILEGE_CHANGE, AuditEventType.ACCOUNT_ADMIN),
+            // Fichier entrant : importé ou signalé, refusé ou suspect (alerte A2).
+            EventType.FILE_IMPORTED, EnumSet.of(AuditEventType.SUSPICIOUS_FILE, AuditEventType.IMPORT),
+            EventType.FILE_REJECTED, EnumSet.of(AuditEventType.SUSPICIOUS_FILE, AuditEventType.IMPORT),
             EventType.ACCESS_DENIED, EnumSet.of(AuditEventType.ACCESS_DENIED, AuditEventType.AUTH_TOKEN_REJECTED,
                     AuditEventType.REAUTH_REQUIRED));
 

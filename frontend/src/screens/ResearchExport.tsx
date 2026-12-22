@@ -3,11 +3,11 @@ import { apiJson, apiPath, poll } from '../api/client'
 import type { Destinataire, Emission, Image, Protocole } from '../api/types'
 import { withRecentAuth } from '../auth/reauth'
 import { ErrorNotice } from '../ui/ErrorNotice'
-import { MOTIF_NON_MARQUABLE } from '../ui/libelles'
+import { MOTIF_NON_MARQUABLE, imageLabel } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
 import { PreviewImage } from '../ui/PreviewImage'
 import { useApi } from '../ui/useApi'
-import { EmissionResult, imageLabel } from './emissionCommon'
+import { EmissionResult } from './emissionCommon'
 
 /**
  * CU04 : export de recherche. Attestation « aucun identifiant incrusté » obligatoire, après examen de l'aperçu

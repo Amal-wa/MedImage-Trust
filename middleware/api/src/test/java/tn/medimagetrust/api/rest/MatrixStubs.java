@@ -21,42 +21,6 @@ import static tn.medimagetrust.common.security.Roles.SPECIALISTE;
 public class MatrixStubs {
 
     @GET
-    @Path("/images")
-    @RolesAllowed({CLINICIEN, SPECIALISTE})
-    public void listerImages() {
-    }
-
-    @POST
-    @Path("/images")
-    @RolesAllowed({CLINICIEN, SPECIALISTE})
-    public void importerImage() {
-    }
-
-    @GET
-    @Path("/images/{imageId}")
-    @RolesAllowed({CLINICIEN, SPECIALISTE})
-    public void lireImage() {
-    }
-
-    @GET
-    @Path("/images/{imageId}/apercu")
-    @RolesAllowed({CLINICIEN, SPECIALISTE})
-    public void apercuImage() {
-    }
-
-    @GET
-    @Path("/images/{imageId}/roni-masque")
-    @RolesAllowed({CLINICIEN, SPECIALISTE})
-    public void masqueRoni() {
-    }
-
-    @POST
-    @Path("/images/{imageId}/decision-roni")
-    @RolesAllowed({CLINICIEN, SPECIALISTE})
-    public void deciderRoni() {
-    }
-
-    @GET
     @Path("/destinataires")
     @RolesAllowed(CLINICIEN)
     public void listerDestinataires() {

@@ -334,6 +334,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 
 - [`api/docs/droits.md`](api/docs/droits.md) : matrice des droits, ordre des contrôles.
 - [`api/docs/schema.md`](api/docs/schema.md) : tables métier, registre des clés, dépôt entre établissements.
+- [`api/docs/images.md`](api/docs/images.md) : import, aperçu, masque et décision RONI.
 - [`api/docs/stockage.md`](api/docs/stockage.md) : KEK, export, fichiers chiffrés, mémoire et file, mode dégradé.
 - [`api/docs/crypto.md`](api/docs/crypto.md) : hiérarchie des clés (KEK seule), formats HKDF et AAD, API.
 - [`api/docs/embedding.md`](api/docs/embedding.md) : profil 4 (RONI par blocs, argument de stabilité du masque, remplissage), Δ(B), mode signé, condensats, `FBlockChannel`, bilan mémoire, décisions de conception, limites connues.
@@ -370,14 +371,14 @@ JWK ; seul le code Java porte un nom distinct.
 |---|---|---|---|
 | Watermark ↔ registre | B_eff, clé publique du kid et version du jeton S sont fournis par l'appelant ; le registre réel n'est pas encore branché | lecture du registre à l'étape d'intégration (prompt 14) | Nour, Amel |
 | Vérification de W | clé dérivée de la KEK locale, pas le registre des clés publiques | registre des clés publiques (§4.2, SEC-K05) | Nour |
-| Production des clés | KEK dans un key-store PKCS#12 déclaré dans Elytron (`KekStore`), mot de passe dans un fichier 600 et l'environnement de WildFly | credential store ouvert par un mot de passe masqué (§8.2, §8.6) | écart gardé, voir `api/docs/stockage.md` |
+| Production des clés | KEK dans un credential store Elytron (`KekStore`), mot de passe masqué ; le masquage n'est pas une protection (`api/docs/stockage.md`) | credential store ouvert par un mot de passe masqué (§8.2, §8.6) : conforme | Azure Key Vault en v2 |
 | Découverte de `NoStoreFilter` | vérifiée sans serveur (`NoStoreFilterPackagingTest`) ; contrôlée sur serveur par le test de fumée de `scripts/deploy.sh` (job CD dev), **pas encore exécuté** | en-tête `Cache-Control: no-store` sur `/api/health` et `/iam/health` | premier passage du job CD dev |
 | Test de fumée `/api/whoami` | endpoint livré (`WhoAmIResource`, `@RolesAllowed` tous rôles) : sans jeton, 401 `application/problem+json`. La tolérance du 404 reste dans `scripts/deploy.sh` et `LoadBench` (`TODO(prompt-12)`), hors du périmètre de ce prompt | contrôle strict | retirer la tolérance au prochain passage sur `scripts/` |
 | Liste de révocation | `RepositoryTokenRevocationList` (core, table `revoked_token`, dépôt Jakarta Data) : bean CDI sur l'unité `revocation` ; base injoignable : tout jeton est refusé (échec fermé). Une source `MedImageDS` non déclarée fait échouer le déploiement (dépendance de l'unité de persistance) | source de données configurée sur le serveur (`iam-datasources.cli`) | installation |
 | Émission des jetons | iam émet les jetons et publie `/.well-known/jwks.json` (prompt 13) ; pas de page de connexion (la PWA poste vers `/oauth/authorize`) ; non exécuté sur un WildFly réel | page de connexion d'iam (EP01) | prompt dédié |
 | Journal d'audit | `AuditChainSink` écrit dans la table `audit_log` (`PostgresAuditStore`) ; alertes inscrites dans la chaîne et signalées dans le journal du serveur ; fenêtres de comptage propres à une instance | alertes livrées au responsable sécurité | phase 4b |
 | Schéma de la chaîne | `audit.EventType` est la seule liste des types de la chaîne (recopiée dans le `CHECK` SQL) ; chaque type commun y a une image testée (`AuditAdaptersTest`) : `TOKEN_REVOKED` → `LOGOUT`, `DOWNLOAD` → `COPY_DOWNLOADED`, `EMISSION` → `COPY_ISSUED`. Seuls regroupements, figés par le test : `LOGIN_FAILURE` et `MFA_FAILURE` → `AUTH_FAILURE` (alertes A1, A1B), refus → `ACCESS_DENIED`. Pas de champ « motif » : le type exact et le motif (ou la ressource) sont gardés dans `resource` (`TYPE:motif`) | chaîne persistante | prompt 14 |
-| TLS du jeu de clés en dev | `JwksKeyResolver` exige https et utilise le magasin de confiance de la JVM : le certificat autosigné `*.medimage.localhost` doit y être ajouté, sinon api refuse tous les jetons | lecture du jeu de clés d'iam | installation dev |
+| TLS du jeu de clés en dev | `JwksKeyResolver` exige https : `tune_dev_trust` (`scripts/lib/common.sh`) fait confiance au certificat autosigné de dev, en dev seulement | lecture du jeu de clés d'iam | fait, vérifié par le banc `e2e-iam` |
 | Découverte des fournisseurs de core | filtres, mappers et beans CDI de core vérifiés sans serveur ; leur découverte réelle par WildFly (comme `NoStoreFilter`) n'est **pas encore exécutée** sur serveur | 401 sur `/api/whoami`, `X-Correlation-ID` sur toutes les réponses | premier passage du job CD dev |
 | iam | fournisseur d'identité (prompt 13) ; écarts et limites dans `iam/docs/iam.md` (SHA3-224 côté client retiré, ralentissement du dossier, TOTP pour tous les rôles, PKCS#12 plutôt que credential-store) | — | — |
 

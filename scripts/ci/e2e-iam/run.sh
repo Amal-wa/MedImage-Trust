@@ -4,7 +4,8 @@
 # Usage : scripts/ci/e2e-iam/run.sh <up|test|down|all>
 #   up   : PostgreSQL 18, WildFly 42 configuré par les fonctions réelles de scripts/lib/common.sh (dev), migrations
 #          Flyway (db-migrate), comptes de test créés par l'outil réel CreateAccount, api, iam et PWA déployés ;
-#   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts) ;
+#   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts : connexion, images), puis
+#          contrôle du tas après la charge d'images ;
 #   down : arrêt et suppression des conteneurs et des volumes (secrets compris) ;
 #   all  : up, test, down (down même en cas d'échec).
 # Prérequis : Docker (compose), JDK et Maven déjà passés (middleware/*/target : WAR d'api et d'iam, cli-lib d'iam,
@@ -92,6 +93,7 @@ up() {
 run_tests() {
     [[ -s "$SECRETS" ]] || die "comptes de test absents (${SECRETS}) : lancer d'abord « $0 up »"
     (cd "${MIT_REPO}/frontend" && npx playwright test -c playwright.iam.config.ts)
+    in_wildfly check-load
 }
 
 down() {

@@ -75,7 +75,7 @@ Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que la cor
 | Fichier | Rôle |
 |---|---|
 | `tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron en TLSv1.3 seulement, sur l'écouteur HTTPS |
-| `limits.cli` | `max-post-size` et `read-timeout` de l'écouteur HTTPS ; `managed-executor-service` `medimage-imaging` |
+| `limits.cli` | `max-post-size`, `read-timeout` et `enable-http2` (`false`) de l'écouteur HTTPS ; `managed-executor-service` `medimage-imaging` |
 | `cors.cli` | CORS de la PWA sur les hôtes api et iam, sans toucher aux copies (comme `hsts.cli`) : remplace la valeur des filtres `Access-Control-Allow-Headers` (`repr-digest` en plus) et `Access-Control-Expose-Headers` (`retry-after`, `x-correlation-id`, `www-authenticate` en plus), et le prédicat des sept `filter-ref` CORS d'`api-host` et d'`iam-host` par `equals(%{i,Origin},'https://www.<domaine>')` : origine de la PWA seulement, égalité exacte (le constat 1 ne s'applique plus à ces deux hôtes). Idempotent (`write-attribute`), appliqué par `install-wildfly.sh` et à chaque `deploy.sh`. **Vérifié** sur WildFly 42.0.0.Final (conteneur local, après `default-host.cli` et `add-api.cli` intacts) : `https://www.medimage.localhost` reçoit les en-têtes ; `admin.`, `wwwxmedimage.localhost` et un site étranger n'en reçoivent aucun ; www garde le motif des scripts fournis |
 | `hsts.cli` | remplace la valeur du filtre `hsts-header` (créé par `default-host.cli`, valeur fixe du script fourni) par `hsts.value` de l'environnement ; `default-host.cli` reste inchangé |
 | `api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |

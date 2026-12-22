@@ -246,7 +246,7 @@ d'audit, registre des tenants, iam) ; schémas appliqués par **Flyway** au dép
 | Fenêtre de migration : script root, configuration, règle sudo, fermeture au démarrage | `/usr/local/sbin/medimage-db-window` (root, 755), `/usr/local/lib/medimage/db-window.conf` (root, 644), `/etc/sudoers.d/medimage-db-window` (440), `medimage-db-window-boot.service` | idem |
 | Mot de passe de l'outil d'administration (`medimage_admin`) | `/etc/medimage/db-admin.pass` (deploy, 600) | idem |
 | Mots de passe d'api et d'iam (`medimage_api`, `medimage_iam`) | magasin d'identifiants Elytron `medimage-db` (`/opt/medimage/iam/db-credentials.cs`), lu par les sources de données | idem |
-| Magasin des KEK, son mot de passe, répertoire de données | `/opt/medimage/api` (deploy, 700), `/opt/medimage/data` (deploy, 700) | `scripts/prod/prepare-api.sh` (deploy) |
+| Magasin des KEK (credential store Elytron), son mot de passe masqué, répertoire de données | `/opt/medimage/api` (deploy, 700), `/opt/medimage/data` (deploy, 700) | `scripts/prod/prepare-api.sh` (deploy) |
 | Copie des fichiers chiffrés, sans les KEK | `/var/backups/medimage-files` (deploy, 700), `medimage-files-backup.service` | `bootstrap-postgres.sh` |
 | Schémas (migrations `V1` à `V8`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
 
@@ -469,12 +469,15 @@ Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne c
 | # | Où | Commande | Si elle manque |
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés | la migration échoue, la base et la version active restent inchangées |
-| 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire | `activate.sh` s'arrête avant la migration |
+| 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
 | 3 | poste | déploiement (étape 2) : V7 et V8, puis bascule | — |
 | 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés |
 
 Le magasin est prêt avant la migration, mais chaque KEK est créée après : son numéro (kid) vient d'une séquence que V7
 installe.
+
+Le mot de passe du magasin est masqué, pas protégé : **la prise du compte `deploy` donne les KEK**. Accès SSH de
+`deploy` par clé seulement, réservé à la CI et à l'administration (`middleware/api/docs/stockage.md`).
 
 Étape 2, en `<admin>` ; WildFly redémarre une fois (quelques secondes de coupure). Relancer ne change rien :
 

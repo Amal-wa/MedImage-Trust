@@ -1,10 +1,6 @@
-import type { Emission, Image } from '../api/types'
+import type { Emission } from '../api/types'
 import { ETAT_EMISSION, MOTIF_EMISSION } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
-
-export function imageLabel(i: Image): string {
-  return `${i.libelle ?? 'Sans description'} — ${i.modalite} ${i.colonnes} × ${i.lignes}`
-}
 
 /** Résultat d'une émission ou d'un export suivi jusqu'à son état final (SEC-R02). */
 export function EmissionResult({ emission }: { emission: Emission }) {

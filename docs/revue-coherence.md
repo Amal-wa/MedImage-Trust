@@ -598,19 +598,19 @@ serveur de prod n'a pas été touché. Ni commit ni push.
 | 110 | Moyen | core : `WebApplicationExceptionMapper` | Un 403 levé par le serveur ou un cadre ne laissait aucune trace. | Événement `ACCESS_DENIED` ; audit impossible : 503. | `ExceptionMappersTest` | Corrigé |
 | 111 | Faible | `PostgresAuditStore`, V7 | Constat 55 : genèse à zéro d'une chaîne antérieure à V2. | `audit_chain_genesis()`. | `003_api_business_test.sql`, `ApiPostgresTest` | Corrigé |
 | 112 | Élevé | api | Le journal d'audit et les alertes d'api étaient en mémoire : perdus à chaque redémarrage. | Chaîne dans `audit_log` ; alertes inscrites dans la chaîne. | `ApiPostgresTest` | Corrigé |
-| 113 | Moyen | KEK | Le dossier (§8.2, §8.6) demande un credential store à mot de passe masqué. Ici : key-store PKCS#12, mot de passe dans un fichier 600, l'environnement de WildFly et `standalone.xml`, comme iam. | Écart gardé : un mot de passe masqué est réversible, la protection réelle est celle du compte `deploy`. | — | Ouvert, à valider |
-| 114 | Faible | ordre des étapes | La consigne voulait la KEK avant la migration. Le kid vient d'une séquence créée par V7. | Magasin, mot de passe et rôles SQL avant ; KEK juste après. Sans KEK, import et émission refusés. | — | Écart, à valider |
+| 113 | Moyen | KEK | Le dossier (§8.2, §8.6) demande un credential store à mot de passe masqué. Ici : key-store PKCS#12, mot de passe dans un fichier 600, l'environnement de WildFly et `standalone.xml`, comme iam. | Credential store Elytron à mot de passe masqué (section 17, constat 128). | `KekStoreTest`, banc | Corrigé en phase 2 |
+| 114 | Faible | ordre des étapes | La consigne voulait la KEK avant la migration. Le kid vient d'une séquence créée par V7. | Magasin, mot de passe et rôles SQL avant ; KEK juste après. Sans KEK, import et émission refusés. | — | Écart accepté |
 | 115 | Moyen | KEK | La perte du serveur sans export des KEK rend tous les fichiers illisibles. Rien n'oblige à faire l'export. | Procédure écrite ; à faire après chaque `key-new`. | `exportAndRestore` | Procédure manuelle |
-| 116 | Moyen | sauvegardes | Base et fichiers chiffrés sont sauvegardés sur le même serveur. | À prévoir : copie hors serveur à rétention immuable. | — | Ouvert |
-| 117 | Moyen | conservation | Aucune suppression ni durée de conservation des images en v1. La loi organique tunisienne n° 2004-63 du 27 juillet 2004 (protection des données à caractère personnel) encadre la conservation. | Rien en v1, par décision. À définir avec le responsable du traitement : durée, suppression, preuve de la suppression. | — | Ouvert |
+| 116 | Moyen | sauvegardes | Base et fichiers chiffrés sont sauvegardés sur le même serveur. | À prévoir : copie hors serveur à rétention immuable. | — | Écart noté |
+| 117 | Moyen | conservation | Aucune suppression ni durée de conservation des images en v1. La loi organique tunisienne n° 2004-63 du 27 juillet 2004 (protection des données à caractère personnel) encadre la conservation. | Rien en v1, par décision. À définir avec le responsable du traitement : durée, suppression, preuve de la suppression. | — | Écart noté |
 | 118 | Moyen | alertes | Les fenêtres de comptage sont propres à une instance. Les événements écrits par une fonction SQL ou par iam ne passent pas par le moteur. | Phase 4b. | — | Ouvert |
 | 119 | Faible | audit | Pas de type d'événement pour l'annuaire, les protocoles et les relations d'échange. | Audités en `ROLE_CHANGE`, avec une ressource distincte. Un type dédié demande une migration. | `ApiAdminPostgresTest` | Écart assumé |
 | 120 | Moyen | iam : `CreateAccount` | Un compte peut cumuler administrateur et responsable sécurité : une seule personne peut agir et surveiller. | Phase 4a. | — | Ouvert |
 | 121 | Moyen | api : `DicomWriter` | Refuse d'écrire une copie non marquée : l'émission dégradée est impossible en l'état. | Phase 3a. | — | Ouvert |
 | 122 | Faible | contrat de la PWA | 12 motifs de vérification au contrat, 8 dans `VerificationReason`. | Contrat corrigé en phase 3b. | — | Ouvert |
-| 123 | Faible | stockage | Un arrêt brutal entre le fichier et la ligne en base laisse un fichier chiffré sans ligne. Les fichiers temporaires ne sont pas encore nettoyés au démarrage. | Nettoyage branché en phase 2 ; contrôle quotidien en phase 4b. | `EncryptedFileStoreTest.cleanTemporaries` | Ouvert |
+| 123 | Faible | stockage | Un arrêt brutal entre le fichier et la ligne en base laisse un fichier chiffré sans ligne. Les fichiers temporaires ne sont pas encore nettoyés au démarrage. | Nettoyage branché en phase 2 ; contrôle quotidien en phase 4b. | `EncryptedFileStoreTest.cleanTemporaries` | Nettoyage branché au démarrage (phase 2) ; contrôle quotidien ouvert |
 | 124 | Faible | annuaire | `recipient-add` ne vérifie pas que le compte destinataire a un rôle de réception. | Phase 3a. | — | Ouvert |
-| 125 | Moyen | réception | Une copie déposée ailleurs reste chiffrée sous la KEK de l'émetteur, que `TenantKeyProvider` refuse au destinataire. | À trancher en phase 3a : rechiffrer, ou lecture limitée à une réception enregistrée. | — | Ouvert |
+| 125 | Moyen | réception | Une copie déposée ailleurs reste chiffrée sous la KEK de l'émetteur, que `TenantKeyProvider` refuse au destinataire. | Décidé : en phase 3a, re-chiffrement au dépôt avec la KEK du destinataire, en une seule opération atomique, sans copie en clair sur le disque. | — | Ouvert (phase 3a) |
 | 126 | Faible | mémoire | Tas de 2,5 Go, 4 traitements et 3 envois : valeurs calculées, pas mesurées. | Mesure avec des tailles réelles en phases 2 et 3. | — | Ouvert |
 
 ### 16.3 Vérifications
@@ -631,3 +631,76 @@ serveur de prod n'a pas été touché. Ni commit ni push.
 Trouvé par ces vérifications et corrigé, dans les tests seulement : avec une grappe fournie par `MEDIMAGE_TEST_PG_URL`,
 `PostgresSupport` appliquait les migrations en superutilisateur (sans effet en CI, qui utilise Testcontainers) ; le test
 « écriture d'audit refusée » utilisait le compte d'api, qui a maintenant ce droit : il utilise un compte sans rôle.
+
+## 17. Endpoints métier (`feat/endpoints-metier`), phase 2 : import et RONI, constats 127 à 141
+
+Import, liste, lecture, aperçu, masque et décision servis par la vraie api. Détail : `middleware/api/docs/images.md`.
+Aucune migration nouvelle. Le serveur de prod n'a pas été touché. Ni commit ni push.
+
+### 17.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| CU02, SEC-F01 à F04 : import contrôlé, empreinte recalculée | `ImageResource`, `ImageService`, `DicomReader` | `ImageResourceTest`, `ImagePostgresTest`, banc |
+| SEC03 : autre établissement introuvable | tenant du jeton (Hibernate et RLS), 404 uniforme | `ImagePostgresTest.otherTenant`, banc (deux établissements) |
+| CU16, SEC-M02 : décision humaine, attestation, motif de la liste fermée | `RoniDecision`, garde de la base (V7) | `ImageResourceTest`, `ImagePostgresTest` (dont deux décisions en même temps) |
+| SEC-M04 : image non marquable jamais forcée | motifs de l'analyse | `ImagePostgresTest.notMarkable` |
+| SEC04 : aperçu sans métadonnée ni cache | `PreviewRenderer`, `@NoStore` | `PreviewRendererTest`, banc |
+| SEC08 : mémoire et places bornées, 503 | `ProcessingQueue` (3 envois, 2 rendus) | `ProcessingQueueTest`, `ImageResourceTest`, banc (charge) |
+| Audit d'abord, sans donnée du fichier | `IMPORT`, `RONI_VALIDATED`, `RONI_REFUSED` | `AuditAdaptersTest`, `ImagePostgresTest`, banc |
+| KEK dans un credential store à mot de passe masqué (§8.2, §8.6) | `KekStore`, `MaskedStorePassword`, `KekStoreInit`, `api-keys.cli` | `KekStoreTest`, `MaskedStorePasswordTest`, banc |
+
+### 17.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 127 | Moyen | test Playwright P3 | Échec en CI : le champ « Image » était rempli dans l'écran précédent pendant le changement d'écran. Ni le contrat, ni le mock, ni les motifs n'avaient changé. | `nav()` attend l'écran demandé. Aucune assertion affaiblie. | P1 à P5, séquence de la CI | Corrigé ; à confirmer par la CI |
+| 128 | Moyen | KEK | Constat 113. | Credential store Elytron, mot de passe masqué. **Le masquage n'est pas une protection** : sur un seul serveur, la prise du compte `deploy` donne les KEK. Azure Key Vault : amélioration v2. | `KekStoreTest`, banc | Corrigé, limite écrite |
+| 129 | Élevé | dev et banc | La JVM de WildFly ne reconnaissait pas le certificat autosigné d'iam : api refusait **tous** les jetons (échec fermé). Jamais vu, car aucun scénario n'appelait api avec un jeton. | `tune_dev_trust`, en dev seulement ; nom d'iam résolu dans le banc. | banc | Corrigé |
+| 130 | Élevé | WildFly, HTTP/2 | Un envoi de 72 Mo prenait plus d'une minute, et plusieurs envois se bloquaient : fenêtre de réception de 64 Kio partagée par la connexion. Portée à 1 Mio, l'envoi se bloque complètement. | HTTP/1.1 seulement (`limits.http2=false`). | banc | Corrigé, choix à valider |
+| 131 | Moyen | import | Un envoi refusé en 503 sans lire le corps : la connexion était souvent coupée et le client perdait la réponse. | Corps lu et jeté, sans le garder. | `ImageResourceTest.uploadsAreBounded`, banc | Corrigé |
+| 132 | Moyen | import | Un envoi très lent pouvait garder une place sans limite de durée totale. | 120 s au total, puis 408. Un corps totalement muet dépend du délai de lecture de WildFly (120 s). | `ImageResourceTest.slowUpload` | Corrigé |
+| 133 | Moyen | contrat | `Image.libelle` venait du fichier et pouvait porter un nom. | Retiré ; libellé fait de la modalité, des dimensions, de la date et d'un identifiant court. `CopieRecue.libelle` : phase 3a. | `xss.test.tsx`, `csp.spec.ts` | Corrigé pour les images |
+| 134 | Moyen | contrat | Le motif de refus était un texte libre. | Liste fermée ; attestation obligatoire pour valider. | `roni.test.tsx`, `ImageResourceTest` | Corrigé |
+| 135 | Moyen | aperçu | Une image à annotation incrustée déclarée pouvait être affichée. | 409, et la PWA ne demande pas l'aperçu. | `ImagePostgresTest.notMarkable`, `roni.test.tsx` | Corrigé |
+| 136 | Moyen | aperçu | Un texte incrusté **non déclaré** n'est pas détecté : la personne qui valide le voit à l'écran. | Attestation humaine. Pas de détection automatique en v1. | — | Écart assumé |
+| 137 | Faible | dossier | La RONI devait être analysée après l'import. | Analyse pendant l'import : un seul décodage, aucune image oubliée après un arrêt. | `ImagePostgresTest` | Écart, à valider |
+| 138 | Faible | référence de dossier | Qui la voit ? | Clinicien seulement, à l'import et à la lecture d'une image ; jamais dans la liste. | `ImagePostgresTest` | À valider |
+| 139 | Faible | RONI | La même personne peut importer et valider ; un refus est définitif, l'image se réimporte. | Rien dans le dossier ne l'interdit. | — | À valider |
+| 140 | Faible | liste | 200 images les plus récentes, sans page suivante. | Documenté au contrat. | — | Ouvert |
+| 141 | Faible | établissement sans KEK | L'import répond 500, corps générique ; rien n'est enregistré. | Suivre l'ordre des étapes de `mise-en-production.md`. | — | Ouvert |
+
+### 17.3 Contrat de la PWA
+
+`frontend/openapi/medimage.yaml`, la PWA, le mock et leurs tests ont changé ensemble : `libelle` retiré,
+`referenceDossier` ajouté, `MG` et Implicit VR ajoutés, motifs de refus fermés, attestation, 408 à l'import, 409 et 503
+à l'aperçu, 404 et 503 au masque.
+
+### 17.4 Mesure de la charge
+
+Banc local, WildFly 42 en conteneur, images de 6 000 × 6 000 pixels (72 Mo, la taille maximale), une connexion par appel :
+cinq envois et quatre rendus en même temps, trois fois de suite.
+
+| Tas maximal | Import seul | Envois simultanés | Pic de l'ancienne génération | Mémoire épuisée |
+|---|---|---|---|---|
+| 2 560 Mio (réglage livré) | 1,9 s | 3 acceptés en 3,2 s au plus, 2 refusés en 503 | 1 878 Mio | non |
+| 2 000 Mio | 2,0 s | idem | 1 824 Mio | non |
+| 1 500 Mio | 1,9 s | idem | 1 370 Mio | non |
+
+Le réglage livré garde donc environ 1 Go pour les traitements de la phase 3, à mesurer alors. Une VM de prod plus lente
+donnera d'autres durées.
+
+### 17.5 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 593 (560 avant ; 1 sauté, même raison), iam 206 |
+| Tests du stockage et du magasin des KEK sous Linux (conteneur, compte sans privilège) | succès : 20 tests, 0 sauté |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 28 (20 avant), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 116 et 71 contrôles ; 8 migrations, aucune modifiée |
+| `frontend/` : `lint`, `typecheck`, Vitest | succès : 142 tests (141 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 17 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 9 scénarios (6 avant) ; charge à taille maximale ; KEK exportée et restaurée |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck (38 scripts), actionlint, gitleaks (fichiers modifiés) | 0 alerte |
+| CI GitHub, Chromium sous Linux, `prepare-api.sh` et réglages sur le vrai serveur | **non lancés** |

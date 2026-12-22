@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
@@ -19,6 +20,7 @@ import java.util.function.Supplier;
  *       pleine : 503 avec {@code Retry-After}, rien n'est mis en attente ailleurs. Une tâche en file ne porte que des
  *       identifiants : elle lit son fichier chiffré quand elle commence, jamais avant.</li>
  *   <li>Envois : {@value #UPLOADS} corps de requête de 80 Mio au plus en mémoire en même temps ; au-delà, 503.</li>
+ *   <li>Aperçus et masques : {@value #RENDERS} à la fois.</li>
  * </ul>
  */
 @ApplicationScoped
@@ -26,10 +28,15 @@ public class ProcessingQueue {
 
     /** Envois lus en même temps. */
     public static final int UPLOADS = 3;
+    /** Aperçus et masques rendus en même temps ; chacun relit un original de 80 Mio au plus. */
+    public static final int RENDERS = 2;
+    /** Attente d'une place de rendu, en secondes, avant le 503. */
+    static final long RENDER_WAIT_SECONDS = 5;
     /** Délai conseillé au client, en secondes. */
     public static final long RETRY_AFTER_SECONDS = 15;
 
     private final Semaphore uploads = new Semaphore(UPLOADS);
+    private final Semaphore renders = new Semaphore(RENDERS, true);
 
     @Resource(lookup = "java:jboss/ee/concurrency/executor/medimage-imaging")
     ManagedExecutorService managed;
@@ -74,6 +81,27 @@ public class ProcessingQueue {
             return work.get();
         } finally {
             uploads.release();
+        }
+    }
+
+    /**
+     * Rend un aperçu dans une place réservée, après une courte attente (un écran demande l'aperçu puis le masque).
+     *
+     * @throws ServiceUnavailableException toutes les places restent prises (503, {@code Retry-After})
+     */
+    public <T> T render(Supplier<T> work) {
+        try {
+            if (!renders.tryAcquire(RENDER_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                throw busy();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw busy();
+        }
+        try {
+            return work.get();
+        } finally {
+            renders.release();
         }
     }
 

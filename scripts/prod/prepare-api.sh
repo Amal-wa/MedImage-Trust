@@ -10,8 +10,8 @@
 #
 # Usage (sur le serveur, en deploy) : MIT_DOMAIN=<domaine> bash scripts/prod/prepare-api.sh
 #
-# Étapes : dossier du magasin des KEK et son mot de passe (700, 600), répertoire de données (700), tas mémoire explicite
-# et mot de passe du magasin dans bin/standalone.conf, magasin Elytron et propriétés système (api-keys.cli), puis
+# Étapes : magasin des KEK, vide, et son mot de passe masqué (700, 600), répertoire de données (700), tas mémoire
+# explicite dans bin/standalone.conf, magasin Elytron et propriétés système (api-keys.cli), puis
 # redémarrage de WildFly si quelque chose a changé (coupure de quelques secondes).
 set -euo pipefail
 
@@ -28,27 +28,45 @@ systemctl is-active --quiet "$MIT_SERVICE" || die "$MIT_SERVICE n'est pas actif"
 
 # Vrai si le magasin Elytron est déjà déclaré.
 store_present() {
-    jboss_cli "$HOME_WF" --command="/subsystem=elytron/key-store=medimage-api-keys:read-resource" > /dev/null 2>&1
+    jboss_cli "$HOME_WF" --command="/subsystem=elytron/credential-store=medimage-api-keks:read-resource" > /dev/null 2>&1
+}
+
+# Vrai si l'écouteur HTTPS n'offre plus HTTP/2.
+http2_disabled() {
+    local state
+    state="$(jboss_cli "$HOME_WF" --command="/subsystem=undertow/server=default-server/https-listener=https:read-attribute(name=enable-http2)" 2>/dev/null)"
+    grep -q '"result" => false' <<<"$state"
 }
 
 main() {
     local real_home conf_state tmpdir restart=0
     real_home="$(readlink -f "$HOME_WF")"
     wait_running "$HOME_WF"
-    prepare_api
+    prepare_api "$real_home"
     conf_state="$(tune_api_conf "$real_home")"
     log "bin/standalone.conf : ${conf_state} (tas ${MIT_HEAP_MIN} à ${MIT_HEAP_MAX})"
     [[ "$conf_state" == "inchangé" ]] || restart=1
     if ! store_present; then
         tmpdir="$(mktemp -d)"
-        # Fichier temporaire (dossier 700) : il contient le mot de passe du magasin, effacé aussitôt.
+        # Fichier temporaire (dossier 700) : il contient le mot de passe masqué du magasin, effacé aussitôt.
         effective_properties prod "${tmpdir}/prod.properties"
-        printf 'api.keystore.password=%s\n' "$(cat "${MIT_API_DIR}/keystore.pass")" >> "${tmpdir}/prod.properties"
+        printf 'api.credential-store.mask=%s\n' "$(cat "${MIT_API_DIR}/kek-store.cs.mask")" >> "${tmpdir}/prod.properties"
         jboss_cli "$HOME_WF" --file="${MIT_CLI_DIR}/api-keys.cli" --properties="${tmpdir}/prod.properties" > /dev/null \
             || { rm -rf "$tmpdir"; die "échec de api-keys.cli"; }
         rm -rf "$tmpdir"
-        store_present || die "magasin Elytron medimage-api-keys absent après api-keys.cli"
-        log "magasin Elytron medimage-api-keys déclaré"
+        store_present || die "magasin Elytron medimage-api-keks absent après api-keys.cli"
+        log "magasin Elytron medimage-api-keks déclaré"
+        restart=1
+    fi
+    # Écouteur HTTPS sans HTTP/2 (limits.cli) : un serveur installé avant ce réglage le reçoit ici.
+    if ! http2_disabled; then
+        tmpdir="$(mktemp -d)"
+        effective_properties prod "${tmpdir}/prod.properties"
+        jboss_cli "$HOME_WF" --file="${MIT_CLI_DIR}/limits.cli" --properties="${tmpdir}/prod.properties" > /dev/null \
+            || { rm -rf "$tmpdir"; die "échec de limits.cli"; }
+        rm -rf "$tmpdir"
+        http2_disabled || die "HTTP/2 encore actif après limits.cli"
+        log "écouteur HTTPS : HTTP/1.1 seulement"
         restart=1
     fi
     if (( restart )); then

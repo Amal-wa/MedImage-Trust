@@ -2,12 +2,13 @@
 # Banc de bout en bout (scripts/ci/e2e-iam) : WildFly dans le conteneur « wildfly », par les fonctions réelles de
 # scripts/lib/common.sh (mêmes réglages qu'install-wildfly.sh dev et deploy.sh dev, environnement dev).
 #
-# Usage (dans le conteneur, lancé par run.sh) : wildfly.sh <prepare|keys|start|check-api|publish>
+# Usage (dans le conteneur, lancé par run.sh) : wildfly.sh <prepare|keys|start|check-api|publish|check-load>
 #   prepare : distribution de l'image (version vérifiée), standalone.conf, module PostgreSQL (Maven Central, somme
 #             SHA-256 vérifiée), magasin TLS de dev, secrets et magasin de clés d'iam, magasin des
 #             KEK et répertoire de données d'api, sites ;
 #   keys    : clés symétrique et HMAC du magasin d'iam (migrate_iam_keys, base déjà migrée) ;
 #   start   : démarrage, puis toute la configuration jboss-cli (configure_wildfly dev) ;
+#   check-load : après les scénarios (envois de taille maximale) : pic du tas, aucune mémoire épuisée ;
 #   check-api : KEK vues par Elytron, tas explicite, répertoire de données (après tools.sh keys) ;
 #   publish : WAR d'api et d'iam, PWA (frontend/dist), liste des établissements (entrée standard), réglages web,
 #             rechargement.
@@ -35,8 +36,9 @@ case "${1:-}" in
         tune_standalone_conf "$HOME_WF"
         install_jdbc_module "$HOME_WF"
         prepare_tls dev
+        tune_dev_trust "$HOME_WF" > /dev/null
         prepare_iam dev
-        prepare_api
+        prepare_api "$HOME_WF"
         prepare_sites
         ln -sfn "$HOME_WF" "${MIT_BASE}/wildfly"
         ;;
@@ -49,13 +51,20 @@ case "${1:-}" in
         ;;
     check-api)
         # Magasin des KEK lu par Elytron, propriétés, tas explicite, droits du répertoire de données.
-        jboss_cli "$HOME_WF" --command="/subsystem=elytron/key-store=medimage-api-keys:load" > /dev/null \
+        jboss_cli "$HOME_WF" --command="/subsystem=elytron/credential-store=medimage-api-keks:reload" > /dev/null \
             || die "magasin des KEK refusé par Elytron"
-        aliases="$(jboss_cli "$HOME_WF" --command="/subsystem=elytron/key-store=medimage-api-keys:read-aliases")"
+        aliases="$(jboss_cli "$HOME_WF" --command="/subsystem=elytron/credential-store=medimage-api-keks:read-aliases")"
         grep -q 'mit-kek-' <<<"$aliases" || die "aucune KEK vue par Elytron"
+        # Lecture seule pour jboss-cli ; mot de passe présent sous sa seule forme masquée dans la configuration.
+        ! jboss_cli "$HOME_WF" --command="/subsystem=elytron/credential-store=medimage-api-keks:generate-secret-key(alias=intrus,key-size=256)" \
+            > /dev/null 2>&1 || die "magasin des KEK modifiable par jboss-cli"
+        store_xml="$(grep -A6 'name="medimage-api-keks"' "${HOME_WF}/standalone/configuration/standalone.xml")"
+        grep -q 'clear-text="MASK-' <<<"$store_xml" || die "mot de passe du magasin des KEK non masqué dans standalone.xml"
         heap="$(jboss_cli "$HOME_WF" --command="/core-service=platform-mbean/type=memory:read-attribute(name=heap-memory-usage)")"
         grep -Eq '"max" => 2[0-9]{9}L' <<<"$heap" || die "tas maximal inattendu : ${heap}"
         [[ "$(stat -c %a "$MIT_DATA_DIR")" == "700" ]] || die "répertoire de données : 700 attendu"
+        http2="$(jboss_cli "$HOME_WF" --command="/subsystem=undertow/server=default-server/https-listener=https:read-attribute(name=enable-http2)")"
+        grep -q '"result" => false' <<<"$http2" || die "HTTP/2 actif sur l'écouteur HTTPS (limits.cli)"
         [[ "$(tune_api_conf "$HOME_WF")" == "inchangé" ]] || die "bloc d'api de standalone.conf non idempotent"
         log "OK : KEK, tas et répertoire de données d'api"
         ;;
@@ -75,7 +84,18 @@ case "${1:-}" in
         apply_web_config "$HOME_WF" dev
         reload_wildfly "$HOME_WF"
         ;;
+    check-load)
+        # « exec » d'un outil d'administration en lecture seule ; le pic couvre tout le lancement.
+        peak="$(jboss_cli "$HOME_WF" --command="/core-service=platform-mbean/type=memory-pool/name=G1_Old_Gen:read-attribute(name=peak-usage)")"
+        used="$(sed -n 's/.*"used" => \([0-9]*\)L.*/\1/p' <<<"$peak")"
+        [[ "$used" =~ ^[0-9]+$ ]] || die "pic du tas illisible"
+        log "pic du tas (ancienne génération) : $((used / 1048576)) Mio"
+        ! grep -Eq 'java\.lang\.OutOfMemoryError|Terminating due to' "${MIT_BASE}/logs/console.log" || die "mémoire épuisée pendant la charge"
+        # Un fichier chiffré par image enregistrée, aucun fichier temporaire restant.
+        [[ -z "$(find "$MIT_DATA_DIR" -type f -name '*.part' -print -quit)" ]] || die "fichier temporaire restant"
+        log "OK : charge d'images sans mémoire épuisée"
+        ;;
     *)
-        die "usage : $0 <prepare|keys|start|check-api|publish>"
+        die "usage : $0 <prepare|keys|start|check-api|publish|check-load>"
         ;;
 esac

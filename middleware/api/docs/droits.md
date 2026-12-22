@@ -40,4 +40,4 @@ En plus du rôle, l'export de recherche et l'extraction du lien exigent une habi
 `AccessMatrixTest` lit le contrat de la PWA (`frontend/openapi/medimage.yaml`) et parcourt **chaque rôle × chaque
 endpoint** : 31 opérations, 6 rôles, sans jeton, rôle inconnu, authentification ancienne, audit en panne. Les
 endpoints pas encore écrits sont représentés par des classes factices de test (`MatrixStubs`), remplacées phase par
-phase.
+phase. Phase 2 : les six opérations des images passent par la vraie `ImageResource`.

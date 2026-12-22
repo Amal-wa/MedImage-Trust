@@ -14,6 +14,9 @@ services:
       POSTGRES_PASSWORD: ${E2E_PG_PASSWORD:?mot de passe tiré par run.sh}
     ports:
       - "443:443"
+    # Nom d'iam vu par WildFly (même espace réseau) : api y lit les clés publiques en https.
+    extra_hosts:
+      - "iam.medimage.localhost:127.0.0.1"
     volumes:
       - medimage:/opt/medimage
       - ../../..:/repo:ro

@@ -51,7 +51,7 @@ REVOKE ALL ON audit_log FROM app_role;  GRANT INSERT, SELECT ON audit_log TO app
 ```
   `append` doit lever `AuditConflictException` sur violation de `seq` (SQLState 23505).
 * `LogKeyProvider` en production : graine K_log = HKDF(KEK, « MIT-LOG-v1 », kid), puis clé Ed25519 . Les KEK
-  sont dans un key-store PKCS#12 déclaré dans Elytron (écart avec le dossier v2.4, §8.2 : [`stockage.md`](stockage.md)).
+  sont dans un credential store Elytron ([`stockage.md`](stockage.md)).
 * `AnchorStore` : `FileAnchorStore` sur un dossier dédié du système de fichiers du serveur (écriture réservée au
   service d'audit) et une
   seconde instance sur la copie séparée.

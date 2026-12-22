@@ -9,16 +9,16 @@
 #   - base à jour : aucune migration en attente ni en échec (commande info, compte d'administration) ;
 #   - compte de base : db.admin.user de prod.properties (medimage_admin), mot de passe dans db.admin.password-file
 #     (600), jamais affiché ni passé en argument.
-# Magasin de clés du module : dossier ${MIT_BASE}/<module> (<module>-keys.p12, keystore.pass) ; son mot de passe passe par
-# l'environnement de l'outil, comme pour WildFly.
+# Magasin de clés du module, dans ${MIT_BASE}/<module> : iam, iam-keys.p12 et keystore.pass (mot de passe par
+# l'environnement de l'outil) ; api, kek-store.cs et son mot de passe masqué, lus avec les bibliothèques Elytron du
+# serveur.
 # Le code de sortie de l'outil est rendu tel quel (0 fait, 2 usage, 3 refus : rien n'est changé).
 module_tool_run() {
     local module="$1" class="$2" release props war cli_lib dir keystore jdbc_version pg_jdbc_jar url db_user
-    local password_file info status password_env
+    local password_file info status store elytron=""
     shift 2
     case "$module" in
-        iam) password_env="MEDIMAGE_IAM_KEYSTORE_PASSWORD" ;;
-        api) password_env="MEDIMAGE_API_KEYSTORE_PASSWORD" ;;
+        iam | api) ;;
         *) die "module inconnu : $module" ;;
     esac
     [[ "$(id -un)" == "deploy" ]] || die "à lancer en deploy (sudo -iu deploy)"
@@ -30,12 +30,15 @@ module_tool_run() {
     # Hibernate et API Jakarta : une seule copie livrée, celle d'iam (mêmes versions pour les deux modules).
     cli_lib="${release}/middleware/iam/target/cli-lib"
     dir="${MIT_BASE}/${module}"
-    keystore="${dir}/${module}-keys.p12"
+    keystore="${dir}/iam-keys.p12"
     [[ -f "$war" ]] || die "WAR absent de la version active : $war"
     compgen -G "${cli_lib}/hibernate-core-*.jar" > /dev/null || die "bibliothèques des outils absentes : $cli_lib"
-    [[ -s "${dir}/keystore.pass" ]] || die "mot de passe du magasin de clés absent (${dir}/keystore.pass)"
-    # Magasin d'iam : créé à l'installation. Magasin d'api : créé par la première commande key-new.
-    [[ "$module" == "api" || -f "$keystore" ]] || die "magasin de clés absent (${keystore})"
+    if [[ "$module" == "iam" ]]; then
+        [[ -s "${dir}/keystore.pass" && -f "$keystore" ]] || die "magasin de clés absent (${keystore}, ${dir}/keystore.pass)"
+    else
+        api_prepared "${MIT_BASE}/wildfly" || die "serveur non préparé pour api : lancer d'abord scripts/prod/prepare-api.sh"
+        elytron="$(elytron_classpath "${MIT_BASE}/wildfly")"
+    fi
     jdbc_version="$(read_prop "${release}/scripts/wildfly/versions.properties" POSTGRESQL_JDBC_VERSION)"
     pg_jdbc_jar="${MIT_BASE}/wildfly/modules/org/postgresql/main/postgresql-${jdbc_version}.jar"
     [[ -f "$pg_jdbc_jar" ]] || die "pilote PostgreSQL absent : $pg_jdbc_jar"
@@ -57,12 +60,18 @@ module_tool_run() {
     trap 'rm -rf "$MODULE_TOOL_WORK"' EXIT
     (cd "$MODULE_TOOL_WORK" && jar xf "$war" WEB-INF/classes WEB-INF/lib) || die "lecture du WAR en échec : $war"
 
-    # export est interne au shell : le mot de passe n'apparaît dans la ligne de commande d'aucun processus.
     status=0
     (
-        export "${password_env}=$(cat "${dir}/keystore.pass")"
-        exec java "-Dmedimage.${module}.keystore.path=${keystore}" \
-            -cp "${MODULE_TOOL_WORK}/WEB-INF/classes:${MODULE_TOOL_WORK}/WEB-INF/lib/*:${cli_lib}/*:${pg_jdbc_jar}" \
+        if [[ "$module" == "iam" ]]; then
+            # export est interne au shell : le mot de passe n'apparaît dans la ligne de commande d'aucun processus.
+            MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${dir}/keystore.pass")"
+            export MEDIMAGE_IAM_KEYSTORE_PASSWORD
+            store="-Dmedimage.iam.keystore.path=${keystore}"
+        else
+            store="-Dmedimage.api.credential-store.path=${dir}/kek-store.cs"
+        fi
+        exec java "$store" \
+            -cp "${MODULE_TOOL_WORK}/WEB-INF/classes:${MODULE_TOOL_WORK}/WEB-INF/lib/*:${cli_lib}/*:${pg_jdbc_jar}${elytron:+:${elytron}}" \
             "tn.medimagetrust.${module}.cli.${class}" "$@" --jdbc-url "$url" --db-user "$db_user" \
             --db-password-file "$password_file"
     ) || status=$?

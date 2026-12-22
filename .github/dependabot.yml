@@ -18,6 +18,8 @@ updates:
       # (WildFly 42.0.0.Final : 7.4.13.Final), jamais une version publiée à part. Elle change avec WildFly ;
       # scripts/ci/check-hibernate-wildfly.sh fait échouer tout écart entre le POM et le module de WildFly.
       - dependency-name: "org.hibernate.orm:*"
+      # Elytron (magasin des KEK) : même règle, même contrôle.
+      - dependency-name: "org.wildfly.security:*"
     groups:
       maven-hebdomadaire:
         applies-to: version-updates

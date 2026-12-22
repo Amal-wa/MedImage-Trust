@@ -4,10 +4,10 @@ import { apiJson, apiPath, poll } from '../api/client'
 import type { Destinataire, Emission as EmissionT, Image } from '../api/types'
 import { withRecentAuth } from '../auth/reauth'
 import { ErrorNotice } from '../ui/ErrorNotice'
-import { MOTIF_NON_MARQUABLE } from '../ui/libelles'
+import { MOTIF_NON_MARQUABLE, imageLabel } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
 import { useApi } from '../ui/useApi'
-import { EmissionResult, imageLabel } from './emissionCommon'
+import { EmissionResult } from './emissionCommon'
 
 /**
  * CU03 : émission clinique. Image non marquable : avertissement explicite et confirmation obligatoire du mode

@@ -43,11 +43,12 @@ classpath() {
 
 # Lance ApiAdmin dans un terminal ; $1 : lignes saisies au clavier (phrase de passe), puis les arguments de l'outil.
 api_admin() {
-    local typed="$1" cp_ command arg status=0 out="${E2E_DIR}/api-admin.log"
+    local typed="$1" cp_ elytron command arg status=0 out="${E2E_DIR}/api-admin.log"
     shift
     cp_="$(classpath api)"
-    command="stty -echo; MEDIMAGE_API_KEYSTORE_PASSWORD=\$(cat ${MIT_API_DIR}/keystore.pass) ${JAVA_HOME}/bin/java"
-    command+=" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dmedimage.api.keystore.path=${MIT_API_DIR}/api-keys.p12 -cp '${cp_}' tn.medimagetrust.api.cli.ApiAdmin"
+    elytron="$(elytron_classpath "${MIT_BASE}/wildfly")"
+    command="stty -echo; ${JAVA_HOME}/bin/java"
+    command+=" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dmedimage.api.credential-store.path=${MIT_API_DIR}/kek-store.cs -cp '${cp_}:${elytron}' tn.medimagetrust.api.cli.ApiAdmin"
     for arg in "$@"; do
         [[ "$arg" =~ ^[A-Za-z0-9._:,/\ -]+$ ]] || die "argument refusé : $arg"
         command+=" '${arg}'"
@@ -103,11 +104,11 @@ case "${1:-}" in
         api_admin "" key-new --tenant "$tenant"
         api_admin "$phrase" key-export --file "${E2E_DIR}/export.kek"
         # Restauration dans un magasin vide : même contrôle que sur un serveur neuf.
-        mv "${MIT_API_DIR}/api-keys.p12" "${E2E_DIR}/api-keys.avant"
+        mv "${MIT_API_DIR}/kek-store.cs" "${E2E_DIR}/kek-store.avant"
         api_admin "$phrase" key-restore --file "${E2E_DIR}/export.kek"
         api_admin "" keys --tenant "$tenant"
-        [[ "$(stat -c %a "${MIT_API_DIR}/api-keys.p12")" == "600" ]] || die "magasin des KEK : 600 attendu"
-        rm -f "$phrase" "${E2E_DIR}/export.kek" "${E2E_DIR}/api-keys.avant"
+        [[ "$(stat -c %a "${MIT_API_DIR}/kek-store.cs")" == "600" ]] || die "magasin des KEK : 600 attendu"
+        rm -f "$phrase" "${E2E_DIR}/export.kek" "${E2E_DIR}/kek-store.avant"
         log "OK : KEK créée, exportée, restaurée dans un magasin vide et contrôlée (ApiAdmin)"
         ;;
     secrets)

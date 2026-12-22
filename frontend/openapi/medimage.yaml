@@ -87,6 +87,7 @@ paths:
       tags: [images]
       operationId: listerImages
       summary: Images archivées de l'établissement de l'utilisateur
+      description: Les 200 images les plus récentes, sans page suivante en v1.
       x-roles: [clinicien, specialiste]
       responses:
         '200':
@@ -106,7 +107,9 @@ paths:
         Corps : le fichier DICOM brut. La PWA refuse avant envoi tout fichier de plus de 83 886 080 octets sans le
         lire (SEC-F02, SEC08), calcule le SHA-256 avec crypto.subtle et l'envoie dans `Repr-Digest` (RFC 9530) ; le
         serveur le recalcule, rejette tout écart et renvoie son propre SHA-256 que la PWA affiche pour confirmation
-        (SEC-F03). Délai d'envoi côté PWA : 120 s.
+        (SEC-F03). Délai d'envoi côté PWA : 120 s. `Content-Length` est obligatoire (posé par le navigateur) : absent,
+        nul ou différent du corps, 400. Profil : Explicit ou Implicit VR Little Endian, non compressé. Trois envois au
+        plus sont lus en même temps ; au-delà, 503. Corps reçu en plus de 120 s : 408.
       x-roles: [clinicien, specialiste]
       parameters:
         - $ref: '#/components/parameters/ReprDigest'
@@ -126,6 +129,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
         '415': { $ref: '#/components/responses/Probleme' }
         '422':
@@ -162,12 +166,18 @@ paths:
       x-roles: [clinicien, specialiste]
       responses:
         '200':
-          description: PNG, Cache-Control no-store (SEC04)
+          description: PNG, Cache-Control no-store (SEC04) ; plus grand côté réduit à 2 048 pixels au plus
           content:
             image/png:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: aperçu refusé, l'image déclare une annotation incrustée (ses pixels peuvent porter un nom)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /images/{imageId}/roni-masque:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -175,6 +185,7 @@ paths:
       tags: [images]
       operationId: masqueRoni
       summary: Masque de la RONI proposée, PNG RGBA aux dimensions de l'aperçu (superposé par la PWA)
+      description: 404 aussi quand l'image n'a pas de proposition (champ `roni` absent).
       x-roles: [clinicien, specialiste]
       responses:
         '200':
@@ -184,6 +195,7 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /images/{imageId}/decision-roni:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -192,6 +204,8 @@ paths:
       operationId: deciderRoni
       summary: Valider ou refuser la RONI proposée (CU16, SEC-M02) ; le refus exige un motif
       description: |
+        Valider exige aussi d'attester qu'aucun texte n'est incrusté dans les pixels. Une seule décision par image :
+        409 si aucune proposition n'est en attente.
         Aucune valeur ne permet de forcer le statut « non marquable » (RM05, SEC-D08, SEC-M04) : le serveur calcule
         le statut ; l'utilisateur ne peut que refuser une proposition, ce qui produit le même statut.
       x-roles: [clinicien, specialiste]
@@ -912,7 +926,7 @@ components:
       enum: [clinique, recherche]
     Modalite:
       type: string
-      enum: [CR, DX, CT, MR]
+      enum: [CR, DX, CT, MR, MG]
     EtatImage:
       type: string
       enum: [analyse_en_cours, roni_proposee, marquable, non_marquable]
@@ -937,32 +951,39 @@ components:
         modalite: { $ref: '#/components/schemas/Modalite' }
         lignes: { type: integer, minimum: 1, maximum: 8192 }
         colonnes: { type: integer, minimum: 1, maximum: 8192 }
-        libelle:
+        referenceDossier:
           type: string
-          maxLength: 64
-          description: description d'examen issue du fichier (non fiable) ; affichée comme texte seulement (SEC-W01)
+          pattern: '^[A-Za-z0-9._:-]{1,64}$'
+          description: |
+            Référence de dossier opaque, tirée au hasard à l'import (jamais issue du fichier). Donnée au clinicien
+            seulement, à l'import et à la lecture d'une image ; absente de la liste.
         importeeLe: { type: string, format: date-time }
         sha256: { $ref: '#/components/schemas/Sha256Hex' }
         roni:
           type: object
           required: [blocs, blocsRequis, versionProfil]
           properties:
-            blocs: { type: integer, minimum: 0, description: blocs 8 × 8 de la RONI proposée }
+            blocs: { type: integer, minimum: 290, description: blocs 8 × 8 de la RONI proposée }
             blocsRequis: { type: integer, const: 290 }
             versionProfil: { type: string, maxLength: 16 }
     DecisionRoni:
       oneOf:
         - type: object
-          required: [decision]
+          required: [decision, aucunTexteIncruste]
           additionalProperties: false
           properties:
             decision: { const: valider }
+            aucunTexteIncruste: { const: true, description: attestation de la personne qui valide }
         - type: object
           required: [decision, motif]
           additionalProperties: false
           properties:
             decision: { const: refuser }
-            motif: { type: string, minLength: 3, maxLength: 500 }
+            motif: { $ref: '#/components/schemas/MotifRefusRoni' }
+    MotifRefusRoni:
+      description: liste fermée ; aucun texte libre (une donnée de santé pourrait y être écrite)
+      type: string
+      enum: [zone_utile_couverte, masque_incorrect, texte_incruste, qualite_insuffisante, autre]
     Destinataire:
       type: object
       required: [id, libelle, etablissement, flux]

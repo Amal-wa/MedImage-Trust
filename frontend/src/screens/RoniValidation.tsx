@@ -1,14 +1,15 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router'
 import { apiJson, apiPath, poll } from '../api/client'
-import type { Image } from '../api/types'
+import { MOTIFS_REFUS_RONI, type DecisionRoni, type Image, type MotifRefusRoni } from '../api/types'
 import { ErrorNotice } from '../ui/ErrorNotice'
-import { ETAT_IMAGE, MOTIF_NON_MARQUABLE } from '../ui/libelles'
+import { ETAT_IMAGE, MOTIF_NON_MARQUABLE, MOTIF_REFUS_RONI, imageLabel } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
 import { PreviewImage } from '../ui/PreviewImage'
 
 /**
- * CU16 : aperçu avec la RONI superposée ; valider, ou refuser avec motif obligatoire (SEC-M02). Le statut
+ * CU16 : aperçu avec la RONI superposée ; valider en attestant qu'aucun texte n'est incrusté, ou refuser avec un motif
+ * de la liste fermée (SEC-M02). Annotation incrustée déclarée : aucun aperçu, le serveur le refuse. Le statut
  * « non marquable » est calculé par le serveur et affiché tel quel : aucun bouton ne permet de le forcer
  * (RM05, SEC-D08, SEC-M04).
  */
@@ -19,7 +20,8 @@ export function RoniValidation() {
   const [loadError, setLoadError] = useState<unknown>(null)
   const [overlay, setOverlay] = useState(true)
   const [refusing, setRefusing] = useState(false)
-  const [motif, setMotif] = useState('')
+  const [attestation, setAttestation] = useState(false)
+  const [motif, setMotif] = useState<MotifRefusRoni | ''>('')
   const [motifError, setMotifError] = useState(false)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>(null)
@@ -36,14 +38,13 @@ export function RoniValidation() {
     }
   }, [imageId])
 
-  async function decide(decision: 'valider' | 'refuser') {
+  async function decide(body: DecisionRoni) {
     setBusy(true)
     setActionError(null)
     try {
-      const body = decision === 'valider' ? { decision } : { decision, motif: motif.trim() }
       const updated = await apiJson<Image>(apiPath`/images/${imageId}/decision-roni`, { method: 'POST', json: body })
       setImage(updated)
-      setDone(decision)
+      setDone(body.decision)
       setRefusing(false)
     } catch (e) {
       setActionError(e)
@@ -54,12 +55,12 @@ export function RoniValidation() {
 
   function onRefuse(e: FormEvent) {
     e.preventDefault()
-    if (motif.trim().length < 3) {
+    if (motif === '') {
       setMotifError(true)
       return
     }
     setMotifError(false)
-    void decide('refuser')
+    void decide({ decision: 'refuser', motif })
   }
 
   if (loadError !== null) return <ErrorNotice error={loadError} />
@@ -69,9 +70,13 @@ export function RoniValidation() {
     <section aria-labelledby={`${id}-t`}>
       <h1 id={`${id}-t`}>Validation de la RONI</h1>
       <p>
-        Description : <span data-testid="libelle">{image.libelle ?? '—'}</span> · {image.modalite} · {image.colonnes} ×{' '}
-        {image.lignes}
+        <span data-testid="image-label">{imageLabel(image)}</span>
       </p>
+      {image.referenceDossier && (
+        <p>
+          Référence de dossier : <code data-testid="reference-dossier">{image.referenceDossier}</code>
+        </p>
+      )}
       <p>
         État : <strong data-testid="etat-image">{ETAT_IMAGE[image.etat]}</strong>
       </p>
@@ -92,49 +97,75 @@ export function RoniValidation() {
           {image.roni.versionProfil}
         </p>
       )}
-      <div className="field">
-        <label>
-          <input type="checkbox" checked={overlay} onChange={(e) => setOverlay(e.target.checked)} /> Afficher la RONI
-          superposée
-        </label>
-      </div>
-      <PreviewImage
-        path={apiPath`/images/${imageId}/apercu`}
-        overlayPath={apiPath`/images/${imageId}/roni-masque`}
-        showOverlay={overlay}
-        alt="Aperçu de l’image avec la zone sans intérêt diagnostique (RONI) proposée"
-      />
+      {image.roni && (
+        <div className="field">
+          <label>
+            <input type="checkbox" checked={overlay} onChange={(e) => setOverlay(e.target.checked)} /> Afficher la RONI
+            superposée
+          </label>
+        </div>
+      )}
+      {image.motifNonMarquable === 'annotation_incrustee' ? (
+        <Notice kind="avertissement" testId="apercu-refuse">
+          Aucun aperçu : le fichier déclare une annotation incrustée, qui peut contenir l’identité du patient.
+        </Notice>
+      ) : (
+        <PreviewImage
+          path={apiPath`/images/${imageId}/apercu`}
+          overlayPath={image.roni ? apiPath`/images/${imageId}/roni-masque` : undefined}
+          showOverlay={overlay}
+          alt="Aperçu de l’image avec la zone sans intérêt diagnostique (RONI) proposée"
+        />
+      )}
       {done === 'valider' && <Notice kind="resultat">RONI validée : l’image est marquable.</Notice>}
       {done === 'refuser' && (
         <Notice kind="resultat">Refus enregistré avec son motif : l’image est désormais non marquable.</Notice>
       )}
       {actionError !== null && <ErrorNotice error={actionError} />}
       {image.etat === 'roni_proposee' && !refusing && (
-        <div className="actions">
-          <button type="button" onClick={() => void decide('valider')} disabled={busy}>
-            Valider la RONI
-          </button>
-          <button type="button" className="danger" onClick={() => setRefusing(true)} disabled={busy}>
-            Refuser la RONI
-          </button>
-        </div>
+        <>
+          <div className="attestation">
+            <label>
+              <input type="checkbox" checked={attestation} onChange={(e) => setAttestation(e.target.checked)} /> J’atteste
+              qu’aucun texte n’est incrusté dans l’image.
+            </label>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              onClick={() => void decide({ decision: 'valider', aucunTexteIncruste: true })}
+              disabled={busy || !attestation}
+            >
+              Valider la RONI
+            </button>
+            <button type="button" className="danger" onClick={() => setRefusing(true)} disabled={busy}>
+              Refuser la RONI
+            </button>
+          </div>
+        </>
       )}
       {image.etat === 'roni_proposee' && refusing && (
         <form onSubmit={onRefuse} noValidate>
           <div className="field">
             <label htmlFor={`${id}-motif`}>Motif du refus (obligatoire)</label>
-            <textarea
+            <select
               id={`${id}-motif`}
               value={motif}
-              maxLength={500}
               required
               aria-invalid={motifError}
               aria-describedby={motifError ? `${id}-motif-err` : undefined}
-              onChange={(e) => setMotif(e.target.value)}
-            />
+              onChange={(e) => setMotif(e.target.value as MotifRefusRoni | '')}
+            >
+              <option value="">— choisir —</option>
+              {MOTIFS_REFUS_RONI.map((m) => (
+                <option key={m} value={m}>
+                  {MOTIF_REFUS_RONI[m]}
+                </option>
+              ))}
+            </select>
             {motifError && (
               <p id={`${id}-motif-err`} className="field-error">
-                Le motif est obligatoire (3 caractères au moins).
+                Le motif est obligatoire.
               </p>
             )}
           </div>

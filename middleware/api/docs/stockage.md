@@ -6,8 +6,8 @@ Une KEK par établissement et par kid. Toutes les autres clés en sont dérivée
 
 | Élément | Où |
 |---|---|
-| Octets des KEK | `/opt/medimage/api/api-keys.p12` (PKCS#12, 600), déclaré dans Elytron : `medimage-api-keys` |
-| Mot de passe du magasin | `/opt/medimage/api/keystore.pass` (600), donné à WildFly par `api.env` |
+| Octets des KEK | credential store Elytron `/opt/medimage/api/kek-store.cs` (PKCS#12, 600), alias `mit-kek-<kid>` ; ressource `medimage-api-keks` |
+| Mot de passe du magasin | masqué (`MASK-…`) dans `/opt/medimage/api/kek-store.cs.mask` (600) et dans `standalone.xml` ; jamais écrit en clair |
 | Numéros, appartenance, état | table `kek_key` |
 | Clés publiques | table `signing_key` |
 
@@ -17,10 +17,18 @@ base que son kid appartient à l'établissement : le kid d'un autre est refusé 
 Une KEK n'est jamais remplacée ni supprimée. Rotation : `api-admin.sh key-new` crée un kid ; l'ancien ne sert plus qu'à
 lire et à vérifier.
 
-**Écart avec le dossier (§8.2, §8.6).** Le dossier demande un credential-store ouvert par un mot de passe masqué.
-Ici, comme pour iam : key-store PKCS#12, mot de passe dans un fichier 600, dans l'environnement de WildFly et dans
-`standalone.xml`. Conséquence : qui lit les fichiers du compte `deploy` lit les KEK. Un credential-store aurait la même
-limite sans coffre matériel, car son mot de passe masqué est réversible.
+Le magasin est créé vide par `prepare-api.sh` (`KekStoreInit`), avec un mot de passe tiré au hasard et aussitôt masqué.
+Seul `api-admin.sh` y écrit. La ressource Elytron est en lecture seule (`modifiable=false`) : ne jamais ajouter d'alias
+par `jboss-cli`, la KEK n'aurait ni ligne en base ni trace d'audit.
+
+**Le masquage n'est pas une protection.** Il est réversible : le sel et le nombre de tours sont écrits à côté. Il évite
+seulement un mot de passe lisible d'un coup d'œil. Sur un seul serveur, la prise du compte `deploy` donne les KEK, donc
+tous les fichiers. Ce qui protège vraiment : les droits du compte `deploy`, l'accès SSH par clé, l'export hors ligne.
+
+**Amélioration prévue en v2 : Azure Key Vault.** La KEK resterait dans le coffre, et le serveur demanderait le
+déchiffrement sans jamais la lire. Rien n'est commencé.
+
+iam garde son key-store PKCS#12 et son mot de passe dans un fichier 600.
 
 ## Export et restauration
 
@@ -41,6 +49,8 @@ le banc `e2e-iam`, qui restaure dans un magasin vide.
 - Fichier temporaire, synchronisation, renommage : un fichier visible est complet.
 - Fichier d'abord, ligne en base ensuite ; si la base refuse, le fichier est supprimé.
 
+Les fichiers temporaires de plus d'une heure sont supprimés au démarrage d'api.
+
 Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne : sans danger, à relever par le contrôle quotidien
 (phase 4b). Aucune suppression ni durée de conservation en v1 : écart noté dans `docs/revue-coherence.md`, section 16.
 
@@ -48,11 +58,14 @@ Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne : sans dan
 
 - Tas explicite : `-Xms1g -Xmx2560m` (`MIT_HEAP_MIN`, `MIT_HEAP_MAX`), pour une VM de 8 Go partagée avec PostgreSQL.
   Mémoire épuisée : la JVM s'arrête et systemd la relance.
-- Traitements (`ProcessingQueue`) : 4 fils, file de 20. Pleine : **503** avec `Retry-After: 15`.
+- Traitements (`ProcessingQueue`) : 4 fils, file de 20. Pleine : **503** avec `Retry-After: 15`. Sert à partir de la
+  phase 3 : l'import analyse l'image dans sa propre place d'envoi.
 - Envois : 3 corps de 80 Mio en même temps ; au-delà, même 503.
 - Une tâche en file ne garde que des identifiants, jamais le contenu d'une image.
 
-Ces valeurs seront mesurées avec de vraies tailles d'image en phases 2 et 3.
+- Aperçus et masques : 2 rendus en même temps ; au-delà, 5 s d'attente, puis même 503.
+
+Mesure : voir `docs/revue-coherence.md`, section 17.4.
 
 ## Mode dégradé
 

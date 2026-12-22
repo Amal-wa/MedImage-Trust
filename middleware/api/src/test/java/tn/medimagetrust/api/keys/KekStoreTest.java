@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@DisplayName("Magasin PKCS#12 des KEK : ajout seul, écriture atomique, relecture, échec fermé")
+@DisplayName("Magasin d'identifiants des KEK : ajout seul, écriture atomique, relecture, échec fermé")
 class KekStoreTest {
 
     @TempDir
@@ -32,10 +32,12 @@ class KekStoreTest {
     private final String password = UUID.randomUUID().toString();
 
     private KekStore store(String pass) {
-        Path file = dir.resolve("api-keys.p12");
+        Path file = dir.resolve("kek-store.cs");
+        if (pass != null) {
+            StoreMasks.write(file, pass);
+        }
         // Horloge arrêtée : aucune relecture due au temps, seulement celle d'un kid inconnu.
         return new KekStore(Map.of(KekStore.PATH_PROPERTY, file.toString())::get,
-                name -> KekStore.PASSWORD_ENV.equals(name) ? pass : null,
                 Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
     }
 
@@ -58,7 +60,7 @@ class KekStoreTest {
         }
         if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
             assertEquals("rw-------", PosixFilePermissions.toString(
-                    Files.getPosixFilePermissions(dir.resolve("api-keys.p12"))));
+                    Files.getPosixFilePermissions(dir.resolve("kek-store.cs"))));
         }
     }
 
@@ -68,11 +70,11 @@ class KekStoreTest {
         KekStore store = store(password);
         SecretKey kek = AesGcm.generateKey();
         store.add(Map.of(7, kek));
-        byte[] before = Files.readAllBytes(dir.resolve("api-keys.p12"));
+        byte[] before = Files.readAllBytes(dir.resolve("kek-store.cs"));
         assertEquals(0, store.add(Map.of(7, kek)));
         assertThrows(IllegalArgumentException.class,
                 () -> store.add(Map.of(7, AesGcm.generateKey(), 8, AesGcm.generateKey())));
-        assertArrayEquals(before, Files.readAllBytes(dir.resolve("api-keys.p12")));
+        assertArrayEquals(before, Files.readAllBytes(dir.resolve("kek-store.cs")));
         assertTrue(store.kek(8).isEmpty());
     }
 
@@ -85,9 +87,11 @@ class KekStoreTest {
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> store(wrong).kek(1));
         assertFalse(e.getMessage().contains(wrong));
         assertThrows(IllegalStateException.class, () -> store(wrong).add(Map.of(2, AesGcm.generateKey())));
+        Files.delete(dir.resolve("kek-store.cs.mask"));
         assertThrows(IllegalStateException.class, () -> store(null).kek(1));
-        assertThrows(IllegalStateException.class, () -> new KekStore(n -> null, n -> password, Clock.systemUTC()).kek(1));
-        Files.write(dir.resolve("api-keys.p12"), new byte[] {1, 2, 3});
+        assertThrows(IllegalStateException.class, () -> store(null).add(Map.of(2, AesGcm.generateKey())));
+        assertThrows(IllegalStateException.class, () -> new KekStore(n -> null, Clock.systemUTC()).kek(1));
+        Files.write(dir.resolve("kek-store.cs"), new byte[] {1, 2, 3});
         assertThrows(IllegalStateException.class, () -> store(password).kek(1));
         assertEquals("KekStore[contenu masqué]", store(password).toString());
     }

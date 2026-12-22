@@ -14,6 +14,7 @@ import type {
   Role,
   Verification,
 } from '../api/types'
+import { MOTIFS_REFUS_RONI } from '../api/types'
 import { readClaims, type Claims } from '../auth/claims'
 import { PREVIEW_PNG_BASE64, RONI_MASK_PNG_BASE64 } from './images'
 
@@ -34,7 +35,8 @@ const REAUTH_MAX_AGE_MS = 5 * 60 * 1000
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
-let seq = 0
+// Au-delà des identifiants fixes d'IDS : leur fin, affichée à l'écran, reste unique.
+let seq = 0x1000
 function uuid(): string {
   seq++
   return `00000000-0000-4000-8000-${seq.toString(16).padStart(12, '0')}`
@@ -97,7 +99,7 @@ const SYN_SHA = 'a'.repeat(64)
 export const IDS = {
   imgRoni: '10000000-0000-4000-8000-000000000001',
   imgNonMarquable: '10000000-0000-4000-8000-000000000002',
-  imgXss: '10000000-0000-4000-8000-000000000003',
+  imgMarquable2: '10000000-0000-4000-8000-000000000003',
   imgMarquable: '10000000-0000-4000-8000-000000000004',
   destSpec: '20000000-0000-4000-8000-000000000001',
   destLabo: '20000000-0000-4000-8000-000000000002',
@@ -105,6 +107,7 @@ export const IDS = {
   protoSansJeton: '30000000-0000-4000-8000-000000000002',
   copieClinique: '40000000-0000-4000-8000-000000000001',
   copieRecherche: '40000000-0000-4000-8000-000000000002',
+  copieHostile: '40000000-0000-4000-8000-000000000003',
   compteClin: '50000000-0000-4000-8000-000000000001',
 } as const
 
@@ -119,10 +122,9 @@ function freshDb(): Db {
         modalite: 'CT',
         lignes: 512,
         colonnes: 512,
-        libelle: 'Scanner thoracique synthétique',
         importeeLe: '2026-12-01T09:00:00Z',
         sha256: SYN_SHA,
-        roni: { blocs: 1210, blocsRequis: 290, versionProfil: 'v2' },
+        roni: { blocs: 1210, blocsRequis: 290, versionProfil: '4' },
       },
       {
         id: IDS.imgNonMarquable,
@@ -131,18 +133,15 @@ function freshDb(): Db {
         modalite: 'MR',
         lignes: 256,
         colonnes: 256,
-        libelle: 'IRM synthétique 256 × 256',
         importeeLe: '2026-12-01T09:05:00Z',
         sha256: SYN_SHA,
-        roni: { blocs: 140, blocsRequis: 290, versionProfil: 'v2' },
       },
       {
-        id: IDS.imgXss,
+        id: IDS.imgMarquable2,
         etat: 'marquable',
         modalite: 'CR',
         lignes: 1024,
         colonnes: 1024,
-        libelle: XSS_LABEL,
         importeeLe: '2026-12-01T09:10:00Z',
         sha256: SYN_SHA,
       },
@@ -152,10 +151,9 @@ function freshDb(): Db {
         modalite: 'DX',
         lignes: 2048,
         colonnes: 2048,
-        libelle: 'Radiographie synthétique validée',
         importeeLe: '2026-12-01T09:15:00Z',
         sha256: SYN_SHA,
-        roni: { blocs: 5400, blocsRequis: 290, versionProfil: 'v2' },
+        roni: { blocs: 5400, blocsRequis: 290, versionProfil: '4' },
       },
     ],
     analyseRestante: new Map(),
@@ -228,6 +226,15 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
     libelle: 'Radiographie synthétique (pseudonymisée)',
     pour: 'chercheur',
   },
+  {
+    id: IDS.copieHostile,
+    flux: 'clinique',
+    emetteur: XSS_LABEL,
+    recueLe: '2026-12-02T09:00:00Z',
+    modalite: 'CR',
+    libelle: XSS_LABEL,
+    pour: 'specialiste',
+  },
 ]
 
 const ALERTES: Alerte[] = [
@@ -298,6 +305,11 @@ async function readDicom(request: Request): Promise<{ sha: string; name: string 
   return { sha, name }
 }
 
+/** Une image seule : référence de dossier pour le clinicien seulement. */
+function detail(img: Image, claims: Claims): Image {
+  return claims.roles.includes('clinicien') ? { ...img, referenceDossier: `d0551e00${img.id.slice(8)}` } : img
+}
+
 function flip(hex: string): string {
   return (hex[0] === '0' ? '1' : '0') + hex.slice(1)
 }
@@ -328,10 +340,9 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
         modalite: 'CT',
         lignes: nonMarquable ? 256 : 512,
         colonnes: nonMarquable ? 256 : 512,
-        libelle: 'Import synthétique',
         importeeLe: new Date().toISOString(),
         sha256: f.name.includes('altere') ? flip(f.sha) : f.sha,
-        roni: { blocs: nonMarquable ? 140 : 1210, blocsRequis: 290, versionProfil: 'v2' },
+        roni: nonMarquable ? undefined : { blocs: 1210, blocsRequis: 290, versionProfil: '4' },
       }
       db.images.unshift(img)
       db.analyseRestante.set(img.id, 1)
@@ -340,7 +351,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
         img.etat = 'non_marquable'
         img.motifNonMarquable = 'capacite_insuffisante'
       }
-      return ok(img, 201, { Location: `/api/images/${img.id}` })
+      return ok(detail(img, g.claims), 201, { Location: `/api/images/${img.id}` })
     }),
 
     http.get(u('/images/:id'), ({ request, params }) => {
@@ -355,19 +366,21 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
           img.etat = 'roni_proposee'
         } else db.analyseRestante.set(img.id, left - 1)
       }
-      return ok(img)
+      return ok(detail(img, g.claims))
     }),
 
     http.get(u('/images/:id/apercu'), ({ request, params }) => {
       const g = guard(request, IMPORTEURS, opts)
       if ('response' in g) return g.response
-      return db.images.some((i) => i.id === params.id) ? png(PREVIEW_PNG_BASE64) : notFound()
+      const img = db.images.find((i) => i.id === params.id)
+      if (!img) return notFound()
+      return img.motifNonMarquable === 'annotation_incrustee' ? problem(409) : png(PREVIEW_PNG_BASE64)
     }),
 
     http.get(u('/images/:id/roni-masque'), ({ request, params }) => {
       const g = guard(request, IMPORTEURS, opts)
       if ('response' in g) return g.response
-      return db.images.some((i) => i.id === params.id) ? png(RONI_MASK_PNG_BASE64) : notFound()
+      return db.images.some((i) => i.id === params.id && i.roni) ? png(RONI_MASK_PNG_BASE64) : notFound()
     }),
 
     http.post(u('/images/:id/decision-roni'), async ({ request, params }) => {
@@ -375,17 +388,16 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       if ('response' in g) return g.response
       const img = db.images.find((i) => i.id === params.id)
       if (!img) return notFound()
-      const body = (await request.json()) as { decision?: string; motif?: string }
+      const body = (await request.json()) as Record<string, unknown>
+      const champs = Object.keys(body).sort().join()
+      const valide = body.decision === 'valider' && body.aucunTexteIncruste === true && champs === 'aucunTexteIncruste,decision'
+      const refus =
+        body.decision === 'refuser' && MOTIFS_REFUS_RONI.some((m) => m === body.motif) && champs === 'decision,motif'
+      if (!valide && !refus) return problem(400)
       if (img.etat !== 'roni_proposee') return problem(409)
-      if (body.decision === 'valider') {
-        img.etat = 'marquable'
-      } else if (body.decision === 'refuser' && typeof body.motif === 'string' && body.motif.trim().length >= 3) {
-        img.etat = 'non_marquable'
-        img.motifNonMarquable = 'roni_refusee'
-      } else {
-        return problem(400)
-      }
-      return ok(img)
+      img.etat = valide ? 'marquable' : 'non_marquable'
+      if (refus) img.motifNonMarquable = 'roni_refusee'
+      return ok(detail(img, g.claims))
     }),
 
     http.get(u('/destinataires'), ({ request }) => {

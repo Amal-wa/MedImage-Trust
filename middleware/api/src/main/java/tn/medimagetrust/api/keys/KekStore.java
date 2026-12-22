@@ -1,25 +1,27 @@
 package tn.medimagetrust.api.keys;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import org.wildfly.security.auth.server.IdentityCredentials;
+import org.wildfly.security.credential.PasswordCredential;
+import org.wildfly.security.credential.SecretKeyCredential;
+import org.wildfly.security.credential.store.CredentialStore;
+import org.wildfly.security.credential.store.CredentialStoreException;
+import org.wildfly.security.credential.store.WildFlyElytronCredentialStoreProvider;
+import org.wildfly.security.password.interfaces.ClearPassword;
 import tn.medimagetrust.common.log.SafeLog;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
-import java.security.KeyStore;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -29,19 +31,22 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * KEK des établissements dans un magasin <b>PKCS#12</b>, le même fichier que la ressource Elytron
- * {@code /subsystem=elytron/key-store=medimage-api-keys} ({@code scripts/wildfly/api-keys.cli}) : une entrée
- * {@code SecretKeyEntry} de 256 bits par kid, alias {@code mit-kek-<kid>}. Même modèle que le magasin d'iam, dans un
- * fichier et avec un mot de passe distincts.
+ * KEK des établissements dans un <b>magasin d'identifiants Elytron</b> (credential store, dossier v2.4, §8.2 et §8.6),
+ * le même fichier que la ressource {@code /subsystem=elytron/credential-store=medimage-api-keks}
+ * ({@code scripts/wildfly/api-keys.cli}) : une {@link SecretKeyCredential} de 256 bits par kid, alias
+ * {@code mit-kek-<kid>}. Le magasin est ouvert avec l'API publique d'Elytron : un déploiement n'a pas d'accès pris en
+ * charge à la ressource elle-même, et une KEK créée par l'outil doit être vue sans recharger le serveur.
  *
- * <p>Chemin : propriété système {@value #PATH_PROPERTY}. Mot de passe : variable d'environnement
- * {@value #PASSWORD_ENV}. Le fichier est relu quand il change, au plus toutes les {@value #RELOAD_SECONDS} s, ou tout
- * de suite pour un kid encore inconnu (KEK créée à l'instant par l'outil d'administration).</p>
+ * <p>Chemin : propriété système {@value #PATH_PROPERTY}. Mot de passe : fichier voisin {@code <chemin>.mask}, sous sa
+ * forme masquée ({@link MaskedStorePassword}). <b>Le masquage n'est pas une protection</b> : qui lit les deux fichiers
+ * lit les KEK. Le fichier est relu quand il change, au plus toutes les {@value #RELOAD_SECONDS} s, ou tout de suite
+ * pour un kid encore inconnu (KEK créée à l'instant par l'outil d'administration).</p>
  *
  * <p>Ce magasin ne sait pas à qui est un kid : {@link TenantKeyProvider} le vérifie en base. Magasin ou mot de passe
  * absent : {@link IllegalStateException} (échec fermé), sans détail sur les clés.</p>
@@ -49,10 +54,10 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class KekStore {
 
-    /** Propriété système : chemin du magasin PKCS#12. */
-    public static final String PATH_PROPERTY = "medimage.api.keystore.path";
-    /** Variable d'environnement : mot de passe du magasin. */
-    public static final String PASSWORD_ENV = "MEDIMAGE_API_KEYSTORE_PASSWORD";
+    /** Propriété système : chemin du magasin d'identifiants. */
+    public static final String PATH_PROPERTY = "medimage.api.credential-store.path";
+    /** Suffixe du fichier voisin qui contient le mot de passe masqué. */
+    public static final String MASK_SUFFIX = ".mask";
     /** Intervalle minimal entre deux contrôles du fichier. */
     static final int RELOAD_SECONDS = 10;
 
@@ -64,20 +69,18 @@ public class KekStore {
     }
 
     private final Function<String, String> properties;
-    private final Function<String, String> environment;
     private final Clock clock;
     private Loaded loaded;
     private Instant lastCheck = Instant.EPOCH;
 
-    /** Bean CDI : propriétés système et environnement du processus. */
+    /** Bean CDI : propriétés système. */
     public KekStore() {
-        this(System::getProperty, System::getenv, Clock.systemUTC());
+        this(System::getProperty, Clock.systemUTC());
     }
 
     /** Sources de configuration données (tests). */
-    public KekStore(Function<String, String> properties, Function<String, String> environment, Clock clock) {
+    public KekStore(Function<String, String> properties, Clock clock) {
         this.properties = properties;
-        this.environment = environment;
         this.clock = clock;
     }
 
@@ -104,12 +107,11 @@ public class KekStore {
         Path target = path();
         Path directory = target.getParent();
         Path copy = null;
-        char[] password = password();
         try (FileChannel guard = FileChannel.open(directory.resolve(target.getFileName() + ".lock"),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock ignored = guard.lock()) {
             SortedMap<Integer, SecretKey> merged = new TreeMap<>(
-                    Files.exists(target) ? read(target, password) : Map.of());
+                    Files.exists(target) ? read(target) : Map.of());
             int before = merged.size();
             for (Map.Entry<Integer, SecretKey> e : keks.entrySet()) {
                 SecretKey present = merged.putIfAbsent(e.getKey(), checked(e.getValue()));
@@ -120,22 +122,19 @@ public class KekStore {
             if (merged.size() == before) {
                 return 0;
             }
-            copy = Files.createTempFile(directory, "kek-", ".tmp", ownerOnly(directory));
-            KeyStore ks = KeyStore.getInstance("PKCS12");
-            ks.load(null, password);
-            KeyStore.ProtectionParameter protection = new KeyStore.PasswordProtection(password);
+            copy = directory.resolve("kek-" + UUID.randomUUID() + ".tmp");
+            CredentialStore written = open(copy, target, true);
             for (Map.Entry<Integer, SecretKey> e : merged.entrySet()) {
-                // « AES » n'est qu'une étiquette lisible par keytool ; la KEK ne sert qu'à HKDF.
-                ks.setEntry("mit-kek-" + e.getKey(), new KeyStore.SecretKeyEntry(
-                        new SecretKeySpec(e.getValue().getEncoded(), "AES")), protection);
+                // « AES » n'est qu'une étiquette exigée par PKCS#12 ; la KEK ne sert qu'à HKDF.
+                written.store("mit-kek-" + e.getKey(), new SecretKeyCredential(
+                        new SecretKeySpec(e.getValue().getEncoded(), "AES")));
             }
+            written.flush();
+            ownerOnly(copy);
             try (FileChannel channel = FileChannel.open(copy, StandardOpenOption.WRITE)) {
-                OutputStream out = Channels.newOutputStream(channel);
-                ks.store(out, password);
-                out.flush();
                 channel.force(true);
             }
-            if (!sameKeys(merged, read(copy, password))) {
+            if (!sameKeys(merged, read(copy, target))) {
                 throw new IllegalStateException("Magasin des KEK : relecture différente");
             }
             Files.move(copy, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -145,7 +144,6 @@ public class KekStore {
         } catch (IOException | GeneralSecurityException e) {
             throw new IllegalStateException("Magasin des KEK impossible à écrire");
         } finally {
-            Arrays.fill(password, '\0');
             deleteQuietly(copy);
         }
     }
@@ -160,12 +158,7 @@ public class KekStore {
             FileTime modified = Files.getLastModifiedTime(file);
             long size = Files.size(file);
             if (loaded == null || !loaded.modified().equals(modified) || loaded.size() != size) {
-                char[] password = password();
-                try {
-                    loaded = new Loaded(modified, size, Collections.unmodifiableSortedMap(read(file, password)));
-                } finally {
-                    Arrays.fill(password, '\0');
-                }
+                loaded = new Loaded(modified, size, Collections.unmodifiableSortedMap(read(file)));
             }
             lastCheck = t;
             return loaded.keks();
@@ -176,21 +169,42 @@ public class KekStore {
         }
     }
 
-    private static SortedMap<Integer, SecretKey> read(Path file, char[] password)
+    private static SortedMap<Integer, SecretKey> read(Path file) throws IOException, GeneralSecurityException {
+        return read(file, file);
+    }
+
+    private static SortedMap<Integer, SecretKey> read(Path file, Path store)
             throws IOException, GeneralSecurityException {
-        KeyStore ks = KeyStore.getInstance("PKCS12");
-        try (InputStream in = Files.newInputStream(file)) {
-            ks.load(in, password);
-        }
-        KeyStore.ProtectionParameter protection = new KeyStore.PasswordProtection(password);
+        CredentialStore opened = open(file, store, false);
         SortedMap<Integer, SecretKey> keks = new TreeMap<>();
-        for (String alias : Collections.list(ks.aliases())) {
+        for (String alias : opened.getAliases()) {
             Matcher m = ALIAS.matcher(alias);
-            if (m.matches() && ks.getEntry(alias, protection) instanceof KeyStore.SecretKeyEntry entry) {
-                keks.put(Integer.parseInt(m.group(1)), checked(entry.getSecretKey()));
+            SecretKeyCredential kek = m.matches() ? opened.retrieve(alias, SecretKeyCredential.class) : null;
+            if (kek != null) {
+                keks.put(Integer.parseInt(m.group(1)), checked(kek.getSecretKey()));
             }
         }
         return keks;
+    }
+
+    /** Ouvre le fichier avec le mot de passe masqué du magasin {@code store} ; {@code create} : nouveau fichier. */
+    private static CredentialStore open(Path file, Path store, boolean create)
+            throws IOException, GeneralSecurityException {
+        char[] password = MaskedStorePassword.read(Path.of(store + MASK_SUFFIX));
+        try {
+            CredentialStore opened = CredentialStore.getInstance("KeyStoreCredentialStore",
+                    new WildFlyElytronCredentialStoreProvider());
+            opened.initialize(Map.of("location", file.toString(), "keyStoreType", "PKCS12",
+                            "create", Boolean.toString(create), "modifiable", Boolean.toString(create)),
+                    new CredentialStore.CredentialSourceProtectionParameter(IdentityCredentials.NONE.withCredential(
+                            new PasswordCredential(ClearPassword.createRaw(ClearPassword.ALGORITHM_CLEAR, password)))));
+            return opened;
+        } catch (CredentialStoreException e) {
+            // Sans la cause : elle peut citer le chemin ou l'état interne du magasin.
+            throw new GeneralSecurityException("Magasin des KEK refusé");
+        } finally {
+            Arrays.fill(password, '\0');
+        }
     }
 
     private static SecretKey checked(SecretKey key) {
@@ -220,19 +234,10 @@ public class KekStore {
         return Path.of(path).toAbsolutePath();
     }
 
-    private char[] password() {
-        String password = environment.apply(PASSWORD_ENV);
-        if (password == null || password.isEmpty()) {
-            throw new IllegalStateException("Mot de passe du magasin des KEK absent (" + PASSWORD_ENV + ")");
+    private static void ownerOnly(Path file) throws IOException {
+        if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
         }
-        return password.toCharArray();
-    }
-
-    private static FileAttribute<?>[] ownerOnly(Path directory) {
-        return directory.getFileSystem().supportedFileAttributeViews().contains("posix")
-                ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(
-                        PosixFilePermissions.fromString("rw-------"))}
-                : new FileAttribute<?>[0];
     }
 
     private static void deleteQuietly(Path copy) {
