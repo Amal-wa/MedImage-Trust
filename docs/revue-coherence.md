@@ -878,3 +878,15 @@ variation. Partage de la VM avec PostgreSQL et le système : `docs/mise-en-produ
 | `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
 | ShellCheck (38 scripts), actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
 | CI GitHub, Chromium sous Linux, réglages sur le vrai serveur | **non lancés** |
+
+### 19.6 Tests de la PWA instables en CI, constats 175 à 177
+
+Échec en CI sur `4601c67`, étape « Tests unitaires » : `roni.test.tsx`, « annotation incrustée déclarée ». Reproduit sur le poste :
+5 échecs sur 12. Ni l'heure ni le fuseau ne sont en cause. Le test précédent finissait pendant le chargement de son aperçu ; le
+401 arrivait après la connexion du test suivant et fermait sa session.
+
+| # | Gravité | Où | Constat | Correction | Test | État |
+|---|---|---|---|---|---|---|
+| 175 | Moyen | `api/client.ts` | Un 401 reçu pour un ancien jeton fermait la session en cours, même renouvelée. | Seul le refus du jeton courant ferme la session. L'appel échoue dans les deux cas. | `auth.test.ts` | Corrigé |
+| 176 | Faible | `PreviewImage.tsx` | Écran quitté pendant le chargement : l'URL `blob:` de l'aperçu restait jusqu'à la déconnexion, et le masque était encore demandé. | URL révoquée dès l'arrivée de l'image, masque non demandé. | `roni.test.tsx` | Corrigé |
+| 177 | Info | `tests/setup.ts` | Des requêtes passaient d'un test au suivant ; attente d'un élément limitée à 1 s. | Fin des requêtes attendue avant le test suivant ; attente de 5 s. Vérifications inchangées. | suite entière, ordre aléatoire | Corrigé |

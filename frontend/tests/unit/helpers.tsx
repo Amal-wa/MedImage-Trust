@@ -2,6 +2,7 @@ import { render } from '@testing-library/react'
 import { setupServer } from 'msw/node'
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
+import { vi } from 'vitest'
 import { AppRoutes } from '../../src/App'
 import { ReauthDialog } from '../../src/auth/ReauthDialog'
 import { completeLogin, purgeLocal, startLogin } from '../../src/auth/session'
@@ -67,6 +68,29 @@ export function dicomFile(marker = 'SYNTHETIQUE', name = 'synthetique.dcm'): Fil
   bytes.set(new TextEncoder().encode(marker))
   bytes.set(new TextEncoder().encode('DICM'), 128)
   return new File([bytes], name, { type: 'application/dicom' })
+}
+
+const pending = new Set<string>()
+
+/** Suit les requêtes en cours du test ; à appeler avant chaque test (setup.ts). */
+export function trackRequests(): void {
+  pending.clear()
+  server.events.on('request:start', ({ requestId }) => {
+    pending.add(requestId)
+  })
+  server.events.on('request:end', ({ requestId }) => {
+    pending.delete(requestId)
+  })
+}
+
+/** Attend la fin des requêtes en cours, y compris celles qu'une réponse déclenche. Horloge réelle ; échec après 5 s. */
+export async function requestsSettled(): Promise<void> {
+  vi.useRealTimers()
+  const deadline = performance.now() + 5_000
+  for (let quiet = 0; quiet < 2; quiet = pending.size === 0 ? quiet + 1 : 0) {
+    if (performance.now() > deadline) throw new Error(`${pending.size} requête(s) encore en cours à la fin du test`)
+    await new Promise((r) => setTimeout(r, 0))
+  }
 }
 
 /** Requêtes vues par le serveur simulé (méthode et chemin). */

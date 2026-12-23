@@ -1,9 +1,10 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IDS } from '../../src/mocks/apiHandlers'
-import { cfg, loginAs, recordRequests, renderAt, server } from './helpers'
+import { liveObjectUrlCount } from '../../src/ui/objectUrls'
+import { cfg, loginAs, recordRequests, renderAt, requestsSettled, server } from './helpers'
 
 describe('T-SEC-M02 validation humaine de la RONI ; motif obligatoire pour un refus', () => {
   it('aperçu étiqueté avec la RONI superposée, puis validation', async () => {
@@ -37,6 +38,32 @@ describe('T-SEC-M02 validation humaine de la RONI ; motif obligatoire pour un re
     await waitFor(() => expect(seen.filter((s) => s.url.endsWith('/decision-roni'))).toHaveLength(1))
     expect(await screen.findByText(/Refus enregistré/)).toBeInTheDocument()
     expect(screen.getByTestId('etat-image').textContent).toBe('Non marquable')
+  })
+})
+
+describe('T-SEC04 écran quitté pendant le chargement de l’aperçu', () => {
+  it('URL blob: révoquée à l’arrivée de l’image, masque jamais demandé', async () => {
+    await loginAs('clinicien')
+    let repondre = () => {}
+    const retenue = new Promise<void>((r) => {
+      repondre = r
+    })
+    server.use(
+      http.get(`${cfg.apiOrigin}/api/images/${IDS.imgRoni}/apercu`, async () => {
+        await retenue
+        return new HttpResponse(new Uint8Array([1]), { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+    const seen = recordRequests()
+    const cree = vi.spyOn(URL, 'createObjectURL')
+    const { unmount } = renderAt(`/images/${IDS.imgRoni}/roni`)
+    await waitFor(() => expect(seen.some((s) => s.url.endsWith('/apercu'))).toBe(true))
+    unmount()
+    repondre()
+    await waitFor(() => expect(cree).toHaveBeenCalledTimes(1))
+    await requestsSettled()
+    expect(liveObjectUrlCount()).toBe(0)
+    expect(seen.filter((s) => s.url.endsWith('/roni-masque'))).toHaveLength(0)
   })
 })
 

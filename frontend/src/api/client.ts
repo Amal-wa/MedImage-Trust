@@ -21,7 +21,10 @@ export interface ApiRequest {
 type Handler = () => void
 let unauthenticatedHandler: Handler = () => {}
 
-/** Appelé sur 401 (hors ré-authentification) : purge de la session et retour à la connexion (SEC02). */
+/**
+ * Appelé sur 401 (hors ré-authentification) quand le jeton refusé est celui de la session en cours : purge de la session
+ * et retour à la connexion (SEC02).
+ */
 export function setUnauthenticatedHandler(h: Handler): void {
   unauthenticatedHandler = h
 }
@@ -74,7 +77,9 @@ export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Resp
     if (problem.type === REAUTH_PROBLEM || challenge.includes('insufficient_user_authentication')) {
       throw new ApiError('reauth_required', { status: 401, correlationId: problem.correlationId ?? null })
     }
-    unauthenticatedHandler()
+    // Réponse tardive à un ancien jeton (session fermée, ou jeton renouvelé entre-temps) : l'appel échoue, mais elle ne dit
+    // rien de la session en cours, qui reste ouverte. Un jeton courant refusé la ferme toujours.
+    if (token !== null && token === getAccessToken()) unauthenticatedHandler()
     throw new ApiError('unauthenticated', { status: 401, correlationId: problem.correlationId ?? null })
   }
   const kind = kindForProblem(res.status, problem.type)

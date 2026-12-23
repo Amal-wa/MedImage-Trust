@@ -77,7 +77,8 @@ tests/unit/   Vitest            e2e/   Playwright
   (`fetch` avec `credentials: 'include'`), une seule requête à la fois, sans nouvel essai. `__Secure-Fgp` n'est
   jamais lu (il est HttpOnly).
 - **401** : déconnexion complète (révocation par iam, cookie de rafraîchissement compris, puis purge), sans tentative
-  de rafraîchissement ; un rechargement ne rétablit pas la session. Seul le 401
+  de rafraîchissement ; un rechargement ne rétablit pas la session. Une réponse tardive à un ancien jeton (session
+  fermée ou jeton renouvelé entre-temps) fait échouer l'appel sans fermer la session en cours. Seul le 401
   `urn:medimage:problem:reauthentication-required` ouvre la fenêtre de ré-authentification.
 - **Ré-authentification** (RFC 9470) avant une action critique si la dernière authentification date de plus de
   5 min : émission (CU03), export de recherche (CU04), extraction du lien (CU05), analyse (CU08), administration
