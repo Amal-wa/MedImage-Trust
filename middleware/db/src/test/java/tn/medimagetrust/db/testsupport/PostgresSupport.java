@@ -177,6 +177,11 @@ public final class PostgresSupport implements AutoCloseable {
         }
     }
 
+    /** {@code SET ROLE} sur cette connexion, nom du rôle cité par le serveur. */
+    public static void setRole(Connection c, String role) throws SQLException {
+        quoted(c, "SET ROLE %I", role);
+    }
+
     /**
      * {@code CREATE ROLE} sans concaténation : nom et mot de passe passent en paramètres de requête préparée
      * ({@code set_config}), puis le serveur les cite lui-même ({@code format} avec {@code %I} et {@code %L}).

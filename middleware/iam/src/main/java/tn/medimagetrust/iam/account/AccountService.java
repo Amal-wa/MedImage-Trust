@@ -49,6 +49,9 @@ public final class AccountService {
     private static final Map<String, String> ROLE_CODES = roleCodes();
 
     private static final Pattern LOGIN = Pattern.compile("[a-z0-9][a-z0-9._-]{2,63}");
+    /** Nombre maximal de comptes par page. */
+    public static final int MAX_PAGE = 100;
+
     /** Même règle que la contrainte SQL de {@code account.etab}. */
     private static final Pattern UNIT = Pattern.compile("[A-Za-z0-9._:-]{1,32}");
 
@@ -156,6 +159,11 @@ public final class AccountService {
         return login != null && LOGIN.matcher(login).matches();
     }
 
+    /** Vrai si {@code cursor} est absent (null) ou a la forme de l'identifiant qui termine une page. */
+    public static boolean validCursor(String cursor) {
+        return cursor == null || LOGIN.matcher(cursor).matches();
+    }
+
     /** Vrai si {@code etab} a la forme d'une unité. */
     public static boolean validUnit(String etab) {
         return etab != null && UNIT.matcher(etab).matches();
@@ -172,12 +180,19 @@ public final class AccountService {
         return !roles.contains(Roles.ADMINISTRATEUR) || roles.size() == 1;
     }
 
-    /** Page de comptes par identifiant ; vide si l'appelant n'est plus administrateur. */
+    /**
+     * Page de comptes par identifiant ; vide si l'appelant n'est plus administrateur.
+     *
+     * @param size 1 à {@link #MAX_PAGE}
+     */
     public Optional<Page> list(UUID tenant, UUID admin, String after, int size) {
         if (administrator(tenant, admin).isEmpty()) {
             return Optional.empty();
         }
-        List<Account> rows = store.listAccounts(tenant, after, size + 1);
+        if (size < 1 || size > MAX_PAGE) {
+            throw new IllegalArgumentException("Taille de page invalide");
+        }
+        List<Account> rows = store.listAccounts(tenant, after, Math.addExact(size, 1)); // un de plus : y a-t-il une suite ?
         List<Account> shown = rows.subList(0, Math.min(size, rows.size()));
         Map<UUID, Instant> codes = new LinkedHashMap<>();
         for (Activation a : store.openActivations(tenant, shown.stream().map(Account::id).toList())) {
@@ -237,11 +252,11 @@ public final class AccountService {
         if (found.isEmpty()) {
             return Optional.empty();
         }
-        if (roles != null && !validRoles(roles)) {
-            throw new IllegalArgumentException("Rôles invalides");
-        }
         if (admin.equals(id)) {
             throw new RefusedException(Refusal.OWN_ACCOUNT);
+        }
+        if (roles != null && !validRoles(roles)) {
+            throw new IllegalArgumentException("Rôles invalides");
         }
         Account account = found.get();
         List<String> next = roles == null ? account.roles() : ordered(roles);
@@ -333,6 +348,11 @@ public final class AccountService {
         }
         return store.findAccount(tenant, id)
                 .map(a -> new Issued(view(a, activation.expiresAt()), ActivationCode.display(code)));
+    }
+
+    /** Vrai si l'appelant est toujours un administrateur actif de ce tenant. */
+    public boolean isAdministrator(UUID tenant, UUID admin) {
+        return administrator(tenant, admin).isPresent();
     }
 
     /** L'appelant, s'il est toujours un administrateur actif de ce tenant. */

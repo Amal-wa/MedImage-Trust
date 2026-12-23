@@ -534,16 +534,23 @@ class PostgresRepositoriesTest {
         return IamPersistence.open(db.jdbcUrl(), user, db.password(), Map.of());
     }
 
-    /** Requête refusée (42501) à la connexion de WildFly, telle quelle ou réduite à l'un de ses rôles. */
-    private static void refusedToWildFly(String role, String sql) {
+    /** Requête constante refusée (42501) à la connexion de WildFly, telle quelle ou réduite à l'un de ses rôles ; valeurs liées. */
+    private static void refusedToWildFly(String role, String sql, Object... values) {
         java.sql.SQLException e = assertThrows(java.sql.SQLException.class, () -> {
-            try (Connection c = java.sql.DriverManager.getConnection(db.jdbcUrl(), db.user("iam"), db.password());
-                 java.sql.Statement st = c.createStatement()) {
-                st.execute("SET medimage.tenant_id = '" + tenantA + "'");
-                if (role != null) {
-                    st.execute("SET ROLE " + role);
+            try (Connection c = java.sql.DriverManager.getConnection(db.jdbcUrl(), db.user("iam"), db.password())) {
+                try (PreparedStatement set = c.prepareStatement("SELECT set_config('medimage.tenant_id', ?, false)")) {
+                    set.setString(1, tenantA.toString());
+                    set.execute();
                 }
-                st.execute(sql);
+                if (role != null) {
+                    PostgresSupport.setRole(c, role);
+                }
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    for (int i = 0; i < values.length; i++) {
+                        ps.setObject(i + 1, values[i]);
+                    }
+                    ps.execute();
+                }
             }
         }, sql);
         assertEquals("42501", e.getSQLState(), sql);
@@ -698,8 +705,8 @@ class PostgresRepositoriesTest {
         assertFalse(iam.issueActivation(tenantA, activation(id, by, Activation.Purpose.PASSWORD, t), IamStore.Reset.PASSWORD),
                 "désactivé");
         refusedToWildFly("iam_account_manager", "UPDATE account SET password_phc = NULL");
-        refusedToWildFly("iam_account_manager", "UPDATE account SET password_phc = '" + PHC + "'");
-        refusedToWildFly("iam_app", "SELECT iam_forget_password('" + id + "')");
+        refusedToWildFly("iam_account_manager", "UPDATE account SET password_phc = ?", PHC);
+        refusedToWildFly("iam_app", "SELECT iam_forget_password(?)", id);
         assertThrows(RepositoryIamStore.IamStoreException.class, () -> admin.issueActivation(tenantA,
                 activation(by, id, Activation.Purpose.PASSWORD, t), IamStore.Reset.PASSWORD), "iam_admin n'émet pas de code");
     }
@@ -762,7 +769,7 @@ class PostgresRepositoriesTest {
         refusedToWildFly(null, "UPDATE account SET login = 'autre-nom'");
         refusedToWildFly(null, "DELETE FROM account");
         refusedToWildFly(null, "INSERT INTO account (id, tenant_id, login, password_phc, roles, etab) VALUES "
-                + "(gen_random_uuid(), '" + tenantA + "', 'it-avec-mdp', '" + PHC + "', '{clinicien}', 'H1')");
+                + "(gen_random_uuid(), ?, 'it-avec-mdp', ?, '{clinicien}', 'H1')", tenantA, PHC);
         assertTrue(iam.setDisabled(tenantA, id, true, now()));
         assertTrue(iam.setDisabled(tenantA, id, false, now()));
         assertFalse(admin.setDisabled(tenantB, id, true, now()), "autre tenant : compte invisible (sécurité au niveau des lignes)");

@@ -43,6 +43,9 @@ import java.util.regex.Pattern;
  * <p>Tout autre rôle, un compte d'un autre établissement, un compte de service ou un identifiant mal formé : même 404. Une
  * écriture exige une authentification de moins de 5 minutes. Le code d'activation n'est rendu qu'une fois, jamais journalisé
  * ni mis en cache.</p>
+ *
+ * <p>Les droits ne dépendent d'aucune valeur du client : rôle du jeton et ré-authentification (filtres), puis administrateur
+ * relu en base ({@link #run}), toujours et avant de lire le corps, l'identifiant du chemin ou les paramètres.</p>
  */
 @Path("/admin/comptes")
 @AdminOnly
@@ -79,7 +82,7 @@ public class AccountResource {
     public Response listerComptes(@Context SecurityContext security, @QueryParam("curseur") String cursor,
                                   @QueryParam("taille") String size) {
         return run(security, null, (accounts, tenant, admin, clientIp) -> {
-            if (cursor != null && !AccountService.validLogin(cursor) || size != null && !SIZE.matcher(size).matches()) {
+            if (!AccountService.validCursor(cursor) || size != null && !SIZE.matcher(size).matches()) {
                 throw new IllegalArgumentException("Page invalide");
             }
             return accounts.list(tenant, admin, cursor == null ? "" : cursor,
@@ -199,8 +202,12 @@ public class AccountResource {
         if (admin.isEmpty()) {
             return Problems.response(404);
         }
+        AccountService accounts = services.get().accounts();
         try {
-            return operation.run(services.get().accounts(), principal.tid(), admin.get(),
+            if (!accounts.isAdministrator(principal.tid(), admin.get())) {
+                return Problems.response(404); // avant toute lecture de la requête ; relu ensuite par l'opération elle-même
+            }
+            return operation.run(accounts, principal.tid(), admin.get(),
                             HttpSupport.clientIp(request, services.get().settings()))
                     .orElseGet(() -> Problems.response(404));
         } catch (AccountService.RefusedException e) {

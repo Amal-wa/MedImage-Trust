@@ -29,6 +29,8 @@ test('P6 compte : créé par l’administrateur, activé par son titulaire, mot 
 
   const activer = async (remis: string, motDePasse: string) => {
     await page.getByRole('link', { name: 'J’ai un code d’activation' }).click()
+    // Comme dans nav() : juste après le clic, l'écran de connexion est encore là, avec un champ « Identifiant » lui aussi.
+    await expect(page.getByRole('heading', { level: 1, name: 'Activer mon compte', exact: true })).toBeVisible()
     await page.getByLabel('Établissement').selectOption({ label: TENANT.clinicien! })
     await page.getByLabel('Identifiant').fill(identifiant)
     await page.getByLabel('Code d’activation').fill(remis)

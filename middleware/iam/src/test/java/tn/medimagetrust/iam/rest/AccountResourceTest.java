@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.security.Roles;
+import tn.medimagetrust.iam.account.AccountService;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.testsupport.IamFixture;
@@ -23,6 +24,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Comptes gérés par l'administrateur : droits, séparation des rôles, cloisonnement, audit d'abord, code montré une fois. */
@@ -142,6 +144,72 @@ class AccountResourceTest {
         assertTrue(f.store.findAccountByLogin(f.tenant, "nouveau-h1").isEmpty());
     }
 
+    /** Mêmes opérations, avec des valeurs du client de toutes formes : absentes, mal formées, hors bornes, en trop. */
+    private List<String[]> anyClientValue(UUID id) {
+        List<String[]> out = new ArrayList<>(operations(id));
+        for (String q : List.of("", "?curseur=", "?curseur=A%20B", "?curseur=alice-h1", "?taille=0", "?taille=2147483647",
+                "?taille=x&curseur=%00", "?admin=true&role=administrateur")) {
+            out.add(new String[] {"GET", PATH + q, null});
+        }
+        for (String body : List.of("", "{}", "[]", "pas du json", "x".repeat(5000),
+                "{\"identifiant\":\"nouveau-h1\",\"roles\":[\"administrateur\"],\"tenant\":\"" + f.tenant + "\"}",
+                "{\"roles\":[\"administrateur\",\"clinicien\"]}", "{\"actif\":null}", "{\"actif\":false,\"force\":true}")) {
+            out.add(new String[] {"POST", PATH, body});
+            out.add(new String[] {"PATCH", target(id, ""), body});
+            out.add(new String[] {"PATCH", PATH + "/x", body});
+        }
+        for (String suffix : List.of("/activation", "/second-facteur", "/mot-de-passe")) {
+            out.add(new String[] {"POST", PATH + "/x" + suffix, null});
+            out.add(new String[] {"POST", target(id, suffix) + "?force=true", "{\"force\":true}"});
+        }
+        return out;
+    }
+
+    /** Aucune valeur du client ne change le refus : même statut, même corps, ni événement de changement, ni compte modifié. */
+    private void alwaysRefused(int status, String why, boolean reads) {
+        Account before = f.store.findAccount(f.tenant, alice.id()).orElseThrow();
+        String body = null;
+        for (String[] o : anyClientValue(alice.id())) {
+            if (!reads && o[0].equals("GET")) {
+                continue;
+            }
+            int start = f.audit.events.size();
+            AccountApi.Answer a = api.call(o[0], o[1], o[2]);
+            String call = why + " : " + o[0] + " " + o[1] + " " + (o[2] == null || o[2].length() > 90 ? "" : o[2]);
+            assertEquals(status, a.status(), call);
+            body = body == null ? a.body() : body;
+            assertEquals(body, a.body(), call);
+            assertTrue(since(start).stream().noneMatch(e -> e.type() == AuditEventType.ACCOUNT_ADMIN
+                    || e.type() == AuditEventType.PRIVILEGE_CHANGE), call);
+        }
+        assertEquals(before, f.store.findAccount(f.tenant, alice.id()).orElseThrow(), why);
+        assertTrue(f.store.findAccountByLogin(f.tenant, "nouveau-h1").isEmpty(), why);
+    }
+
+    @Test
+    @Tag("SEC01")
+    @DisplayName("Contournement tenté : aucune valeur du client (paramètre, corps, identifiant) n'évite le rôle, le tenant, la "
+            + "ré-authentification ni la relecture de l'administrateur")
+    void clientValuesNeverSkipAuthorization() {
+        api.anonymous();
+        alwaysRefused(401, "sans jeton", true);
+        api.as(f.tenant, alice.id(), Roles.CLINICIEN);
+        alwaysRefused(404, "autre rôle", true);
+        api.as(f.tenant, alice.id(), Roles.ADMINISTRATEUR);
+        alwaysRefused(404, "rôle du jeton absent en base", true);
+        api.as(f.newTenant("hopital-h2"), admin.id(), Roles.ADMINISTRATEUR);
+        alwaysRefused(404, "autre tenant", true);
+        api.as(f.tenant, admin.id(), f.clock.instant().minusSeconds(301), Roles.ADMINISTRATEUR);
+        alwaysRefused(401, "authentification ancienne", false);
+        asAdmin();
+        f.store.setDisabled(f.tenant, admin.id(), true, f.clock.instant());
+        alwaysRefused(404, "administrateur désactivé", true);
+        f.store.setDisabled(f.tenant, admin.id(), false, f.clock.instant());
+        assertTrue(f.store.updateAccess(f.store.findAccount(f.tenant, admin.id()).orElseThrow(), List.of(Roles.CLINICIEN),
+                false, f.clock.instant()));
+        alwaysRefused(404, "rôle retiré", true);
+    }
+
     @Test
     @DisplayName("Création : compte à activer sans mot de passe ni second facteur, code montré une fois, événements d'audit")
     void createAccount() {
@@ -240,6 +308,7 @@ class AccountResourceTest {
         int start = f.audit.events.size();
         for (AccountApi.Answer a : List.of(api.call("PATCH", target(admin.id(), ""), "{\"actif\":false}"),
                 api.call("PATCH", target(admin.id(), ""), "{\"roles\":[\"clinicien\"]}"),
+                api.call("PATCH", target(admin.id(), ""), "{\"roles\":[\"inconnu\"]}"),
                 api.post(target(admin.id(), "/second-facteur"), null), api.post(target(admin.id(), "/activation"), null),
                 api.post(target(admin.id(), "/mot-de-passe"), null))) {
             assertEquals(409, a.status());
@@ -390,8 +459,16 @@ class AccountResourceTest {
             next = page.getString("suivant", null);
         } while (next != null);
         assertEquals(List.of("admin-h1", "alice-h1", "page-0", "page-1", "page-2", "page-3", "page-4"), seen);
-        for (String q : List.of("taille=0", "taille=101", "taille=x", "curseur=A%20B", "curseur=")) {
+        for (String q : List.of("taille=0", "taille=101", "taille=x", "curseur=A%20B", "curseur=", "taille=", "taille=-1",
+                "taille=2147483647", "taille=2147483648", "taille=4294967297", "taille=%2B5", "taille=1e2")) {
             assertEquals(400, api.get(PATH + "?" + q).status(), q);
         }
+        assertEquals(200, api.get(PATH + "?taille=100").status());
+        // Le service borne lui aussi, avant tout calcul : aucun dépassement, quel que soit l'appelant.
+        AccountService accounts = f.components.services().orElseThrow().accounts();
+        for (int size : new int[] {Integer.MIN_VALUE, -1, 0, AccountService.MAX_PAGE + 1, Integer.MAX_VALUE}) {
+            assertThrows(IllegalArgumentException.class, () -> accounts.list(f.tenant, admin.id(), "", size), "" + size);
+        }
+        assertEquals(7, accounts.list(f.tenant, admin.id(), "", AccountService.MAX_PAGE).orElseThrow().accounts().size());
     }
 }

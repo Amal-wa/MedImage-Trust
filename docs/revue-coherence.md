@@ -985,3 +985,26 @@ désactivation, mot de passe oublié, alerte « même origine », QR code, unit�
 | `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
 | ShellCheck, actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
 | CI GitHub (dont CodeQL), Chromium sous Linux, serveur de production | **non lancés** |
+
+
+## 22. PR #47, alertes CodeQL et échec Playwright, constats 201 à 205
+
+Avant la version des rôles et la phase 4b. Ni commit ni push. Aucune correction suggérée par GitHub n'est reprise.
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 201 | Info | `AccountResource.listerComptes` | CodeQL `java/user-controlled-bypass`. La « méthode sensible » était `validLogin`, un contrôle du format du curseur, reconnu à son nom ; la condition était `cursor != null`. **Aucun contournement** : rôle, tenant et ré-authentification sont vérifiés avant, sans valeur du client. | Contrôle de format toujours exécuté (`validCursor`). | `AccountResourceTest.clientValuesNeverSkipAuthorization` | Corrigé |
+| 202 | Faible | `AccountResource.run` | Trouvé en suivant ce chemin : l'administrateur était relu en base après la lecture du corps et des paramètres. Un ancien administrateur, avec un jeton encore valable, recevait 400 ou 404 selon sa requête. Aucune donnée ni action ne lui était ouverte. | Relecture en premier, sans condition, puis de nouveau par l'opération, juste avant d'agir. Même refus quelle que soit la requête. | même test : il échoue sans la correction | Corrigé |
+| 203 | Faible | `AccountService.list`, `Base32`, `PasetoV4Public` | CodeQL `java/tainted-arithmetic` et `java/uncontrolled-arithmetic` (2). La taille de page était bornée par la ressource, pas par le service qui calcule. Les deux autres calculs portent sur la longueur de tableaux courts. | Service : refus hors de 1 à 100, avant le calcul. `Math.addExact` et `Math.multiplyExact` aux trois endroits. | `AccountResourceTest.pages`, `TotpTest`, tests PASETO | Corrigé |
+| 204 | Info | `PostgresRepositoriesTest` | CodeQL `java/concatenated-sql-query` : requêtes de test assemblées par concaténation. | Valeurs liées ; nom du rôle cité par le serveur (`format('%I')`, `PostgresSupport.setRole`). | `PostgresRepositoriesTest` | Corrigé |
+| 205 | Info | `e2e/p6-comptes.spec.ts` | Échec en CI. Juste après le clic, React affiche encore l'écran de connexion, qui a lui aussi un champ « Identifiant ». Le test, plus rapide en CI, le remplissait là, puis la valeur disparaissait avec l'écran. L'application n'est pas en cause. | Le test attend le titre de l'écran demandé, comme `nav()`. Aucune vérification retirée. | Course reproduite en ralentissant React : l'ancien test échoue comme en CI, le nouveau passe | Corrigé |
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows), core 268, api 658 (1 sauté, même raison), iam 249 |
+| Groupe `postgres` | succès : api 71, iam 43 |
+| SQL, `flyway-empty-db.sh`, `db-window-test.sh`, migrations immuables | succès : 173 et 153 contrôles ; V1 à V12 inchangées |
+| `frontend/` : `lint`, deux builds, Vitest, Playwright (`CI=true`, un seul worker, `PW_CHANNEL=msedge`) | succès : 187 et 19 tests ; P6 rejoué 8 fois sans second essai : 8 sur 8 |
+| Banc réel | succès : 25 scénarios ; pic du tas 61 % |
+| ShellCheck, actionlint, gitleaks, `check-hibernate-wildfly.sh` | 0 alerte |
+| CI GitHub (dont CodeQL), Chromium sous Linux | **non lancés** sur ces corrections |
