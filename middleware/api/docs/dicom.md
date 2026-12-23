@@ -61,6 +61,21 @@ pixel non modifié. En mode non signé, tous les attributs d'interprétation son
 voir `embedding.md`) ; un original 8 bits est réécrit sur 2 octets par pixel ; `PixelPaddingValue` passe en `SS` avec
 la même valeur.
 
+## En-tête d'une copie de recherche (SEC-D06)
+
+`ResearchHeader`, liste `MIT-RECH-v1`, écrite dans `DeidentificationMethod`. C'est une **liste blanche** : tout attribut absent
+de la liste est retiré, connu ou non.
+
+- Gardés : interprétation des pixels, paramètres techniques d'acquisition, position dans la série.
+- Vidés : nom, identifiant, naissance, sexe, dates et numéros d'étude, médecin (la norme les exige présents).
+- Remplacés : UID d'étude, de série et de repère, par un pseudonyme calculé avec une clé (`K_uid`). Il est stable pour un
+  même protocole, différent d'un protocole à l'autre, et sans lien calculable avec l'original.
+- Le résultat est relu avec la même liste : un attribut en trop annule l'export.
+
+**Risques résiduels.** Aucune conformité à DICOM PS3.15 n'est revendiquée. Les attributs codés gardés (région, incidence,
+options) sont recopiés sans contrôle de leur valeur : un appareil mal réglé pourrait y écrire un texte. Un nom dessiné dans les
+pixels n'est pas détecté : l'attestation de la personne est la seule barrière.
+
 ## Décisions de conception
 
 1. **Syntaxes de transfert.** Entrée : Explicit VR Little Endian (1.2.840.10008.1.2.1) **et** Implicit VR Little Endian

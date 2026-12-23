@@ -25,7 +25,7 @@ contrat, mais la PWA ne le voit pas en pratique.
   de fichier.
 - **Référence de dossier** : UUID tiré au hasard, sans lien avec le fichier. Donnée au clinicien seulement, à l'import et
   à la lecture d'une image, jamais dans la liste. À reporter dans le dossier du patient : c'est elle que l'extraction du
-  lien rendra (phase 3b).
+  lien rendra ([`controle-copies.md`](controle-copies.md)).
 - **Audit d'abord** : journal indisponible, 503, rien n'est enregistré et le fichier chiffré est supprimé. Base en échec
   après l'audit : fichier supprimé, second événement d'échec (`not_recorded`).
 

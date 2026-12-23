@@ -1,8 +1,12 @@
 package tn.medimagetrust.crypto;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.PublicKey;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.UnaryOperator;
 import javax.crypto.SecretKey;
@@ -217,9 +221,15 @@ public final class CryptoService {
         if (data == null) {
             throw new IllegalArgumentException("Données requises");
         }
-        SecretKey kFile = KeyDerivation.subKey(KeyDerivation.kStore(keyProvider, kid), KeyDerivation.FILE_SUBKEY,
-                fileId16);
-        return AesGcm.encrypt(kFile, data, fileAad(kid, fileId16));
+        return AesGcm.encrypt(fileKey(kid, fileId16), data, fileAad(kid, fileId16));
+    }
+
+    /**
+     * Comme {@link #encryptFile(int, byte[], byte[])}, en flux : ce qui est écrit dans le flux rendu sort chiffré dans
+     * {@code out}, sans copie en mémoire. L'étiquette est écrite à la fermeture du flux rendu ; {@code out} reste ouvert.
+     */
+    public OutputStream encryptFile(int kid, byte[] fileId16, OutputStream out) throws IOException {
+        return AesGcm.encrypting(fileKey(kid, fileId16), fileAad(kid, fileId16), out);
     }
 
     /** Déchiffre un fichier ; toute anomalie lève la même {@link IllegalArgumentException}, sans détail. */
@@ -228,12 +238,23 @@ public final class CryptoService {
             if (sealed == null || sealed.length < NONCE_TAG_BYTES) {
                 throw new IllegalArgumentException(REFUSED);
             }
-            SecretKey kFile = KeyDerivation.subKey(KeyDerivation.kStore(keyProvider, kid), KeyDerivation.FILE_SUBKEY,
-                    fileId16);
-            return AesGcm.decrypt(kFile, sealed, fileAad(kid, fileId16));
+            return AesGcm.decrypt(fileKey(kid, fileId16), sealed, fileAad(kid, fileId16));
         } catch (RuntimeException e) {
             throw new IllegalArgumentException(REFUSED);
         }
+    }
+
+    /** Comme {@link #decryptFile(int, byte[], byte[])}, depuis un fichier projeté en mémoire. */
+    public byte[] decryptFile(int kid, byte[] fileId16, ByteBuffer sealed) {
+        try {
+            return AesGcm.decrypt(fileKey(kid, fileId16), sealed, fileAad(kid, fileId16));
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException(REFUSED);
+        }
+    }
+
+    private SecretKey fileKey(int kid, byte[] fileId16) {
+        return KeyDerivation.subKey(KeyDerivation.kStore(keyProvider, kid), KeyDerivation.FILE_SUBKEY, fileId16);
     }
 
     /** {@code "MIT-FILE-v1" ‖ fileId(16) ‖ kid(2, gros-boutiste)}. */
@@ -269,6 +290,21 @@ public final class CryptoService {
     public UnaryOperator<byte[]> kfHmac(int kid) {
         final byte[] kF = KeyDerivation.kF(keyProvider, kid);
         return message -> Hmac.compute(kF, message);
+    }
+
+    /**
+     * Pseudonyme de 16 octets : {@code HMAC-SHA-256(HKDF(K_uid, "MIT-UID-v1" ‖ 0x00 ‖ contexte), valeur)}, tronqué. Même
+     * valeur dans le même contexte (un protocole de recherche) et sous le même kid : même pseudonyme. Entre deux
+     * contextes, aucun rapprochement n'est possible ; sans la KEK, la valeur d'origine ne se retrouve pas.
+     */
+    public byte[] pseudonym(int kid, byte[] context16, String value) {
+        byte[] key = KeyDerivation.subKey(KeyDerivation.kUid(keyProvider, kid), KeyDerivation.UID_SUBKEY, context16)
+                .getEncoded();
+        try {
+            return Arrays.copyOf(Hmac.compute(key, value.getBytes(StandardCharsets.UTF_8)), ID_BYTES);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
     }
 
     /** Résultat d'une signature JSON versionnée par kid. */

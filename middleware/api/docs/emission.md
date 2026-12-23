@@ -1,17 +1,18 @@
 # Émission et réception
 
-Flux clinique, entre deux établissements ou dans le même. Contrat : `frontend/openapi/medimage.yaml`. L'export de recherche
-arrive en phase 3b.
+Flux clinique et export de recherche, entre deux établissements ou dans le même. Contrat : `frontend/openapi/medimage.yaml`.
 
 ## Demande (`POST /api/emissions`)
 
-Clinicien, authentification de moins de 5 minutes. Corps strict : `imageId`, `destinataireId`, `modeDegradeAccepte`.
+Clinicien, authentification de moins de 5 minutes. Corps strict : `imageId`, `destinataireId`, `modeDegradeAccepte`, et
+`motifNonMarquee` si l'image porte un texte incrusté.
 
 | Contrôle, dans l'ordre | Refus |
 |---|---|
 | Image de l'établissement ; destinataire joignable (annuaire actif, relation d'échange ouverte, deux établissements actifs) | 404 |
 | RONI validée, ou image non marquable avec accord explicite | 409 |
 | Copie non marquée : autorisée par l'établissement | 409, `degraded-mode-forbidden` |
+| Texte incrusté : autorisé par l'établissement, avec un motif | 409, `burned-in-forbidden` ou `unmarked-reason-required` |
 | Copie marquée : 64 destinataires au plus par image | 409, `recipient-limit` |
 | Émetteur déclaré, KEK des deux établissements présentes | 503, `service-not-configured`, audit et alerte |
 | Une place dans la file (20) | 503, `Retry-After: 15` |
@@ -43,6 +44,9 @@ La base refuse aussi que les deux établissements partagent le même fichier.
 | `image_non_marquable`, `mode_degrade_interdit` | état ou politique changés pendant l'attente |
 | `service_non_configure` | clé devenue absente |
 | `depot_refuse` | destinataire devenu injoignable |
+| `texte_incruste_interdit` | autorisation retirée pendant l'attente |
+| `refusee_par_destinataire` | le destinataire refuse les copies non marquées |
+| `protocole_non_autorise`, `identifiant_residuel` | export de recherche, voir plus bas |
 | `delai_depasse` | plus de 5 minutes, attente comprise ; la base refuse alors l'enregistrement |
 
 Contrôle final des pixels en échec : l'image devient non marquable (SEC-M04).
@@ -57,10 +61,56 @@ Contrôle final des pixels en échec : l'image devient non marquable (SEC-M04).
   copie non marquée sans alerte. La quatrième en 24 h (refus de RONI compris) lève A4.
 - L'émetteur voit un avertissement avant et après ; le destinataire voit « copie non marquée ».
 
-Point d'attention : une image à annotation incrustée déclarée peut sortir ainsi. Ses pixels peuvent porter un nom. Le
-dossier l'admet en flux clinique. L'aperçu de cette copie est refusé (409) ; le fichier reste téléchargeable.
+### Texte incrusté dans l'image
+
+Ses pixels peuvent porter un nom. Sont concernées : l'annotation déclarée par le fichier, et l'image refusée par une
+personne pour `texte_incruste`. **Émission refusée par défaut.** Pour l'autoriser, il faut les deux politiques :
+
+```bash
+bash $a policy --tenant <uuid> --degraded on
+bash $a burned-in --tenant <uuid> --active on
+```
+
+La demande donne alors un motif de la liste fermée : `urgence`, `avis_diagnostique`, `continuite_soins`. Il est gardé au
+registre. La base refuse l'enregistrement sans motif. Audit `COPY_ISSUED_DEGRADED` et alerte comme ci-dessus. Aperçu
+refusé au destinataire (409) pour une annotation déclarée ; le fichier reste téléchargeable.
+
+### Choix du destinataire
+
+Un établissement peut refuser toute copie non marquée (acceptées par défaut) :
+
+```bash
+bash $a unmarked-copies --tenant <uuid> --accept off
+```
+
+La fonction de dépôt vérifie ce choix : rien n'est déposé, l'émission finit `annulee`, motif `refusee_par_destinataire`.
+`COPY_REFUSED` est inscrit dans les deux chaînes. Les copies marquées passent toujours.
+
+## Export de recherche (`POST /api/exports-recherche`)
+
+Clinicien **habilité** (`export_recherche`), authentification récente. Corps strict : `imageId`, `laboratoireId`,
+`protocoleId`, `attestationAucunIdentifiantIncruste`.
+
+| Contrôle | Refus |
+|---|---|
+| Attestation « aucun identifiant incrusté » (RM08) | 422 |
+| Habilitation, image, laboratoire joignable, protocole actif de ce laboratoire | même 404 |
+| Image marquable : jamais de copie non marquée en recherche (RM05) | 409 |
+
+Même traitement que l'émission clinique, avec deux différences :
+
+- **En-tête réécrit par une liste blanche**, `MIT-RECH-v1` (`ResearchHeader`) : seuls des attributs techniques sont gardés.
+  Le résultat est relu avec la même liste ; un attribut en trop annule l'export (`identifiant_residuel`). Voir
+  [`dicom.md`](dicom.md).
+- **Jeton de liaison** posé seulement si le protocole l'autorise (RM02). Sans lui, personne ne peut réidentifier la copie.
+
+L'événement d'audit est `COPY_ISSUED`, dans les deux chaînes. Le suivi se fait par `GET /api/emissions/{id}`.
 
 ## Réception
+
+**Copie reçue, relation fermée** : la copie reste lisible par son destinataire. C'est voulu : elle fait partie de son dossier, et
+une copie déjà téléchargée ne peut pas être rappelée. La fermeture arrête les dépôts suivants, même en file, et écrit
+`EXCHANGE_CLOSED` dans les deux chaînes, une seule fois.
 
 Spécialiste ou chercheur **destinataire** : tout autre compte, même du même établissement, reçoit le 404 d'une copie
 inexistante.
@@ -78,9 +128,11 @@ Audit écrit **avant** l'envoi : journal indisponible, 503 et aucun octet. Fichi
 ## Mémoire
 
 Deux émissions calculées à la fois, les autres attendent ; deux copies envoyées à la fois, puis 503. Une tâche en file ne
-garde que des identifiants. Mesures : `docs/revue-coherence.md`, section 18.
+garde que des identifiants. Une émission garde deux images au plus en mémoire : la copie est chiffrée au fil de l'écriture,
+puis relue sans l'original. Mesures : `docs/revue-coherence.md`, section 19.4.
 
 ## Tests
 
-`CopyMakerTest`, `DicomWriterTest`, `EmissionPostgresTest` (deux établissements, vrais fichiers chiffrés), `AccessMatrixTest`,
-SQL `004_api_policy_deposit_test.sql`, banc réel `frontend/e2e-iam/reception-iam.spec.ts`.
+`CopyMakerTest`, `DicomWriterTest`, `ResearchHeaderTest`, `EmissionPostgresTest` et `ResearchExportPostgresTest` (deux
+établissements, vrais fichiers chiffrés), `AccessMatrixTest`, SQL `004` et `005`, banc réel
+`frontend/e2e-iam/reception-iam.spec.ts` et `verification-iam.spec.ts`.

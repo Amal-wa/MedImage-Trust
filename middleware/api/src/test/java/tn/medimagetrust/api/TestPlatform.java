@@ -135,25 +135,40 @@ public final class TestPlatform implements AutoCloseable {
 
     /** Inscrit {@code to} à l'annuaire de {@code from}, avec ou sans relation d'échange ouverte. */
     public UUID recipient(UUID from, MedImagePrincipal to, boolean exchange) throws Exception {
+        return recipient(from, to, exchange, "clinique");
+    }
+
+    /** Même chose pour le flux donné ({@code clinique} ou {@code recherche}). */
+    public UUID recipient(UUID from, MedImagePrincipal to, boolean exchange, String flow) throws Exception {
         String label = "D-" + UUID.randomUUID().toString().substring(0, 8);
         admin(from, "recipient-add", "--to", to.tid().toString(), "--login", login(UUID.fromString(to.sub())),
-                "--flow", "clinique", "--label", label, "--institution", "Site 2");
+                "--flow", flow, "--label", label, "--institution", "Site 2");
         if (exchange) {
-            exchange(from, to.tid(), true);
+            exchange(from, to.tid(), flow, true);
         }
-        try (Connection c = db.admin();
-             PreparedStatement q = c.prepareStatement("SELECT id FROM recipient WHERE tenant_id = ? AND label = ?")) {
-            q.setObject(1, from);
-            q.setString(2, label);
-            try (var rs = q.executeQuery()) {
-                rs.next();
-                return rs.getObject(1, UUID.class);
-            }
-        }
+        return UUID.fromString(value("SELECT id FROM recipient WHERE tenant_id = ? AND label = ?", from, label));
+    }
+
+    /** Protocole de recherche actif du laboratoire {@code recipient} ; rend son identifiant. */
+    public UUID protocol(UUID tenant, UUID recipient, boolean token) throws Exception {
+        String label = "P-" + UUID.randomUUID().toString().substring(0, 8);
+        admin(tenant, "protocol-add", "--laboratory", recipient.toString(), "--label", label, "--token",
+                token ? "on" : "off");
+        return UUID.fromString(value("SELECT id FROM protocol WHERE tenant_id = ? AND label = ?", tenant, label));
+    }
+
+    /** Donne ou retire une habilitation nominative à un compte en base. */
+    public void capability(MedImagePrincipal who, String capability, boolean active) throws Exception {
+        admin(who.tid(), "capability", "--login", login(UUID.fromString(who.sub())), "--capability", capability,
+                "--active", active ? "on" : "off");
     }
 
     public void exchange(UUID from, UUID to, boolean active) throws Exception {
-        admin(from, "exchange", "--to", to.toString(), "--flow", "clinique", "--active", active ? "on" : "off");
+        exchange(from, to, "clinique", active);
+    }
+
+    public void exchange(UUID from, UUID to, String flow, boolean active) throws Exception {
+        admin(from, "exchange", "--to", to.toString(), "--flow", flow, "--active", active ? "on" : "off");
     }
 
     /** Écriture directe, en superutilisateur : préparation de données seulement. */

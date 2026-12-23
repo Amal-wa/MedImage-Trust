@@ -79,6 +79,20 @@ public interface DirectoryRepository {
                 .setParameter("tenant", tenant).setParameter("required", required).executeUpdate();
     }
 
+    default void saveBurnedIn(UUID tenant, boolean allowed) {
+        session().createNativeMutationQuery("INSERT INTO tenant_policy (tenant_id, degraded_emission_allowed, "
+                        + "burned_in_emission_allowed) VALUES (:tenant, false, :allowed) ON CONFLICT (tenant_id) DO UPDATE "
+                        + "SET burned_in_emission_allowed = excluded.burned_in_emission_allowed, updated_at = now()")
+                .setParameter("tenant", tenant).setParameter("allowed", allowed).executeUpdate();
+    }
+
+    default void saveRejectUnmarked(UUID tenant, boolean rejected) {
+        session().createNativeMutationQuery("INSERT INTO tenant_policy (tenant_id, degraded_emission_allowed, "
+                        + "reject_unmarked_copies) VALUES (:tenant, false, :rejected) ON CONFLICT (tenant_id) DO UPDATE "
+                        + "SET reject_unmarked_copies = excluded.reject_unmarked_copies, updated_at = now()")
+                .setParameter("tenant", tenant).setParameter("rejected", rejected).executeUpdate();
+    }
+
     default void saveCapability(UUID tenant, UUID subject, String capability, boolean active) {
         session().createNativeMutationQuery("INSERT INTO capability (tenant_id, subject, capability, active) "
                         + "VALUES (:tenant, :subject, :capability, :active) "

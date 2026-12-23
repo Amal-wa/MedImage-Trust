@@ -21,6 +21,7 @@ La KEK (32 octets, une par `kid`) est la **seule** clé stockée. Toutes les aut
 | K_F | `MIT-KF-v1` | fingerprint : PRF HMAC-SHA-256, engagement `fCommit` |
 | K_store | `MIT-KSTORE-v1` | fichiers au repos (puis sous-clé par fichier) |
 | graine SK | `MIT-SIG-v1` | clé de signature Ed25519 de la preuve W (et des JSON signés) |
+| K_uid | `MIT-KUID-v1` | pseudonymes des UID d'un export de recherche (puis sous-clé par protocole) |
 | graine K_log | `MIT-LOG-v1` | clé de signature Ed25519 des ancrages quotidiens du journal d'audit |
 
 ### Format exact des dérivations
@@ -31,6 +32,7 @@ HKDF-SHA-256 (RFC 5869), **sans sel** (équivalent à un sel de 32 zéros), sort
 clé du kid   = HKDF(IKM = KEK(kid), info = étiquette ASCII ‖ 0x00 ‖ kid(2 octets gros-boutiste))
 K_S          = HKDF(IKM = K_tok,     info = "MIT-S-v1"    ‖ 0x00 ‖ emissionId(16))
 clé fichier  = HKDF(IKM = K_store,   info = "MIT-FILE-v1" ‖ 0x00 ‖ fileId(16))
+K_pseudo     = HKDF(IKM = K_uid,     info = "MIT-UID-v1"  ‖ 0x00 ‖ contexte(16))
 ```
 
 Exemple : `info` de K_F pour le kid `0x0203` = `4d 49 54 2d 4b 46 2d 76 31 00 02 03`.

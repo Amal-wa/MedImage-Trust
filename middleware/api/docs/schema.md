@@ -1,7 +1,7 @@
 # Schéma des données métier d'api
 
-Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql` et `V9__api_policy_deposit.sql`. Tests SQL :
-`db/test/003_api_business_test.sql` et `004_api_policy_deposit_test.sql`.
+Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql` et
+`V10__api_unmarked_copies_analysis.sql`. Tests SQL : `db/test/003` à `005`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
@@ -18,7 +18,7 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | Table | Contenu | Écrite par |
 |---|---|---|
 | `tenant_issuer` | numéro d'émetteur de W, libellé | outil |
-| `tenant_policy` | émission dégradée autorisée, deuxième personne exigée pour valider la RONI ; pas de ligne : non, dans les deux cas | outil |
+| `tenant_policy` | émission dégradée autorisée, texte incrusté autorisé sans marque, copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout | outil |
 | `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil |
 | `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil |
 | `image` | image importée : empreinte, dimensions, état, fichier chiffré et son kid, masque RONI proposé | api |
@@ -28,6 +28,8 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | `tenant_exchange` | relations d'échange autorisées ; pas de ligne : aucun dépôt | outil |
 | `emission` | copies émises : destinataire, empreintes, paramètres de marquage, dégradé oui ou non ; ajout seul | api |
 | `reception` | copies reçues | `deposit_reception` seulement |
+| `verification_result` | verdict, motif, empreinte du fichier contrôlé ; ajout seul | api |
+| `analysis_result`, `analysis_accusation` | résultat, seuil ; destinataires au-dessus du seuil seulement ; ajout seul | api |
 
 Une image ne devient `marquable` qu'après une décision « valider » du **même** masque : contrôle fait par la base.
 
@@ -52,6 +54,15 @@ propriétaire `api_owner`, `search_path` fixé. Elle :
 
 `deposit_targets(flux)` rend les destinataires joignables et le numéro de leur KEK active, rien d'autre.
 
+Copie non marquée refusée par le destinataire : `deposit_reception` lève l'erreur `MT001`, rien n'est écrit, puis
+`deposit_refused(traitement, corrélation)` inscrit `COPY_REFUSED` dans les deux chaînes.
+
+Fermeture d'une relation d'échange : un déclencheur inscrit `EXCHANGE_CLOSED` dans les deux chaînes, quel que soit l'outil
+qui ferme la relation.
+
+`emission_registry_lookup(empreinte du SOP)` sert à vérifier une copie d'un autre établissement : identifiant d'émission,
+clé, empreinte de W, paramètres de lecture, date d'inscription. Ni destinataire, ni image, ni compte.
+
 Une image a 64 destinataires au plus pour ses copies marquées : contrôle fait par la base, sous verrou.
 
 Chez le destinataire, l'événement porte l'acteur `system` : ni le compte ni la corrélation de l'émetteur ne passent.
@@ -60,7 +71,7 @@ aucun événement d'audit avant elle dans la même transaction.
 
 ## Tests
 
-- SQL (`003`, `004`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
+- SQL (`003` à `005`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
   donnée de l'autre tenant lisible par la fonction.
 - Java, groupe `postgres` (`ApiPostgresTest`) : entités conformes au schéma, isolation, tenant forgé refusé, huit
   écrivains sur une chaîne, dépôts croisés simultanés. `DatabaseRolesTest` : aucune table sans `ENABLE` + `FORCE`.

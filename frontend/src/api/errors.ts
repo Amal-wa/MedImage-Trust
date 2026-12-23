@@ -16,6 +16,8 @@ export type ApiErrorKind =
   | 'second_person_required'
   | 'degraded_forbidden'
   | 'recipient_limit'
+  | 'burned_in_forbidden'
+  | 'unmarked_reason_required'
   | 'not_configured'
   | 'too_large'
   | 'rejected'
@@ -33,6 +35,8 @@ export const GENERIC_MESSAGES: Record<ApiErrorKind, string> = {
   second_person_required: "Votre établissement demande qu'une autre personne valide cette image.",
   degraded_forbidden: 'Votre établissement interdit l’émission de copies non marquées.',
   recipient_limit: 'Cette image a déjà le nombre maximal de destinataires.',
+  burned_in_forbidden: 'Votre établissement interdit l’émission d’une image qui contient du texte incrusté.',
+  unmarked_reason_required: 'Un texte est incrusté dans cette image : indiquez la raison de l’émission.',
   not_configured: 'Service non configuré : une clé de chiffrement manque. Prévenez votre administrateur.',
   too_large: 'Le fichier dépasse la taille autorisée.',
   rejected: 'Le fichier ou la demande a été refusé par le serveur.',
@@ -74,6 +78,8 @@ const KIND_BY_TYPE: Record<string, { status: number; kind: ApiErrorKind }> = {
   'urn:medimage:problem:second-person-required': { status: 409, kind: 'second_person_required' },
   'urn:medimage:problem:degraded-mode-forbidden': { status: 409, kind: 'degraded_forbidden' },
   'urn:medimage:problem:recipient-limit': { status: 409, kind: 'recipient_limit' },
+  'urn:medimage:problem:burned-in-forbidden': { status: 409, kind: 'burned_in_forbidden' },
+  'urn:medimage:problem:unmarked-reason-required': { status: 409, kind: 'unmarked_reason_required' },
 }
 
 export function kindForProblem(status: number, type: string | undefined): ApiErrorKind {

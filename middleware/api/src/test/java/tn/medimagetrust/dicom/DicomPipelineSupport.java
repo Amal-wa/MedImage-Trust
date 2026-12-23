@@ -16,6 +16,15 @@ public final class DicomPipelineSupport {
         return DicomFixture.of(image, 16, 0).str(0x00100010, "PN", patient).str(0x00081030, "LO", description).bytes();
     }
 
+    /** Valeur texte d'un attribut de premier niveau, ou {@code null}. */
+    public static String texte(byte[] file, int tag) {
+        try (var in = new org.dcm4che3.io.DicomInputStream(new java.io.ByteArrayInputStream(file))) {
+            return in.readDatasetUntilPixelData().getString(tag);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     /** Annotation incrustée déclarée ({@code BurnedInAnnotation = YES}). */
     public static byte[] annotationIncrustee(PixelImage image) {
         return DicomFixture.of(image, 16, 0).str(0x00280301, "CS", "YES").bytes();

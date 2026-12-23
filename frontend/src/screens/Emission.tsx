@@ -1,10 +1,11 @@
 import { useCallback, useId, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router'
 import { apiJson } from '../api/client'
-import type { Destinataire, Emission as EmissionT, Image } from '../api/types'
+import { ApiError } from '../api/errors'
+import type { Destinataire, Emission as EmissionT, Image, MotifNonMarquee } from '../api/types'
 import { withRecentAuth } from '../auth/reauth'
 import { ErrorNotice } from '../ui/ErrorNotice'
-import { MOTIF_NON_MARQUABLE } from '../ui/libelles'
+import { MOTIF_NON_MARQUABLE, MOTIF_NON_MARQUEE } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
 import { useApi } from '../ui/useApi'
 import { EmissionResult, suivreEmission } from './emissionCommon'
@@ -12,7 +13,8 @@ import { ImageSelect } from './ImageSelect'
 
 /**
  * CU03 : émission clinique. Image non marquable : avertissement explicite et confirmation obligatoire du mode
- * dégradé (RM05, SEC-D08) ; le statut lui-même ne peut pas être modifié. Action critique : ré-authentification
+ * dégradé (RM05, SEC-D08) ; le statut lui-même ne peut pas être modifié. Texte incrusté : une raison, prise dans une
+ * liste fermée, est demandée en plus ; le serveur refuse par défaut une telle émission. Action critique : ré-authentification
  * au-delà de 5 min (SEC02).
  */
 export function Emission() {
@@ -22,6 +24,8 @@ export function Emission() {
   const [image, setImage] = useState<Image | null>(null)
   const [destId, setDestId] = useState('')
   const [degradeOk, setDegradeOk] = useState(false)
+  const [texteIncruste, setTexteIncruste] = useState(false)
+  const [raison, setRaison] = useState<MotifNonMarquee | ''>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [result, setResult] = useState<EmissionT | null>(null)
@@ -29,9 +33,11 @@ export function Emission() {
   const choisir = useCallback((i: Image | null) => {
     setImage(i)
     setDegradeOk(false)
+    setTexteIncruste(i?.motifNonMarquable === 'annotation_incrustee')
+    setRaison('')
   }, [])
   const degraded = image?.etat === 'non_marquable'
-  const canSubmit = !!image && !!destId && (!degraded || degradeOk) && !busy
+  const canSubmit = !!image && !!destId && (!degraded || (degradeOk && (!texteIncruste || !!raison))) && !busy
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -43,12 +49,19 @@ export function Emission() {
       const created = await withRecentAuth(() =>
         apiJson<EmissionT>('/emissions', {
           method: 'POST',
-          json: { imageId: image.id, destinataireId: destId, modeDegradeAccepte: degraded && degradeOk },
+          json: {
+            imageId: image.id,
+            destinataireId: destId,
+            modeDegradeAccepte: degraded && degradeOk,
+            ...(texteIncruste && raison ? { motifNonMarquee: raison } : {}),
+          },
         }),
       )
       setResult(created)
       setResult(await suivreEmission(created.id))
     } catch (err) {
+      // Texte incrusté vu par la personne qui a refusé la RONI : seul le serveur le sait.
+      if (err instanceof ApiError && err.kind === 'unmarked_reason_required') setTexteIncruste(true)
       setError(err)
     } finally {
       setBusy(false)
@@ -83,6 +96,26 @@ export function Emission() {
               chiffré, ni code destinataire. Sa provenance ne pourra pas être vérifiée et une fuite ne pourra pas être
               attribuée. L’émission est journalisée et une alerte est levée.
             </p>
+            {texteIncruste && (
+              <div className="field">
+                <p>
+                  Du texte est incrusté dans l’image. Il peut contenir l’identité du patient et partira avec la copie.
+                </p>
+                <label htmlFor={`${id}-raison`}>Raison de l’émission</label>
+                <select
+                  id={`${id}-raison`}
+                  value={raison}
+                  onChange={(e) => setRaison(e.target.value as MotifNonMarquee | '')}
+                >
+                  <option value="">— choisir —</option>
+                  {Object.entries(MOTIF_NON_MARQUEE).map(([code, libelle]) => (
+                    <option key={code} value={code}>
+                      {libelle}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <label>
               <input type="checkbox" checked={degradeOk} onChange={(e) => setDegradeOk(e.target.checked)} /> Je
               confirme l’émission en mode dégradé, car la disponibilité pour le patient prime.

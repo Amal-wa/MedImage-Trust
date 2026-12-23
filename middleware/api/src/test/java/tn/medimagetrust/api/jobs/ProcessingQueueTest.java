@@ -8,6 +8,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -79,6 +80,40 @@ class ProcessingQueueTest {
         assertBusy(assertThrows(ServiceUnavailableException.class, queue::beginDownload));
         queue.endDownload();
         queue.beginDownload();
+    }
+
+    @Test
+    @DisplayName("Contrôle d'une copie : places de calcul partagées avec les émissions ; attente interrompue : 503 ; place rendue")
+    void checksShareComputations() throws Exception {
+        ProcessingQueue queue = new ProcessingQueue(Runnable::run);
+        CountDownLatch inside = new CountDownLatch(ProcessingQueue.COMPUTATIONS);
+        CountDownLatch release = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(ProcessingQueue.COMPUTATIONS + 1)) {
+            for (int i = 0; i < ProcessingQueue.COMPUTATIONS; i++) {
+                pool.submit(() -> queue.compute(() -> {
+                    inside.countDown();
+                    try {
+                        release.await(20, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }));
+            }
+            assertTrue(inside.await(20, TimeUnit.SECONDS));
+            Thread.currentThread().interrupt();
+            assertBusy(assertThrows(ServiceUnavailableException.class, () -> queue.check(() -> "lancé trop tôt")));
+            assertTrue(Thread.interrupted());
+
+            Future<Long> waiting = pool.submit(() -> queue.check(release::getCount));
+            release.countDown();
+            assertEquals(0L, waiting.get(20, TimeUnit.SECONDS), "lancé seulement une fois une place rendue");
+        }
+        for (int i = 0; i <= ProcessingQueue.COMPUTATIONS; i++) {
+            assertThrows(IllegalStateException.class, () -> queue.check(() -> {
+                throw new IllegalStateException("calcul interrompu");
+            }));
+        }
+        assertEquals("fait", queue.check(() -> "fait"));
     }
 
     @Test

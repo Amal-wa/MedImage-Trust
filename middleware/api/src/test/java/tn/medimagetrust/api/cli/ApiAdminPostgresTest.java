@@ -336,6 +336,34 @@ class ApiAdminPostgresTest {
     }
 
     @Test
+    @DisplayName("Copies non marquées : deux réglages fermés ou neutres par défaut, indépendants, chaque changement audité")
+    void unmarkedPolicies() throws Exception {
+        KekStore store = store("g.p12");
+        UUID tenant = ready(store, "compte-g");
+        String t = tenant.toString();
+        ok(store, "unmarked-copies", "--tenant", t, "--accept", "off");
+        assertEquals("false|false|true", policies(tenant));
+        ok(store, "burned-in", "--tenant", t, "--active", "on");
+        assertEquals("false|true|true", policies(tenant));
+        ok(store, "policy", "--tenant", t, "--degraded", "on");
+        ok(store, "unmarked-copies", "--tenant", t, "--accept", "on");
+        assertEquals("true|true|false", policies(tenant));
+        ok(store, "burned-in", "--tenant", t, "--active", "off");
+        assertEquals("true|false|false", policies(tenant));
+        assertEquals(List.of("ROLE_CHANGE policy_unmarked_accept_off", "ROLE_CHANGE policy_burned_in_on",
+                "ROLE_CHANGE policy_degraded_on", "ROLE_CHANGE policy_unmarked_accept_on",
+                "ROLE_CHANGE policy_burned_in_off"),
+                trail(tenant).stream().filter(e -> e.startsWith("ROLE_CHANGE policy_")).toList());
+    }
+
+    private static String policies(UUID tenant) throws Exception {
+        return api.inTransaction(tenant, s -> {
+            var p = new DirectoryRepository_(s).policy(tenant).orElseThrow();
+            return p.degradedEmissionAllowed + "|" + p.burnedInEmissionAllowed + "|" + p.rejectUnmarkedCopies;
+        });
+    }
+
+    @Test
     @DisplayName("Compte de base d'api à la place du compte d'administration : refus, magasin inchangé")
     void wrongDatabaseAccount() throws Exception {
         KekStore store = store("f.p12");

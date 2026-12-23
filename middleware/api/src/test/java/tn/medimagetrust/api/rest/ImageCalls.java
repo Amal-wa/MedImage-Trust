@@ -9,6 +9,7 @@ import org.jboss.resteasy.spi.Dispatcher;
 import org.jboss.resteasy.mock.MockDispatcherFactory;
 import org.jboss.resteasy.mock.MockHttpRequest;
 import org.jboss.resteasy.mock.MockHttpResponse;
+import tn.medimagetrust.api.checks.CopyCheckService;
 import tn.medimagetrust.api.emission.EmissionService;
 import tn.medimagetrust.api.emission.ReceptionService;
 import tn.medimagetrust.api.images.ImageService;
@@ -52,6 +53,12 @@ public final class ImageCalls {
         return this;
     }
 
+    /** Ajoute la vérification, l'extraction du lien et l'analyse d'une fuite. */
+    public ImageCalls with(CopyCheckService checks, ProcessingQueue queue, AuditSink audit) {
+        dispatcher.getRegistry().addSingletonResource(new CopyCheckResource(checks, queue, audit, Clock.systemUTC()));
+        return this;
+    }
+
     public ImageCalls as(MedImagePrincipal principal) {
         who = principal;
         return this;
@@ -73,7 +80,16 @@ public final class ImageCalls {
     }
 
     public MockHttpResponse post(byte[] file, String reprDigest, String length, String type) {
-        MockHttpRequest r = request("POST", "/images").content(file).header("Content-Type", type);
+        return post("/images", file, reprDigest, length, type);
+    }
+
+    /** Envoi conforme de {@code file} vers une autre ressource. */
+    public MockHttpResponse postFile(String path, byte[] file) {
+        return post(path, file, digest(file), Integer.toString(file.length), "application/dicom");
+    }
+
+    public MockHttpResponse post(String path, byte[] file, String reprDigest, String length, String type) {
+        MockHttpRequest r = request("POST", path).content(file).header("Content-Type", type);
         if (reprDigest != null) {
             r.header("Repr-Digest", reprDigest);
         }
@@ -90,6 +106,12 @@ public final class ImageCalls {
 
     public MockHttpResponse emit(String json) {
         return send(request("POST", "/emissions").content(json.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .header("Content-Type", "application/json"));
+    }
+
+    /** Demande JSON vers une autre ressource. */
+    public MockHttpResponse postJson(String path, String json) {
+        return send(request("POST", path).content(json.getBytes(java.nio.charset.StandardCharsets.UTF_8))
                 .header("Content-Type", "application/json"));
     }
 

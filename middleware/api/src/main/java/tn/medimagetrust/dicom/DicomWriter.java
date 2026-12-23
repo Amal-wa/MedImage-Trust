@@ -8,6 +8,7 @@ import java.nio.ByteBuffer;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
@@ -43,6 +44,8 @@ import tn.medimagetrust.embedding.PixelImage;
  * stockée d'origine pour tout pixel non modifié.</p>
  */
 public final class DicomWriter {
+    /** Racine des UID tirés d'un UUID (PS3.5 B.2). */
+    static final String UUID_ROOT = "2.25.";
     private static final int CHUNK = 64 * 1024;
 
     /** Attributs de valeurs extrêmes, retirés de la copie. */
@@ -61,6 +64,25 @@ public final class DicomWriter {
      */
     public String writeCopy(DicomImage original, EmbeddingResult marked, OutputStream out) throws IOException {
         Objects.requireNonNull(original, "original");
+        return writeMarked(original, sanitizedCopy(original.dataset()), marked, false, out);
+    }
+
+    /**
+     * Écrit une copie marquée pour la recherche : en-tête nettoyé et contrôlé par {@link ResearchHeader}, pixels et
+     * attributs d'interprétation comme {@link #writeCopy}.
+     *
+     * @param pseudonyms 16 octets stables pour un UID d'origine, sans lien calculable avec lui
+     * @throws ResearchHeader.ResidualIdentifierException identifiant restant ; rien n'est utilisable dans {@code out}
+     */
+    public String writeResearchCopy(DicomImage original, EmbeddingResult marked, Function<String, byte[]> pseudonyms,
+                                    OutputStream out) throws IOException {
+        Objects.requireNonNull(original, "original");
+        Objects.requireNonNull(pseudonyms, "pseudonymes");
+        return writeMarked(original, ResearchHeader.clean(sanitizedCopy(original.dataset()), pseudonyms), marked, true, out);
+    }
+
+    private static String writeMarked(DicomImage original, Attributes ds, EmbeddingResult marked, boolean research,
+                                      OutputStream out) throws IOException {
         Objects.requireNonNull(marked, "copie marquée");
         Objects.requireNonNull(out, "flux de sortie");
         if (!original.markability().markable()) {
@@ -72,7 +94,6 @@ public final class DicomWriter {
             throw new IllegalArgumentException("copie marquée sans rapport avec l'original");
         }
 
-        Attributes ds = sanitizedCopy(original.dataset());
         String sopInstanceUid = newUid();
         ds.setString(Tag.SOPInstanceUID, VR.UI, sopInstanceUid);
         boolean signed = marked.signedOutput();
@@ -87,6 +108,9 @@ public final class DicomWriter {
             original.pixelPaddingValue().ifPresent(v -> ds.setInt(Tag.PixelPaddingValue, VR.SS, v));
             bitsAllocated = a.bitsAllocated();
             outputSigned16 = true;
+        }
+        if (research) {
+            ResearchHeader.check(ds);
         }
         write(original, ds, image, bitsAllocated, outputSigned16, out);
         return sopInstanceUid;
@@ -158,7 +182,15 @@ public final class DicomWriter {
         ByteBuffer b = ByteBuffer.allocate(16);
         b.putLong(uuid.getMostSignificantBits());
         b.putLong(uuid.getLeastSignificantBits());
-        return "2.25." + new BigInteger(1, b.array());
+        return uid(b.array());
+    }
+
+    /** {@code 2.25.<entier non signé de 16 octets>}. */
+    static String uid(byte[] id16) {
+        if (id16.length != 16) {
+            throw new IllegalArgumentException("16 octets attendus");
+        }
+        return UUID_ROOT + new BigInteger(1, id16);
     }
 
     /**

@@ -335,6 +335,8 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 - [`api/docs/droits.md`](api/docs/droits.md) : matrice des droits, ordre des contrôles.
 - [`api/docs/schema.md`](api/docs/schema.md) : tables métier, registre des clés, dépôt entre établissements.
 - [`api/docs/images.md`](api/docs/images.md) : import, aperçu, masque et décision RONI.
+- [`api/docs/emission.md`](api/docs/emission.md) : émission, mode dégradé, export de recherche, réception.
+- [`api/docs/controle-copies.md`](api/docs/controle-copies.md) : vérification, extraction du lien, analyse d'une fuite.
 - [`api/docs/stockage.md`](api/docs/stockage.md) : KEK, export, fichiers chiffrés, mémoire et file, mode dégradé.
 - [`api/docs/crypto.md`](api/docs/crypto.md) : hiérarchie des clés (KEK seule), formats HKDF et AAD, API.
 - [`api/docs/embedding.md`](api/docs/embedding.md) : profil 4 (RONI par blocs, argument de stabilité du masque, remplissage), Δ(B), mode signé, condensats, `FBlockChannel`, bilan mémoire, décisions de conception, limites connues.
@@ -395,7 +397,7 @@ pas QIM proportionnel à la profondeur Δ(B) et copie en entier signé 16 bits s
 |---|---|---|
 | Insertion | DCT/QIM pour F, puis LSB pour S et W (implémenté dans `embedding`) | v2.4 §4.1 |
 | AAD du jeton S | `MIT-S-v1 ‖ version ‖ emissionId ‖ issuerId ‖ kid` (`CryptoService.sealTokenS`, format 2 : S sans octet en clair, voir `api/docs/stego.md`) | v2.4 §8.2, écart à reporter dans la v2.7 |
-| Révocation d'une clé de signature | refus de toutes les copies signées par un kid révoqué, même antérieures à la révocation : la date de W est écrite par le signataire et une clé révoquée est présumée compromise ; acceptation des copies antérieures (date d'émission du registre) et émission de `KEY_REGISTRY_CHANGE` au prompt 14 (voir `api/docs/watermark.md`) | v2.6 §8.4 (V4), écart à reporter dans la v2.7 |
+| Révocation d'une clé de signature | refus de toutes les copies signées par un kid révoqué, même antérieures à la révocation : la date de W est écrite par le signataire et une clé révoquée est présumée compromise ; exception d'api pour une copie inscrite au registre avant la révocation, avec la même empreinte de W (voir `api/docs/watermark.md`) | v2.6 §8.4 (V4), écart à reporter dans la v2.7 |
 | Format de W | charge binaire fixe `MIT-W-v1` de 208 octets, signature Ed25519 sur `MIT-W-v1 ‖ 0x00 ‖ octets 0 à 143` | v2.4 §8.3 |
 | Rôles dans `ATTRIBUTION.md` | Nour watermarking, Nourhen fingerprinting, Amel stéganographie | v2.4 §10.1 |
 | Structure Maven | trois modules : core, api, iam ; frontières entre packages gardées par ArchUnit | décision d'architecture |

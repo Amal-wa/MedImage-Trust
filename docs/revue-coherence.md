@@ -731,13 +731,13 @@ Quatre décisions sur la phase 2, puis émission clinique et réception entre de
 | 142 | Élevé | V8, dépôt | La réception reprenait le fichier et le kid de l'émetteur : le destinataire n'aurait pas pu la déchiffrer sans la KEK d'un autre établissement. | V9 : fichier distinct, chiffré avec la KEK active du destinataire ; la base refuse tout autre kid. | SQL `004`, banc | Corrigé |
 | 143 | Moyen | mode dégradé | Une alerte écrite après l'émission pouvait manquer si le serveur s'arrêtait entre les deux. | Événement et alerte dans la transaction du dépôt. | SQL `004` | Corrigé |
 | 144 | Moyen | WildFly, HTTP/2 | La fenêtre agrandie ne règle rien. | Mesures en 18.3 ; HTTP/1.1 gardé. | banc | Tranché |
-| 145 | Moyen | mode dégradé | Une image à annotation incrustée déclarée peut sortir non marquée, si l'établissement l'a permis : un nom peut être lisible dans les pixels. | Conforme au dossier en flux clinique. Aperçu refusé au destinataire ; interdit en recherche (phase 3b). | `EmissionPostgresTest` | **À valider** |
+| 145 | Moyen | mode dégradé | Une image à annotation incrustée déclarée peut sortir non marquée, si l'établissement l'a permis : un nom peut être lisible dans les pixels. | Émission refusée par défaut ; politique à part et motif fermé pour l'autoriser. Aperçu refusé au destinataire ; interdit en recherche. | `EmissionPostgresTest` | Corrigé (section 19) |
 | 146 | Faible | audit | Aucun type pour une consultation de copie ni pour un service non configuré. | `COPY_VIEWED` et `SERVICE_NOT_CONFIGURED`, ajoutés par V9. Les entrées existantes ne changent pas. | `AuditSchemaSyncTest` | Corrigé |
 | 147 | Faible | contrat | Le téléchargement ne prévoyait ni saturation ni conflit. | 409 et 503 ajoutés à l'aperçu et à la copie ; motifs d'annulation en liste fermée ; `degradee` toujours présent. | `contract.test.ts` | Corrigé |
 | 148 | Faible | suivi | Une émission en cours lors d'un arrêt du serveur n'est pas reprise. | Dite annulée après 5 min ; rien n'a été déposé. À redemander. | `EmissionPostgresTest` | Écart assumé |
 | 149 | Faible | stockage | Un arrêt brutal entre l'écriture des fichiers et la transaction laisse deux fichiers chiffrés sans ligne. | Contrôle quotidien, phase 4b. | — | Ouvert |
-| 150 | Faible | relation fermée | Une copie déjà reçue reste lisible après la fermeture de la relation d'échange. | Rappel d'une copie impossible une fois téléchargée ; documenté. | — | À valider |
-| 151 | Faible | politique dégradée | L'établissement destinataire ne peut pas refuser les copies non marquées ; seul l'émetteur décide. | Le destinataire voit « copie non marquée ». | banc | À valider |
+| 150 | Faible | relation fermée | Une copie déjà reçue reste lisible après la fermeture de la relation d'échange. | Rappel d'une copie impossible une fois téléchargée ; documenté. Fermeture journalisée. | `EmissionPostgresTest` | Accepté (section 19) |
+| 151 | Faible | politique dégradée | L'établissement destinataire ne peut pas refuser les copies non marquées ; seul l'émetteur décide. | Politique « refuser les copies non marquées », vérifiée par la fonction de dépôt. | `EmissionPostgresTest` | Corrigé (section 19) |
 | 152 | Moyen | validité des clés | W date une émission à la seconde entière, la clé débutait à la microseconde : une émission faite dans la seconde de création de la clé était annulée. | Début de validité à la seconde entière. | `ApiAdminPostgresTest.keyRotation` | Corrigé |
 | 153 | Faible | banc | Le test du message générique lisait l'écran parfois avant l'arrivée de la liste des établissements. | Il attend l'écran complet ; l'assertion compare les textes. | banc | Corrigé |
 | 154 | Moyen | archive des KEK | Alerte CodeQL (calcul sur une donnée non fiable). Les paramètres Argon2id lus dans le fichier pouvaient demander jusqu'à 1 Gio et 10 passes avant toute authentification ; 65 536 KEK auraient écrit un compteur à 0 ; le fichier pouvait grandir entre la mesure de sa taille et sa lecture. | Longueur, version, puis chaque nombre borné avant tout calcul ; paramètres égaux à ceux que la version écrit ; 65 535 KEK au plus ; `addExact` et `multiplyExact` ; lecture bornée ; un seul message de refus. | `KekArchiveTest` (archives forgées), `ApiAdminPostgresTest.exportAndRestore` | Corrigé |
@@ -791,3 +791,90 @@ prod plus lente.
 | `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
 | ShellCheck (39 scripts), actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
 | CI GitHub, Chromium sous Linux, `prepare-api.sh` et réglages sur le vrai serveur | **non lancés** |
+
+
+## 19. Endpoints métier (`feat/endpoints-metier`), phase 3b : recherche, vérification, extraction, analyse, constats 160 à 174
+
+Quatre décisions sur la phase 3a, puis export de recherche, vérification, extraction du lien et analyse d'une fuite. Détail :
+`middleware/api/docs/emission.md` et `controle-copies.md`. Migration nouvelle : V10. Le serveur de prod n'a pas été touché. Ni
+commit ni push.
+
+### 19.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Texte incrusté : refus par défaut ; politique et motif fermé pour l'autoriser | `burned_in_emission_allowed`, `emission.unmarked_reason`, règle de la base, commande `burned-in` | `EmissionPostgresTest` (refusé, autorisé, retiré), SQL `005`, `emission.test.tsx`, Playwright P3 |
+| Le destinataire peut refuser les copies non marquées | `reject_unmarked_copies`, `deposit_reception()`, `COPY_REFUSED` dans les deux chaînes, commande `unmarked-copies` | `EmissionPostgresTest.refusedByRecipient`, SQL `005`, `emission.test.tsx` |
+| Fermeture d'une relation journalisée ; copie reçue lisible | déclencheur `tenant_exchange_closed`, `EXCHANGE_CLOSED` | `EmissionPostgresTest`, SQL `005` |
+| Pic du tas sous 75 % | copie chiffrée au fil de l'écriture, places de calcul partagées, recherche du masque sans copie ; seuil contrôlé par le banc | `CopyMakerTest`, `EncryptedFileStoreTest`, `ProcessingQueueTest`, `RoniDetectorTest`, banc |
+| CU04, RM02, RM05, RM08, SEC-D06 : export de recherche | `EmissionService`, `ResearchHeader` (`MIT-RECH-v1`), habilitation, protocole | `ResearchExportPostgresTest`, `ResearchHeaderTest`, `export.test.tsx`, banc |
+| CU06 : vérification, clé révoquée | `CopyCheckService.verify`, `emission_registry_lookup()` | `CopyCheckPostgresTest`, `CopyCheckServiceTest`, SQL `005`, banc |
+| CU05, CUS05 : extraction du lien, refus identiques, alerte A3 | `CopyCheckService.extract` | `CopyCheckPostgresTest.link`, `noLink`, `researchLink`, banc |
+| CU08, RM09, SEC-D04 : personne n'est cité sous le seuil | `CopyCheckService.analyze`, déclencheur `analysis_accusation_check_insert` | `CopyCheckPostgresTest.leak`, `nobodyAccused`, SQL `005`, `analysis.test.tsx`, banc |
+
+### 19.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 160 | Élevé | mode dégradé | L'annotation déclarée par le fichier n'est pas le seul cas : une image refusée par une personne pour `texte_incruste` pouvait aussi sortir sans marque. | Les deux cas suivent la même règle. | `EmissionPostgresTest` | Corrigé |
+| 161 | Moyen | mémoire | Une émission gardait trois images et deux tampons chiffrés. | Deux images au plus, chiffrement au fil de l'écriture. | `CopyMakerTest`, banc | Corrigé |
+| 162 | Moyen | contrat | `/analyses` ne disait pas à quelle image comparer la copie. | `imageId` obligatoire. L'écran demande l'identifiant technique : le responsable sécurité n'a pas accès aux images. | `analysis.test.tsx`, banc | Corrigé |
+| 163 | Moyen | analyse | Une partition F prise à une autre copie aurait fait citer un destinataire innocent. | Si W, encore valide, désigne quelqu'un d'autre : `incertain`, aucun nom. | `CopyCheckPostgresTest.nobodyAccused` | Corrigé |
+| 164 | Moyen | analyse | Après un changement de clé, une comparaison par kid multipliait les chances d'accuser à tort. | Un seul seuil, calculé sur le total des comparaisons. | `CopyCheckPostgresTest.leak` | Corrigé |
+| 165 | Moyen | vérification | Une preuve valide recopiée sous l'identifiant d'une autre copie passait la seule cryptographie. | Émission, clé et empreinte de W comparées au registre. | `CopyCheckPostgresTest.otherIdentifier` | Corrigé |
+| 166 | Faible | contrat | Verdict et rapport « en cours », puis suivi. | Calcul fait pendant l'envoi : le 202 porte le résultat. Le suivi reste. 400, 408, 415 et 503 « non configuré » ajoutés. | `AccessMatrixTest`, `contract.test.ts` | Corrigé |
+| 167 | Faible | en-tête de recherche | Attributs codés gardés sans contrôle de leur valeur ; aucune conformité PS3.15 revendiquée. | Documenté dans `dicom.md`. | `ResearchHeaderTest` | Risque résiduel |
+| 168 | Faible | analyse | Bornes de confiance (1,25 et 2 fois le seuil) choisies ici : le dossier n'en donne pas. | Affichage seulement. | `CopyCheckServiceTest` | À valider |
+| 169 | Faible | aperçu | Une image refusée par une personne pour `texte_incruste` garde son aperçu dans son établissement. | Il faut voir l'image pour juger ; l'annotation déclarée, elle, bloque l'aperçu. | — | À valider |
+| 170 | Info | outils Java | Sans borne, un outil d'administration pouvait prendre le quart de la VM. | `-Xmx512m`. | banc (migrations) | Corrigé |
+| 171 | Info | journal | Le responsable sécurité trouvera l'identifiant d'une image au journal, servi en phase 4b. | D'ici là, il est affiché sur la page de l'image (clinicien, spécialiste). | `analysis.test.tsx` | Phase 4b |
+| 172 | Élevé | `persistence.xml` d'api | Les trois tables de V10 manquaient dans la configuration déployée : vérification et analyse répondaient 500 sur le vrai serveur. Les tests Java ouvrent la base sans ce fichier. | Tables ajoutées. | `ApiPersistenceXmlTest`, banc | Corrigé |
+| 173 | Moyen | contrôle des copies | Trois vérifications pouvaient calculer en plus de deux émissions. | Deux places de calcul pour tous ; 30 s d'attente au plus, puis 503 avec `Retry-After`. | `ProcessingQueueTest`, banc | Corrigé |
+| 174 | Moyen | recherche du masque | Tous les masques possibles gardés ensemble : jusqu'à 650 Mio pour une copie de 36 millions de pixels au pire cas. | Un masque à la fois, tampons réutilisés. | `RoniDetectorTest` (mêmes masques, allocation bornée) | Corrigé |
+
+### 19.3 Suites données aux constats 145, 150 et 151
+
+145 : émission refusée par défaut (décision 1). 150 : accepté, documenté, fermeture journalisée (décision 3). 151 : politique
+ajoutée chez le destinataire (décision 2).
+
+### 19.4 Mesures mémoire, avant et après
+
+Banc réel, tas de 2 560 Mio, images de 6 000 × 6 000 pixels (72 Mo). Limite fixée : 75 %, soit 1 920 Mio. « Phase 3a » : quatre
+émissions, trois envois et deux aperçus ensemble. « Complet » : le même scénario, plus trois analyses puis trois vérifications
+ensemble.
+
+| État du code | Scénario | Pic de l'ancienne génération | Quatre émissions finies en | Mémoire résidente de WildFly |
+|---|---|---|---|---|
+| Avant | phase 3a | 2 515 Mio (98 %) | 6,9 s | non mesurée |
+| Émission allégée | phase 3a | 1 740 Mio (68 %) | 7,0 s | 2 478 Mio |
+| Émission allégée | complet | 1 847 Mio (72 %) | 7,1 s | 2 397 Mio |
+| Places de calcul partagées | complet | **1 931 Mio (75,4 %) : banc en échec** | 8,9 s | 2 769 Mio |
+| Vérification allégée (code livré), passage 1 | complet | **1 492 Mio (58 %)** | 6,2 s | 2 668 Mio |
+| Vérification allégée (code livré), passage 2 | complet | **1 753 Mio (68 %)** | 6,5 s | 2 916 Mio |
+
+- **Émission** : deux images en mémoire au lieu de trois, chiffrement au fil de l'écriture.
+- **Concurrence** : deux calculs lourds à la fois, émissions et contrôles de copies ensemble. Seule, cette mesure ne suffit pas.
+- **Vérification** : la recherche du masque fait jusqu'à 288 essais. Elle recréait ses tableaux à chaque essai : 1 680 Mio alloués
+  pour une image de 36 millions de pixels, 48 Mio maintenant. Masques comparés à ceux de l'ancien code : identiques.
+
+Le pic compte aussi des objets morts, pas encore ramassés : il change d'un passage à l'autre (261 Mio d'écart ici, même code).
+Deux passages seulement ont été faits sur le code livré. Avec un journal du ramasse-miettes, il restait environ 630 Mio
+utiles après chaque nettoyage, avant l'allègement de la vérification.
+
+Essayé et écarté : ramassage déclenché plus tôt (`InitiatingHeapOccupancyPercent=30`), 1 810 Mio, gain dans la marge de
+variation. Partage de la VM avec PostgreSQL et le système : `docs/mise-en-production.md`, « Mémoire d'une VM de 8 Go ».
+**Non mesuré** : une vraie VM de 8 Go, une grande base, deux téléchargements en plus de la charge.
+
+### 19.5 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` (modules en parallèle, `-T 3`) | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 649 (615 avant ; 1 sauté, même raison), iam 206 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 71 (48 avant), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 173 (134 avant) et 71 contrôles ; 10 migrations, V1 à V9 inchangées |
+| `frontend/` : `lint`, Vitest, deux builds (avec `tsc`) | succès : 155 tests (150 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 18 tests (17 avant) |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès, deux fois sur le code livré : 23 scénarios (18 avant) |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck (38 scripts), actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
+| CI GitHub, Chromium sous Linux, réglages sur le vrai serveur | **non lancés** |

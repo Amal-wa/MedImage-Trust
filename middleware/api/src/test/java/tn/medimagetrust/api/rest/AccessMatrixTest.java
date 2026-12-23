@@ -27,6 +27,8 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 import tn.medimagetrust.api.data.ImageRow;
 import tn.medimagetrust.api.data.Page;
 import tn.medimagetrust.api.data.ReceptionRow;
+import tn.medimagetrust.api.checks.CopyCheckService;
+import tn.medimagetrust.api.data.ProtocolRow;
 import tn.medimagetrust.api.data.RecipientRow;
 import tn.medimagetrust.api.emission.EmissionService;
 import tn.medimagetrust.api.emission.ReceptionService;
@@ -112,7 +114,7 @@ class AccessMatrixTest {
         providers.register(new RecentAuthenticationFilter(new CurrentResource(), () -> Optional.of(sink), clock));
         providers.register(new WebApplicationExceptionMapper());
         for (Object resource : List.of(new HealthResource(), new WhoAmIResource(), images(), emissions(), receptions(),
-                new MatrixStubs())) {
+                checks(), new MatrixStubs())) {
             dispatcher.getRegistry().addSingletonResource(resource);
         }
     }
@@ -241,7 +243,7 @@ class AccessMatrixTest {
     @DisplayName("Démarrage refusé : opération absente, rôles différents, ré-authentification absente ou différente")
     void startupValidation() {
         for (Class<?> type : List.of(HealthResource.class, WhoAmIResource.class, ImageResource.class,
-                EmissionResource.class, ReceptionResource.class, MatrixStubs.class)) {
+                EmissionResource.class, ReceptionResource.class, CopyCheckResource.class, MatrixStubs.class)) {
             for (Method m : type.getDeclaredMethods()) {
                 if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && !m.isSynthetic()) {
                     AccessMatrix.validate(type, m);
@@ -311,7 +313,7 @@ class AccessMatrixTest {
 
     private static EmissionResource emissions() {
         EmissionService.Status status = new EmissionService.Status(UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), "en_cours", null, NOW);
+                UUID.randomUUID(), "clinique", "en_cours", null, NOW);
         return new EmissionResource(new EmissionService() {
             @Override
             public List<RecipientRow> recipients(MedImagePrincipal who, String flow) {
@@ -319,7 +321,12 @@ class AccessMatrixTest {
             }
 
             @Override
-            public Optional<Status> submit(MedImagePrincipal who, UUID image, UUID recipient, boolean accepted) {
+            public List<ProtocolRow> protocols(MedImagePrincipal who) {
+                return List.of();
+            }
+
+            @Override
+            public Optional<Status> submit(MedImagePrincipal who, Demand demand) {
                 return Optional.of(status);
             }
 
@@ -360,6 +367,49 @@ class AccessMatrixTest {
         }, new DownloadSlot(new ProcessingQueue(Runnable::run)));
     }
 
+    private CopyCheckResource checks() {
+        CopyCheckService.Verification verdict = new CopyCheckService.Verification(UUID.randomUUID(), false, null,
+                new byte[32]);
+        CopyCheckService.Analysis report = new CopyCheckService.Analysis(UUID.randomUUID(), "impossible", null, List.of(),
+                new byte[32]);
+        return new CopyCheckResource(new CopyCheckService() {
+            @Override
+            public Verification verify(MedImagePrincipal who, byte[] file, byte[] sha256, DicomAuditSink sink) {
+                return verdict;
+            }
+
+            @Override
+            public Optional<Verification> verification(MedImagePrincipal who, UUID id) {
+                return Optional.of(verdict);
+            }
+
+            @Override
+            public boolean mayExtract(MedImagePrincipal who) {
+                return true;
+            }
+
+            @Override
+            public Optional<UUID> extract(MedImagePrincipal who, byte[] file, DicomAuditSink sink) {
+                return Optional.of(UUID.randomUUID());
+            }
+
+            @Override
+            public Optional<Origin> origin(MedImagePrincipal who, UUID imageId) {
+                return Optional.of(new Origin(imageId, null, List.of()));
+            }
+
+            @Override
+            public Analysis analyze(MedImagePrincipal who, Origin origin, byte[] file, byte[] sha256, DicomAuditSink sink) {
+                return report;
+            }
+
+            @Override
+            public Optional<Analysis> analysis(MedImagePrincipal who, UUID id) {
+                return Optional.of(report);
+            }
+        }, new ProcessingQueue(Runnable::run), sink, Clock.systemUTC());
+    }
+
     /** Opérations servies par api : celles du contrat, plus whoami. */
     private static List<Operation> operations() throws IOException {
         List<Operation> out = new ArrayList<>(contract());
@@ -394,7 +444,7 @@ class AccessMatrixTest {
     private static boolean admitted(Operation o, int status) {
         return status == 204 || status == switch (o.id()) {
             case "importerImage" -> 201;
-            case "emettreClinique" -> 202;
+            case "emettreClinique", "exporterRecherche", "verifier", "analyser" -> 202;
             default -> 200;
         };
     }
@@ -404,13 +454,19 @@ class AccessMatrixTest {
             role = as;
             MockHttpResponse response = new MockHttpResponse();
             MockHttpRequest request = MockHttpRequest.create(method,
-                    uri.endsWith("/destinataires") ? uri + "?flux=clinique" : uri);
-            if (method.equals("POST") && uri.endsWith("/images")) {
+                    uri.endsWith("/destinataires") ? uri + "?flux=clinique"
+                            : uri.endsWith("/analyses") ? uri + "?imageId=" + UUID.randomUUID() : uri);
+            if (method.equals("POST") && uri.matches(".*/(images|verifications|extractions-lien|analyses)")) {
                 byte[] file = {1};
                 request.content(file).header("Content-Type", "application/dicom").header("Content-Length", "1")
                         .header("Repr-Digest", ImageCalls.digest(file));
             } else if (uri.endsWith("/decision-roni")) {
                 request.content("{\"decision\":\"refuser\",\"motif\":\"autre\"}".getBytes(StandardCharsets.UTF_8))
+                        .header("Content-Type", "application/json");
+            } else if (uri.endsWith("/exports-recherche")) {
+                String id = UUID.randomUUID().toString();
+                request.content(("{\"imageId\":\"" + id + "\",\"laboratoireId\":\"" + id + "\",\"protocoleId\":\"" + id
+                        + "\",\"attestationAucunIdentifiantIncruste\":true}").getBytes(StandardCharsets.UTF_8))
                         .header("Content-Type", "application/json");
             } else if (uri.endsWith("/emissions")) {
                 String id = UUID.randomUUID().toString();

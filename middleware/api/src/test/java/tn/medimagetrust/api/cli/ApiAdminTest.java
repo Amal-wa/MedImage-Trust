@@ -31,6 +31,8 @@ class ApiAdminTest {
         assertEquals(List.of(), problems("issuer", "--tenant", TENANT, "--label", "Établissement 1"));
         assertEquals(List.of(), problems("key-export", "--file", "x.kek"));
         assertEquals(List.of(), problems("second-person", "--tenant", TENANT, "--active", "on"));
+        assertEquals(List.of(), problems("burned-in", "--tenant", TENANT, "--active", "on"));
+        assertEquals(List.of(), problems("unmarked-copies", "--tenant", TENANT, "--accept", "off"));
         assertEquals(List.of(), problems("exchange", "--tenant", TENANT, "--to", UUID.randomUUID().toString(),
                 "--flow", "recherche", "--active", "off"));
     }
@@ -49,6 +51,8 @@ class ApiAdminTest {
         assertFalse(problems("policy", "--tenant", TENANT, "--degraded", "oui").isEmpty());
         assertFalse(problems("second-person", "--tenant", TENANT).isEmpty());
         assertFalse(problems("second-person", "--tenant", TENANT, "--active", "true").isEmpty());
+        assertFalse(problems("unmarked-copies", "--tenant", TENANT, "--accept", "non").isEmpty());
+        assertFalse(problems("unmarked-copies", "--tenant", TENANT, "--active", "on").isEmpty());
         assertFalse(problems("issuer", "--tenant", TENANT, "--label", "a\nb").isEmpty());
         assertFalse(problems("capability", "--tenant", TENANT, "--login", "compte-1", "--capability", "tout",
                 "--active", "on").isEmpty());

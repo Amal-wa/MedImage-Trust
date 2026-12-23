@@ -464,15 +464,15 @@ Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne c
 
 ### Fonctions métier d'api : ordre des étapes
 
-À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7, V8 et V9. L'ordre compte.
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V10. L'ordre compte.
 
 | # | Où | Commande | Si elle manque |
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés | la migration échoue, la base et la version active restent inchangées |
 | 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
-| 3 | poste | déploiement (étape 2) : V7, V8 et V9, puis bascule | — |
+| 3 | poste | déploiement (étape 2) : V7 à V10, puis bascule | — |
 | 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés en 503 « service non configuré », avec audit et alerte |
-| 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires | aucun destinataire proposé ; copie non marquée interdite |
+| 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires, protocoles, habilitations | aucun destinataire proposé ; copie non marquée, export de recherche et extraction du lien interdits |
 
 Le magasin est prêt avant la migration, mais chaque KEK est créée après : son numéro (kid) vient d'une séquence que V7
 installe.
@@ -510,9 +510,49 @@ bash $a recipient-add --tenant <émetteur> --to <destinataire> --login <identifi
     --label "<libellé pseudonyme>" --institution "<établissement>"
 bash $a second-person --tenant <uuid> --active on   # RONI validée par une autre personne ; désactivé par défaut
 bash $a policy --tenant <uuid> --degraded on        # copie non marquée permise ; interdite par défaut
+bash $a burned-in --tenant <uuid> --active on       # même si du texte est incrusté dans l'image ; interdit par défaut
+bash $a unmarked-copies --tenant <uuid> --accept off   # chez le destinataire : refuser toute copie non marquée
 ```
 
-Fermer la relation (`--active off`) arrête les émissions suivantes, même déjà en file. Les copies reçues restent lisibles.
+Fermer la relation (`exchange … --active off`) arrête les émissions suivantes, même déjà en file. **Les copies reçues
+restent lisibles** : elles appartiennent au dossier de l'établissement destinataire. La fermeture est inscrite dans les deux
+journaux (`EXCHANGE_CLOSED`).
+
+Recherche et réidentification, par défaut fermées :
+
+```bash
+bash $a exchange --tenant <émetteur> --to <laboratoire> --flow recherche --active on
+bash $a recipient-add --tenant <émetteur> --to <laboratoire> --login <chercheur> --flow recherche \
+    --label "<libellé pseudonyme>" --institution "<établissement>"
+bash $a protocol-add --tenant <émetteur> --laboratory <id du destinataire> --label "<libellé>" --token off
+bash $a capability --tenant <émetteur> --login <clinicien> --capability export_recherche --active on
+bash $a capability --tenant <émetteur> --login <clinicien> --capability extraction_lien --active on
+```
+
+`--token on` seulement si le protocole permet de réidentifier : la copie porte alors la référence de dossier chiffrée.
+
+### Mémoire d'une VM de 8 Go
+
+Une VM de 8 Go donne environ 7 900 Mio au système. Pire cas, chaque ligne à son maximum en même temps :
+
+| Poste | Maximum | Origine du chiffre |
+|---|---|---|
+| WildFly, tas | 2 560 Mio | `-Xmx2560m` ; pic mesuré : 1 492 et 1 753 Mio (deux passages) |
+| WildFly, hors tas (classes, code compilé, piles, tampons) | 500 Mio | estimé ; processus entier mesuré à 2 916 Mio au plus |
+| PostgreSQL, cache partagé | 1 024 Mio | `shared_buffers` |
+| PostgreSQL, 50 connexions | 900 Mio | estimé : 10 Mio chacune, plus un `work_mem` de 8 Mio |
+| PostgreSQL, 3 nettoyages automatiques | 768 Mio | `maintenance_work_mem` de 256 Mio chacun |
+| Outil d'administration ou de migration | 600 Mio | `-Xmx512m`, un seul à la fois |
+| Système, sshd, journaux, sauvegarde | 500 Mio | estimé |
+| **Total** | **6 850 Mio** | **reste environ 1 000 Mio pour le cache de fichiers** |
+
+En usage courant, il reste bien plus : les pools de WildFly ouvrent 30 connexions au plus, et les nettoyages sont rares.
+Ne pas augmenter le tas sans agrandir la VM. À contrôler sur le serveur après le premier envoi de grandes images :
+
+```bash
+free -m
+systemctl status medimage-wildfly --no-pager | grep Memory
+```
 
 ### KEK : exporter, garder hors ligne, restaurer
 

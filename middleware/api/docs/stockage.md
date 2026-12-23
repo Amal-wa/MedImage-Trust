@@ -63,14 +63,18 @@ Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne : sans dan
 - Tas explicite : `-Xms1g -Xmx2560m` (`MIT_HEAP_MIN`, `MIT_HEAP_MAX`), pour une VM de 8 Go partagée avec PostgreSQL.
   Mémoire épuisée : la JVM s'arrête et systemd la relance.
 - Traitements (`ProcessingQueue`) : 4 fils, file de 20. Pleine : **503** avec `Retry-After: 15`. Sert aux
-  émissions, deux calculées à la fois ; l'import analyse l'image dans sa propre place d'envoi.
+  émissions ; l'import analyse l'image dans sa propre place d'envoi.
+- Calculs lourds : 2 en même temps, émissions et contrôles de copies ensemble. Un contrôle attend 30 s au plus, puis même
+  503.
 - Copies téléchargées : 2 en même temps ; au-delà, même 503.
-- Envois : 3 corps de 80 Mio en même temps ; au-delà, même 503.
+- Envois : 3 corps de 80 Mio en même temps, y compris les copies à vérifier ou à analyser ; au-delà, même 503.
+- Fichiers chiffrés au fil de l'écriture et déchiffrés dans un seul tampon : jamais le clair et le chiffré entiers ensemble.
 - Une tâche en file ne garde que des identifiants, jamais le contenu d'une image.
 
 - Aperçus et masques : 2 rendus en même temps ; au-delà, 5 s d'attente, puis même 503.
 
-Mesures : `docs/revue-coherence.md`, sections 17.4 et 18.4.
+Le banc échoue si le pic du tas dépasse 75 %. Mesures : `docs/revue-coherence.md`, sections 17.4, 18.4 et 19.4. Partage de la
+VM avec PostgreSQL : `docs/mise-en-production.md`, « Mémoire d'une VM de 8 Go ».
 
 ## Mode dégradé
 

@@ -51,4 +51,8 @@ public interface ImageRepository {
 
     @Find
     Optional<RoniDecisionRow> decision(UUID imageId);
+
+    /** Texte incrusté signalé par une personne : 1, sinon 0. L'annotation déclarée par le fichier est dans l'image. */
+    @Query("select count(this) from RoniDecision where imageId = :image and reason = 'texte_incruste'")
+    long burnedText(UUID image);
 }

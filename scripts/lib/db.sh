@@ -74,7 +74,7 @@ db_tool() {
     db_check_tool "$root"
     java="${JAVA_HOME:+${JAVA_HOME}/bin/}java"
     command -v "$java" > /dev/null || die "java introuvable : l'outil de migration utilise le JDK du serveur ou du runner"
-    "$java" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -jar "$(db_tool_jar "$root")" --root "$root" --connection "$MIT_DB_CONNECTION" "$command" "$@"
+    "$java" -Xmx512m -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -jar "$(db_tool_jar "$root")" --root "$root" --connection "$MIT_DB_CONNECTION" "$command" "$@"
 }
 
 # Contrôle avant migration : sommes et noms des migrations déjà appliquées (une migration en attente est normale).

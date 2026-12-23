@@ -70,7 +70,8 @@ module_tool_run() {
         else
             store="-Dmedimage.api.credential-store.path=${dir}/kek-store.cs"
         fi
-        exec java "$store" \
+        # Tas borné : sans cela, la JVM prendrait jusqu'au quart de la VM, à côté de WildFly et de PostgreSQL.
+        exec java -Xmx512m "$store" \
             -cp "${MODULE_TOOL_WORK}/WEB-INF/classes:${MODULE_TOOL_WORK}/WEB-INF/lib/*:${cli_lib}/*:${pg_jdbc_jar}${elytron:+:${elytron}}" \
             "tn.medimagetrust.${module}.cli.${class}" "$@" --jdbc-url "$url" --db-user "$db_user" \
             --db-password-file "$password_file"

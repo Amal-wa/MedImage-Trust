@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { request as httpsRequest } from 'node:https'
-import { expect, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { nav } from '../e2e/fixtures'
 
 /**
@@ -116,3 +117,35 @@ export function direct(
     request.end(body)
   })
 }
+
+/** Jeton d'une page dont le compte ne voit aucune image (chercheur, responsable sécurité), lu dans la requête `path`. */
+export async function bearerFrom(page: Page, lien: Parameters<typeof nav>[1], path: string): Promise<string> {
+  const sent = page.waitForRequest((r) => r.url() === `${API}${path}` && r.method() === 'GET')
+  await nav(page, lien)
+  const token = (await (await sent).allHeaders())['authorization']
+  expect(token).toMatch(/^Bearer /)
+  return token!
+}
+
+/** En-têtes des appels directs, avec la session de la page. */
+export async function session(page: Page, context: BrowserContext, token?: string): Promise<Record<string, string>> {
+  const authorization = token ?? (await bearer(page))
+  const cookies = await context.cookies('https://api.medimage.localhost')
+  return { Authorization: authorization, Cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') }
+}
+
+/** Envoi conforme d'un fichier DICOM, hors du navigateur. */
+export const envoyer = (headers: Record<string, string>, path: string, file: Buffer) =>
+  direct('POST', path, {
+    ...headers, 'Content-Type': 'application/dicom',
+    'Repr-Digest': `sha-256=:${createHash('sha256').update(file).digest('base64')}:`,
+  }, file)
+
+export async function importer(headers: Record<string, string>, file: Buffer): Promise<{ id: string; etat: string }> {
+  const r = await envoyer(headers, '/images', file)
+  expect(r.status).toBe(201)
+  return JSON.parse(r.body.toString('utf8')) as { id: string; etat: string }
+}
+
+export const post = (headers: Record<string, string>, path: string, body: unknown) =>
+  direct('POST', path, { ...headers, 'Content-Type': 'application/json' }, Buffer.from(JSON.stringify(body)))

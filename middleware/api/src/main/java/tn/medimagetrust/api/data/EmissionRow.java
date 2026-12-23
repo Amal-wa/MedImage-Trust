@@ -41,6 +41,14 @@ public class EmissionRow {
     @Column(name = "status", nullable = false, insertable = false, updatable = false)
     public String status;
 
+    /** Motif d'une copie non marquée dont l'image porte un texte incrusté ; absent de toute autre copie. */
+    @Column(name = "unmarked_reason")
+    public String unmarkedReason;
+
+    /** Export de recherche : attestation « aucun identifiant incrusté » (SEC-M05). */
+    @Column(name = "burned_text_attested", nullable = false)
+    public boolean burnedTextAttested;
+
     @Column(name = "requested_by", nullable = false)
     public UUID requestedBy;
 

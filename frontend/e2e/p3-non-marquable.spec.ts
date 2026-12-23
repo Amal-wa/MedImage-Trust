@@ -33,3 +33,17 @@ test('P3 non marquable : statut tel quel, émission clinique avertie, export de 
   await expect(page.getByTestId('export-desactive')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Exporter vers le laboratoire' })).toBeDisabled()
 })
+
+test('P3 texte incrusté : raison obligatoire avant une émission non marquée', async ({ page }) => {
+  await login(page, 'clinicien')
+  await nav(page, 'Émission clinique')
+  const image = page.getByLabel('Image').locator('option', { hasText: /^MG 480 × 640/ })
+  await page.getByLabel('Image').selectOption((await image.getAttribute('value')) ?? '')
+  await page.getByLabel('Destinataire (spécialiste)').selectOption({ index: 1 })
+  await page.getByLabel(/Je confirme l’émission en mode dégradé/).check()
+  const submit = page.getByRole('button', { name: 'Émettre en mode dégradé' })
+  await expect(submit).toBeDisabled()
+  await page.getByLabel('Raison de l’émission').selectOption('urgence')
+  await submit.click()
+  await expect(page.getByTestId('emission-result')).toContainText('mode dégradé')
+})

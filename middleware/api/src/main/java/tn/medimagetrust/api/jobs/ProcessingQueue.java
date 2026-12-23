@@ -28,16 +28,21 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class ProcessingQueue {
 
-    /** Envois lus en même temps. */
+    /** Envois lus en même temps, y compris une copie à vérifier, à analyser ou dont on extrait le lien. */
     public static final int UPLOADS = 3;
     /** Aperçus et masques rendus en même temps ; chacun relit un original de 80 Mio au plus. */
     public static final int RENDERS = 2;
     /** Attente d'une place de rendu, en secondes, avant le 503. */
     static final long RENDER_WAIT_SECONDS = 5;
+    /** Attente d'une place de calcul par le contrôle d'une copie, en secondes, avant le 503. */
+    static final long CHECK_WAIT_SECONDS = 30;
     /** Délai conseillé au client, en secondes. */
     public static final long RETRY_AFTER_SECONDS = 15;
 
-    /** Émissions calculées en même temps : chacune garde jusqu'à trois images de 80 Mio en mémoire. */
+    /**
+     * Calculs lourds en même temps, émissions et contrôles de copies ensemble : chacun garde jusqu'à deux images de 80 Mio
+     * en mémoire.
+     */
     public static final int COMPUTATIONS = 2;
     /** Copies envoyées en même temps ; chacune est en mémoire jusqu'à la fin de l'envoi. */
     public static final int DOWNLOADS = 2;
@@ -99,8 +104,21 @@ public class ProcessingQueue {
      * @throws ServiceUnavailableException toutes les places restent prises (503, {@code Retry-After})
      */
     public <T> T render(Supplier<T> work) {
+        return waiting(renders, RENDER_WAIT_SECONDS, work);
+    }
+
+    /**
+     * Contrôle une copie dans une place de calcul partagée avec les émissions, après une attente bornée.
+     *
+     * @throws ServiceUnavailableException toutes les places restent prises (503, {@code Retry-After})
+     */
+    public <T> T check(Supplier<T> work) {
+        return waiting(computations, CHECK_WAIT_SECONDS, work);
+    }
+
+    private static <T> T waiting(Semaphore places, long seconds, Supplier<T> work) {
         try {
-            if (!renders.tryAcquire(RENDER_WAIT_SECONDS, TimeUnit.SECONDS)) {
+            if (!places.tryAcquire(seconds, TimeUnit.SECONDS)) {
                 throw busy();
             }
         } catch (InterruptedException e) {
@@ -110,7 +128,7 @@ public class ProcessingQueue {
         try {
             return work.get();
         } finally {
-            renders.release();
+            places.release();
         }
     }
 

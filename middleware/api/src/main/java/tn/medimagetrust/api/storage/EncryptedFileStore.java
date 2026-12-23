@@ -5,8 +5,12 @@ import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.dicom.DicomReader;
 
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -18,6 +22,8 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
@@ -39,6 +45,9 @@ import java.util.function.Function;
  *       publié ou de version : refus.</li>
  *   <li>Écriture : fichier temporaire, synchronisation, renommage atomique. Un fichier visible est complet.</li>
  * </ul>
+ *
+ * <p><b>Mémoire.</b> Un fichier est chiffré en flux vers le disque et déchiffré depuis sa projection en mémoire : le
+ * chiffré n'occupe jamais le tas. Une lecture coûte un seul tableau, celui du clair.</p>
  *
  * <p>Ordre attendu de l'appelant : fichier d'abord, ligne en base ensuite, {@link #delete} si la transaction échoue.
  * Messages fixes : ni chemin ni identifiant.</p>
@@ -82,29 +91,91 @@ public class EncryptedFileStore {
         if (data.length > MAX_DATA_BYTES) {
             throw new IllegalArgumentException("Fichier trop grand");
         }
+        return store(crypto, kid, out -> out.write(data)).id();
+    }
+
+    /** Producteur du contenu en clair ; ne garde pas le flux après son retour. */
+    @FunctionalInterface
+    public interface Content {
+        void writeTo(OutputStream out) throws IOException;
+    }
+
+    /**
+     * Fichier écrit.
+     *
+     * @param sha256 empreinte du contenu en clair
+     */
+    public record Stored(UUID id, byte[] sha256) {
+    }
+
+    /**
+     * Chiffre et enregistre un fichier au fur et à mesure que {@code content} le produit : ni le clair ni le chiffré n'est
+     * gardé en entier en mémoire, et le clair n'est jamais écrit sur le disque.
+     *
+     * @throws IllegalArgumentException plus de {@link #MAX_DATA_BYTES} octets ; aucun fichier ne reste
+     * @throws IllegalStateException    répertoire refusé ou écriture impossible ; aucun fichier ne reste
+     */
+    public Stored store(CryptoService crypto, int kid, Content content) {
         Path root = files();
         UUID id = UUID.randomUUID();
-        byte[] sealed = crypto.encryptFile(kid, bytes(id), data);
         Path target = path(root, id);
         Path part = target.resolveSibling(id + TMP);
+        byte[] sha256;
+        boolean complete = false;
         try {
             createDirectory(target.getParent());
             try (FileChannel out = FileChannel.open(part, Set.of(StandardOpenOption.CREATE_NEW,
                     StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), attributes(root, "rw-------"))) {
-                ByteBuffer buffer = ByteBuffer.wrap(sealed);
-                while (buffer.hasRemaining()) {
-                    out.write(buffer);
+                Counting clear;
+                try (OutputStream sealed = crypto.encryptFile(kid, bytes(id), Channels.newOutputStream(out))) {
+                    clear = new Counting(sealed);
+                    content.writeTo(clear);
                 }
                 out.force(true);
+                sha256 = clear.digest.digest();
             }
             Files.move(part, target, StandardCopyOption.ATOMIC_MOVE);
             syncDirectory(target.getParent());
-            return id;
+            complete = true;
+            return new Stored(id, sha256);
         } catch (IOException e) {
-            deleteQuietly(part);
-            deleteQuietly(target);
             SafeLog.warn("Écriture d'un fichier chiffré en échec ({0})", e.getClass().getSimpleName());
             throw new IllegalStateException("Écriture du fichier chiffré impossible");
+        } finally {
+            if (!complete) {
+                deleteQuietly(part);
+                deleteQuietly(target);
+            }
+        }
+    }
+
+    /** Compte et condense le clair ; refuse de dépasser la taille maximale. */
+    private static final class Counting extends FilterOutputStream {
+        private final MessageDigest digest;
+        private long size;
+
+        Counting(OutputStream out) {
+            super(out);
+            try {
+                this.digest = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("SHA-256 indisponible");
+            }
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] data, int offset, int length) throws IOException {
+            size += length;
+            if (size > MAX_DATA_BYTES) {
+                throw new IllegalArgumentException("Fichier trop grand");
+            }
+            digest.update(data, offset, length);
+            out.write(data, offset, length);
         }
     }
 
@@ -119,27 +190,24 @@ public class EncryptedFileStore {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 throw new NoSuchFileException("fichier");
             }
-            return crypto.decryptFile(kid, bytes(id), sealed(file));
-        } catch (IOException | IllegalArgumentException e) {
+            return decrypted(crypto, kid, id, file);
+        } catch (IOException | IllegalArgumentException | InternalError e) {
+            // InternalError : page du fichier projeté illisible (disque en erreur, fichier raccourci pendant la lecture).
             SafeLog.warn("Lecture d'un fichier chiffré en échec ({0})", e.getClass().getSimpleName());
             throw new IllegalStateException("Fichier chiffré illisible");
         }
     }
 
-    /** Fichier entier. Sa taille est bornée avant l'allocation : un fichier remplacé ne doit pas épuiser la mémoire. */
-    private static byte[] sealed(Path file) throws IOException {
-        try (FileChannel in = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+    /** Taille bornée avant l'allocation : un fichier remplacé ne doit pas épuiser la mémoire. */
+    private static byte[] decrypted(CryptoService crypto, int kid, UUID id, Path file) throws IOException {
+        try (FileChannel in = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+             Arena arena = Arena.ofConfined()) {
             long size = in.size();
             if (size < SEAL_BYTES || size > MAX_DATA_BYTES + SEAL_BYTES) {
                 throw new IOException("taille");
             }
-            ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(size));
-            while (out.hasRemaining()) {
-                if (in.read(out) < 0) {
-                    throw new IOException("taille");
-                }
-            }
-            return out.array();
+            ByteBuffer sealed = in.map(FileChannel.MapMode.READ_ONLY, 0, size, arena).asByteBuffer();
+            return crypto.decryptFile(kid, bytes(id), sealed);
         }
     }
 

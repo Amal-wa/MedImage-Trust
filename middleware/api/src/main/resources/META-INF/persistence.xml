@@ -32,6 +32,8 @@
 
   <persistence-unit name="api" transaction-type="JTA">
     <jta-data-source>java:jboss/datasources/MedImageDS</jta-data-source>
+    <class>tn.medimagetrust.api.data.AnalysisAccusationRow</class>
+    <class>tn.medimagetrust.api.data.AnalysisResultRow</class>
     <class>tn.medimagetrust.api.data.AuditLogRow</class>
     <class>tn.medimagetrust.api.data.CapabilityRow</class>
     <class>tn.medimagetrust.api.data.EmissionRow</class>
@@ -46,6 +48,7 @@
     <class>tn.medimagetrust.api.data.TenantExchangeRow</class>
     <class>tn.medimagetrust.api.data.TenantIssuerRow</class>
     <class>tn.medimagetrust.api.data.TenantPolicyRow</class>
+    <class>tn.medimagetrust.api.data.VerificationResultRow</class>
     <exclude-unlisted-classes>true</exclude-unlisted-classes>
     <properties>
       <property name="hibernate.dialect" value="org.hibernate.dialect.PostgreSQLDialect"/>

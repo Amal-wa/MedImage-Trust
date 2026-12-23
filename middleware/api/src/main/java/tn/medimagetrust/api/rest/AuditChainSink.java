@@ -39,6 +39,9 @@ import java.util.function.Function;
  *   <tr><td>INTEGRITY_FAILURE</td><td>ORIGINAL_HASH_MISMATCH (alerte A6)</td></tr>
  *   <tr><td>SERVICE_NOT_CONFIGURED</td><td>SERVICE_NOT_CONFIGURED (alerte du même nom)</td></tr>
  *   <tr><td>VERIFICATION</td><td>VERIFICATION_PERFORMED</td></tr>
+ *   <tr><td>EXTRACTION</td><td>EXTRACTION_DENIED si refusée (alerte A3), EXTRACTION_PERFORMED sinon</td></tr>
+ *   <tr><td>ANALYSIS</td><td>COPY_ANALYZED</td></tr>
+ *   <tr><td>RESEARCH_EXPORT</td><td>RESEARCH_EXPORT_REFUSED si refusé ou en échec, RESEARCH_EXPORT sinon</td></tr>
  *   <tr><td>ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED</td><td>ACCESS_DENIED</td></tr>
  *   <tr><td>SUSPICIOUS_FILE, IMPORT</td><td>FILE_REJECTED si refusé (alerte A2), FILE_IMPORTED sinon</td></tr>
  *   <tr><td>KEY_ROTATION</td><td>KEY_ROTATION</td></tr>

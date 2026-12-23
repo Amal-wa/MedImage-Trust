@@ -21,6 +21,10 @@ public final class Problems {
     public static final String SECOND_PERSON_REQUIRED = "urn:medimage:problem:second-person-required";
     /** URN : mode dégradé interdit par la politique de l'établissement (409). */
     public static final String DEGRADED_MODE_FORBIDDEN = "urn:medimage:problem:degraded-mode-forbidden";
+    /** URN : copie non marquée d'une image à texte incrusté, interdite par la politique de l'établissement (409). */
+    public static final String BURNED_IN_FORBIDDEN = "urn:medimage:problem:burned-in-forbidden";
+    /** URN : image à texte incrusté, un motif de la liste est exigé pour une copie non marquée (409). */
+    public static final String UNMARKED_REASON_REQUIRED = "urn:medimage:problem:unmarked-reason-required";
     /** URN : nombre maximal de destinataires atteint pour cette image (409). */
     public static final String RECIPIENT_LIMIT = "urn:medimage:problem:recipient-limit";
 
@@ -29,6 +33,8 @@ public final class Problems {
             SERVICE_NOT_CONFIGURED, "Service non configuré",
             SECOND_PERSON_REQUIRED, "Validation par une autre personne exigée",
             DEGRADED_MODE_FORBIDDEN, "Mode dégradé interdit",
+            BURNED_IN_FORBIDDEN, "Copie non marquée interdite pour une image à texte incrusté",
+            UNMARKED_REASON_REQUIRED, "Motif exigé pour une copie non marquée",
             RECIPIENT_LIMIT, "Nombre maximal de destinataires atteint");
 
     private static final Map<Integer, String> TITLES = Map.ofEntries(

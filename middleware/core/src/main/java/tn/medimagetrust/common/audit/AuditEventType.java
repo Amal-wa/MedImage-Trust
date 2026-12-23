@@ -13,6 +13,12 @@ public enum AuditEventType {
     /** Aperçu d'une copie reçue, demandé par son destinataire. */
     COPY_PREVIEW,
     VERIFICATION,
+    /** Extraction du lien patient ; un refus est compté par l'alerte A3. */
+    EXTRACTION,
+    /** Analyse d'une copie suspecte (CU08). */
+    ANALYSIS,
+    /** Export de recherche. Son succès est écrit par la base, avec le dépôt ; ici, les refus et les échecs. */
+    RESEARCH_EXPORT,
     /** Refus d'autorisation (rôle, attribut ABAC). */
     ACCESS_DENIED,
     /** Jeton d'accès refusé par le filtre d'authentification (le jeton n'est jamais journalisé). */

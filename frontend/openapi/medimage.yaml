@@ -287,11 +287,15 @@ paths:
       operationId: emettreClinique
       summary: Émettre une copie en flux clinique (CU03, F09)
       description: |
-        Image non marquable : la copie non modifiée n'est émise (mode dégradé, RM05, SEC-D08) que si
+        Image non marquable : la copie sans aucune marque n'est émise (mode dégradé, RM05, SEC-D08) que si
         `modeDegradeAccepte` vaut true ; sinon 409. Avertissement, journalisation et alerte côté serveur. Une image
         marquable est toujours marquée, quelle que soit cette valeur. 409 typés : politique de l'établissement
         (`urn:medimage:problem:degraded-mode-forbidden`), 64 destinataires déjà servis pour cette image
-        (`urn:medimage:problem:recipient-limit`). Clé absente chez l'émetteur ou chez le destinataire : 503 « service
+        (`urn:medimage:problem:recipient-limit`), texte incrusté dans l'image
+        (`urn:medimage:problem:burned-in-forbidden` : refus par défaut ; si la politique de l'établissement l'autorise,
+        `motifNonMarquee` est obligatoire, sinon `urn:medimage:problem:unmarked-reason-required`). L'établissement
+        destinataire peut refuser toute copie non marquée : l'émission finit alors à l'état `annulee`, motif
+        `refusee_par_destinataire`, et les deux journaux le disent. Clé absente chez l'émetteur ou chez le destinataire : 503 « service
         non configuré ». La copie est chiffrée au dépôt avec la clé de l'établissement destinataire. Traitement annulé
         après 5 minutes, attente comprise.
       x-roles: [clinicien]
@@ -339,7 +343,10 @@ paths:
       summary: Préparer un export de recherche (CU04, F10)
       description: |
         L'attestation « aucun identifiant incrusté » est obligatoire (RM08, SEC-M05) : sans elle, 422. Image non
-        marquable : refus (RM05, SEC-D08). Clinicien « habilité » : contrôle côté serveur (attribut absent du jeton).
+        marquable : refus (RM05, SEC-D08). Clinicien « habilité » : contrôle côté serveur (attribut absent du jeton) ;
+        sans habilitation, sans protocole actif ou sans laboratoire autorisé : même 404. L'en-tête de la copie est
+        réécrit par une liste blanche d'attributs, avec des identifiants de remplacement ; le jeton de liaison n'est
+        posé que si le protocole l'autorise (RM02).
       x-roles: [clinicien]
       x-reauth: true
       requestBody:
@@ -361,7 +368,7 @@ paths:
         '409': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /reception:
     get:
@@ -453,6 +460,11 @@ paths:
       tags: [vérification]
       operationId: verifier
       summary: Vérifier la ROI et la provenance d'une copie (CU06, §8.4 de la Partie A)
+      description: |
+        Mêmes règles d'envoi que `importerImage`. Le contrôle est fait pendant l'envoi : le 202 porte déjà le résultat
+        (`etat: termine`), que son demandeur seul peut relire. Le fichier n'est pas gardé. Copie inconnue du registre :
+        `non_conforme`, sans motif. Clé révoquée : refus (`cle_revoquee`), sauf si le registre prouve que la copie a été
+        émise avant la révocation.
       x-roles: [specialiste, responsable_securite]
       parameters:
         - $ref: '#/components/parameters/ReprDigest'
@@ -463,15 +475,18 @@ paths:
             schema: { type: string, format: binary, maxLength: 83886080 }
       responses:
         '202':
-          description: vérification en cours
+          description: vérification faite
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Verification' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
+        '415': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
@@ -515,22 +530,36 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LienPatient' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
+        '415': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /analyses:
     post:
       tags: [analyse]
       operationId: analyser
       summary: Analyser une copie suspecte (CU08, F08)
+      description: |
+        Mêmes règles d'envoi que `importerImage`. Le contrôle est fait pendant l'envoi : le 202 porte déjà le résultat
+        (`etat: termine`), que son demandeur seul peut relire. Le fichier n'est pas gardé. La personne désigne
+        l'image d'origine : la copie suspecte peut avoir perdu ses marques. Image inconnue ou d'un autre établissement :
+        404. Un destinataire n'est cité que si son score dépasse le seuil ; `impossible` : aucune copie marquée de cette
+        image n'a été émise.
       x-roles: [responsable_securite]
       x-reauth: true
       parameters:
         - $ref: '#/components/parameters/ReprDigest'
+        - name: imageId
+          in: query
+          required: true
+          description: identifiant technique de l'image d'origine
+          schema: { $ref: '#/components/schemas/Uuid' }
       requestBody:
         required: true
         content:
@@ -538,18 +567,21 @@ paths:
             schema: { type: string, format: binary, maxLength: 83886080 }
       responses:
         '202':
-          description: analyse en cours (journalisée)
+          description: analyse faite (journalisée)
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Analyse' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
+        '415': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /analyses/{traitementId}:
     parameters: [{ $ref: '#/components/parameters/TraitementId' }]
@@ -1079,6 +1111,11 @@ components:
         imageId: { $ref: '#/components/schemas/Uuid' }
         destinataireId: { $ref: '#/components/schemas/Uuid' }
         modeDegradeAccepte: { type: boolean }
+        motifNonMarquee: { $ref: '#/components/schemas/MotifNonMarquee' }
+    MotifNonMarquee:
+      description: raison d'une émission sans marque quand l'image porte un texte incrusté ; ignorée sinon
+      type: string
+      enum: [urgence, avis_diagnostique, continuite_soins]
     DemandeExport:
       type: object
       required: [imageId, laboratoireId, protocoleId, attestationAucunIdentifiantIncruste]
@@ -1105,6 +1142,8 @@ components:
         - service_non_configure
         - depot_refuse
         - delai_depasse
+        - refusee_par_destinataire
+        - texte_incruste_interdit
     Emission:
       type: object
       required: [id, imageId, destinataireId, flux, etat, creeeLe]
@@ -1166,7 +1205,7 @@ components:
       properties:
         destinataireId: { $ref: '#/components/schemas/Uuid' }
         libelle: { type: string, maxLength: 128 }
-        score: { type: number }
+        score: { type: number, description: toujours au-dessus du seuil }
         confiance: { type: string, enum: [elevee, moyenne, faible] }
     Analyse:
       type: object
@@ -1178,7 +1217,7 @@ components:
           type: string
           enum: [attribue, incertain, impossible]
           description: aucun destinataire n'est désigné sans franchissement du seuil (RM09)
-        seuil: { type: number }
+        seuil: { type: number, description: absent si l'analyse est impossible }
         accuses:
           type: array
           items: { $ref: '#/components/schemas/Accuse' }

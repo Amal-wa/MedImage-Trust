@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Applique le schéma du journal d'audit sur une base JETABLE par Flyway (mêmes migrations et même configuration que
-# le déploiement : scripts/lib/db.sh), puis lance les tests SQL : chaque version (V1, V2 multi-tenant, puis V7 à V9,
-# données métier, après les migrations d'iam V3 à V6, puis V9), suivie de son test, dans l'ordre d'une installation puis d'une
+# le déploiement : scripts/lib/db.sh), puis lance les tests SQL : chaque version (V1, V2 multi-tenant, puis V7 à V10,
+# données métier, après les migrations d'iam V3 à V6), suivie de son test, dans l'ordre d'une installation puis d'une
 # mise à jour (migrate --target <version>).
 # Usage : PGHOST=... PGUSER=postgres [PGPASSWORD=...] db/test/run.sh [nom_base]   (superutilisateur requis : création de
 # rôles et lecture des tables de test). Migrations : outil db-migrate du dépôt (construire d'abord :
@@ -27,4 +27,5 @@ done <<'TESTS'
 2 002_audit_log_multi_tenant
 8 003_api_business
 9 004_api_policy_deposit
+10 005_api_unmarked_copies_analysis
 TESTS

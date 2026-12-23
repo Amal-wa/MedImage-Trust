@@ -105,6 +105,7 @@ export const IDS = {
   imgNonMarquable: '10000000-0000-4000-8000-000000000002',
   imgMarquable2: '10000000-0000-4000-8000-000000000003',
   imgMarquable: '10000000-0000-4000-8000-000000000004',
+  imgTexteIncruste: '10000000-0000-4000-8000-000000000005',
   destSpec: '20000000-0000-4000-8000-000000000001',
   destLabo: '20000000-0000-4000-8000-000000000002',
   protoAvecJeton: '30000000-0000-4000-8000-000000000001',
@@ -158,6 +159,16 @@ function freshDb(): Db {
         importeeLe: '2026-12-01T09:15:00Z',
         sha256: SYN_SHA,
         roni: { blocs: 5400, blocsRequis: 290, versionProfil: '4' },
+      },
+      {
+        id: IDS.imgTexteIncruste,
+        etat: 'non_marquable',
+        motifNonMarquable: 'annotation_incrustee',
+        modalite: 'MG',
+        lignes: 640,
+        colonnes: 480,
+        importeeLe: '2026-12-01T08:55:00Z',
+        sha256: SYN_SHA,
       },
     ],
     analyseRestante: new Map(),
@@ -453,13 +464,16 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.post(u('/emissions'), async ({ request }) => {
       const g = guard(request, CLIN, opts, true)
       if ('response' in g) return g.response
-      const b = (await request.json()) as { imageId?: string; destinataireId?: string; modeDegradeAccepte?: boolean }
+      const b = (await request.json()) as { imageId?: string; destinataireId?: string; modeDegradeAccepte?: boolean; motifNonMarquee?: string }
       const img = db.images.find((i) => i.id === b.imageId)
       const dest = DESTINATAIRES.find((d) => d.id === b.destinataireId && d.flux === 'clinique')
       if (!img || !dest) return notFound()
       if (img.etat === 'roni_proposee' || img.etat === 'analyse_en_cours') return problem(409)
       const degraded = img.etat === 'non_marquable'
       if (degraded && b.modeDegradeAccepte !== true) return problem(409)
+      if (degraded && img.motifNonMarquable === 'annotation_incrustee' && !b.motifNonMarquee) {
+        return problem(409, 'urn:medimage:problem:unmarked-reason-required')
+      }
       const e = {
         id: uuid(),
         imageId: img.id,
@@ -584,6 +598,9 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.post(u('/analyses'), async ({ request }) => {
       const g = guard(request, RS, opts, true)
       if ('response' in g) return g.response
+      const imageId = new URL(request.url).searchParams.get('imageId')
+      if (!imageId) return problem(400)
+      if (!db.images.some((i) => i.id === imageId)) return notFound()
       const f = await readDicom(request)
       if (f instanceof Response) return f
       const a: Analyse = { id: uuid(), etat: 'en_cours', sha256: f.sha }
@@ -597,7 +614,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
           }
         : f.name.includes('recadree')
           ? { ...a, etat: 'termine', resultat: 'incertain', seuil: 12.5, accuses: [] }
-          : { ...a, etat: 'termine', resultat: 'impossible', seuil: 12.5, accuses: [] }
+          : { ...a, etat: 'termine', resultat: 'impossible', accuses: [] }
       db.analyses.set(a.id, final)
       return ok(a, 202, { Location: `/api/analyses/${a.id}` })
     }),

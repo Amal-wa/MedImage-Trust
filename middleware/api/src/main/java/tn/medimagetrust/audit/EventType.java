@@ -2,7 +2,7 @@ package tn.medimagetrust.audit;
 
 /**
  * Types d'événements journalisés (SEC07). Liste fermée : aucun type libre. C'est la seule liste des types de la chaîne :
- * le {@code CHECK} de {@code audit_log} (V1, étendu par V9) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
+ * le {@code CHECK} de {@code audit_log} (V1, étendu par V9 et V10) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
  * core ({@code AuditEventType}) y a une image fixée et testée ({@code AuditChainSink}, {@code AuditAdaptersTest}).
  */
 public enum EventType {
@@ -24,6 +24,8 @@ public enum EventType {
     COPY_DOWNLOADED,
     /** Aperçu d'une copie reçue, demandé par son destinataire (CU15). */
     COPY_VIEWED,
+    /** Copie non marquée refusée par la politique du destinataire ; écrit par la base dans les deux chaînes. */
+    COPY_REFUSED,
     EXTRACTION_PERFORMED,
     /** Extraction du lien patient refusée : comptée par la règle A3. */
     EXTRACTION_DENIED,
@@ -33,6 +35,8 @@ public enum EventType {
     RESEARCH_EXPORT_REFUSED,
     /** Changement de rôle ou de privilège : déclenche A5. */
     ROLE_CHANGE,
+    /** Fermeture d'une relation d'échange ; écrit par la base chez les deux établissements. */
+    EXCHANGE_CLOSED,
     /** Modification du registre de clés (SEC-K05). */
     KEY_REGISTRY_CHANGE,
     /** Rotation de la clé de signature des jetons d'accès d'iam (type commun KEY_ROTATION). */

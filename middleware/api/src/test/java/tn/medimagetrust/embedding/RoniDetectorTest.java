@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -190,6 +191,56 @@ class RoniDetectorTest {
                 assertFalse(cands.get(i).sameMask(cands.get(j)));
             }
         }
+    }
+
+    @Test
+    @DisplayName("anyCandidate() : mêmes masques que candidates(), même ordre, arrêt au premier accepté")
+    void candidatesOneAtATime() {
+        PixelImage img = Phantoms.lightBackground().image();
+        List<RoniProfile> all = RoniDetector.candidates(img, img.effectiveBits());
+        assertTrue(all.size() > 2);
+        for (int stop = 0; stop <= all.size(); stop++) {
+            List<RoniProfile> seen = new ArrayList<>();
+            int last = stop;
+            assertEquals(stop < all.size(), RoniDetector.anyCandidate(img, img.effectiveBits(), p -> {
+                seen.add(p);
+                return seen.size() == last + 1;
+            }));
+            assertEquals(Math.min(stop + 1, all.size()), seen.size());
+            for (int i = 0; i < seen.size(); i++) {
+                assertTrue(seen.get(i).sameMask(all.get(i)));
+                assertArrayEquals(all.get(i).roniBlocks(), seen.get(i).roniBlocks());
+                assertEquals(all.get(i).threshold(), seen.get(i).threshold());
+                assertEquals(all.get(i).cutIndex(), seen.get(i).cutIndex());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("SEC08 : 288 essais sans masque trouvé, moins de 200 octets alloués par bloc de l'image")
+    void searchAllocation() {
+        PixelImage img = Phantoms.build(new Phantoms.Spec(2048, 2048, 12, Photometric.MONOCHROME2, 200, 40, 2000,
+                200, 1024, 1024, 600, 750), 0x50455246L).image();
+        RoniProfile impossible = new RoniProfile(img.rows(), img.cols(), 0, BackgroundPolarity.DARK, new int[] {0});
+        com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long before = threads.getCurrentThreadAllocatedBytes();
+        assertFalse(RoniDetector.candidatesContain(img, impossible, img.effectiveBits()));
+        long perBlock = (threads.getCurrentThreadAllocatedBytes() - before) / (2048 * 2048 / 64);
+        assertTrue(perBlock < 200, perBlock + " octets par bloc");
+    }
+
+    @Test
+    @DisplayName("maskDigest par morceaux : mêmes octets que le masque entier, image de plus d'un morceau")
+    void maskDigestInChunks() throws Exception {
+        int rows = 1000;
+        int cols = 1003;
+        RoniProfile p = new RoniProfile(rows, cols, 0, BackgroundPolarity.DARK, new int[] {0, 7, 8000, 15000, 15624});
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        md.update(Digests.MASK_LABEL.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        md.update(java.nio.ByteBuffer.allocate(8).putInt(rows).putInt(cols).array());
+        md.update(p.packedMask());
+        assertArrayEquals(md.digest(), Digests.maskDigest(p));
     }
 
     @Test

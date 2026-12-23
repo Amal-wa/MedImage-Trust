@@ -85,6 +85,8 @@ up() {
     t2="$(tenant_of e2e-autre)"
     [[ -n "$t2" ]] || die "tenant du second compte introuvable"
     in_tools account e2e-specialiste --tenant "$t2" --login e2e-specialiste --etab E2E-2 --roles specialiste
+    in_tools account e2e-chercheur --tenant "$t2" --login e2e-chercheur --etab E2E-2 --roles chercheur
+    in_tools account e2e-securite --tenant "$t1" --login e2e-securite --etab E2E-1 --roles responsable_securite
     in_tools account e2e-sans-cle --create-tenant "Hopital E2E 3" --login e2e-sans-cle --etab E2E-3 --roles clinicien
     t3="$(tenant_of e2e-sans-cle)"
     [[ -n "$t3" ]] || die "tenant du troisième compte introuvable"
@@ -92,6 +94,7 @@ up() {
     in_tools keys "$t1" "Hopital E2E 1"
     in_tools keys "$t2" "Hopital E2E 2"
     in_tools exchange "$t1" "$t2" e2e-specialiste
+    in_tools research "$t1" "$t2" e2e-chercheur e2e-premier
     in_wildfly check-api
     log "déploiement d'api, d'iam et de la PWA"
     printf '[{"id":"%s","libelle":"Hopital E2E 1"},{"id":"%s","libelle":"Hopital E2E 2"},{"id":"%s","libelle":"Hopital E2E 3"}]\n' \

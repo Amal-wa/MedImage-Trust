@@ -72,6 +72,9 @@ export function RoniValidation() {
       <p>
         <span data-testid="image-label">{imageLabel(image)}</span>
       </p>
+      <p>
+        Identifiant technique : <code data-testid="image-uuid">{image.id}</code>
+      </p>
       {image.referenceDossier && (
         <p>
           Référence de dossier : <code data-testid="reference-dossier">{image.referenceDossier}</code>

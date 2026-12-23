@@ -44,10 +44,10 @@ class DatabaseRolesTest {
     /** Privilège insuffisant (le refus attendu, et pas une autre erreur). */
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
 
-    /** Tables métier d'api (V7 à V9), toutes cloisonnées par tenant. */
-    private static final List<String> API_TABLES = List.of("capability", "emission", "image", "kek_key",
-            "processing_job", "protocol", "reception", "recipient", "roni_decision", "signing_key", "tenant_exchange",
-            "tenant_issuer", "tenant_policy");
+    /** Tables métier d'api (V7 à V10), toutes cloisonnées par tenant. */
+    private static final List<String> API_TABLES = List.of("analysis_accusation", "analysis_result",
+            "capability", "emission", "image", "kek_key", "processing_job", "protocol", "reception", "recipient",
+            "roni_decision", "signing_key", "tenant_exchange", "tenant_issuer", "tenant_policy", "verification_result");
 
     private static PostgresSupport db;
     private static String unavailable;

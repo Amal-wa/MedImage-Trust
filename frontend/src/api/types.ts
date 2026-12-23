@@ -79,6 +79,11 @@ export type MotifEmission =
   | 'service_non_configure'
   | 'depot_refuse'
   | 'delai_depasse'
+  | 'refusee_par_destinataire'
+  | 'texte_incruste_interdit'
+
+/** Raison d'une émission sans marque d'une image à texte incrusté. */
+export type MotifNonMarquee = 'urgence' | 'avis_diagnostique' | 'continuite_soins'
 
 export interface Emission {
   id: string

@@ -5,6 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -50,6 +54,41 @@ class FileEncryptionTest {
     }
 
     @Test
+    @DisplayName("En flux et depuis un tampon : même format que le chiffrement d'un tableau, mêmes refus")
+    void enFlux() throws IOException {
+        byte[] large = new byte[200_001];
+        new SecureRandom().nextBytes(large);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (OutputStream sealed = crypto.encryptFile(1, fileId, out)) {
+            sealed.write(large[0]);
+            sealed.write(large, 1, 7);
+            sealed.write(large, 8, large.length - 8);
+        }
+        byte[] sealed = out.toByteArray();
+        assertEquals(12 + large.length + 16, sealed.length);
+        assertArrayEquals(large, crypto.decryptFile(1, fileId, sealed), "relu comme un tableau");
+        assertArrayEquals(large, crypto.decryptFile(1, fileId, ByteBuffer.wrap(sealed)));
+        ByteBuffer direct = ByteBuffer.allocateDirect(sealed.length).put(sealed).flip();
+        assertArrayEquals(large, crypto.decryptFile(1, fileId, direct), "tampon hors du tas, comme un fichier projeté");
+
+        byte[] old = crypto.encryptFile(1, fileId, large);
+        assertArrayEquals(large, crypto.decryptFile(1, fileId, ByteBuffer.wrap(old)));
+
+        for (int i : new int[] {0, 12, sealed.length / 2, sealed.length - 1}) {
+            byte[] t = sealed.clone();
+            t[i] ^= 0x01;
+            assertRefused(() -> crypto.decryptFile(1, fileId, ByteBuffer.wrap(t)));
+        }
+        assertRefused(() -> crypto.decryptFile(1, otherId, ByteBuffer.wrap(sealed)));
+        assertRefused(() -> crypto.decryptFile(2, fileId, ByteBuffer.wrap(sealed)));
+        assertRefused(() -> crypto.decryptFile(1, fileId, ByteBuffer.allocate(27)));
+
+        ByteArrayOutputStream cut = new ByteArrayOutputStream();
+        crypto.encryptFile(1, fileId, cut).write(large);
+        assertRefused(() -> crypto.decryptFile(1, fileId, cut.toByteArray()));
+    }
+
+    @Test
     @DisplayName("Fichier chiffré déplacé sous un autre fileId ou relu avec un autre kid : refusé")
     void deplaceRefuse() {
         byte[] sealed = crypto.encryptFile(1, fileId, data);
@@ -67,7 +106,7 @@ class FileEncryptionTest {
             assertRefused(() -> crypto.decryptFile(1, fileId, t));
         }
         assertRefused(() -> crypto.decryptFile(1, fileId, Arrays.copyOf(sealed, 27)));
-        assertRefused(() -> crypto.decryptFile(1, fileId, null));
+        assertRefused(() -> crypto.decryptFile(1, fileId, (byte[]) null));
     }
 
     @Test
@@ -79,7 +118,7 @@ class FileEncryptionTest {
         assertArrayEquals(fileId, Arrays.copyOfRange(aad, 11, 27));
         assertArrayEquals(new byte[] {0x03, 0x04}, Arrays.copyOfRange(aad, 27, 29));
         assertThrows(IllegalArgumentException.class, () -> crypto.encryptFile(1, new byte[15], data));
-        assertThrows(IllegalArgumentException.class, () -> crypto.encryptFile(1, fileId, null));
+        assertThrows(IllegalArgumentException.class, () -> crypto.encryptFile(1, fileId, (byte[]) null));
         assertThrows(IllegalArgumentException.class, () -> crypto.encryptFile(9, fileId, data));
     }
 }

@@ -8,9 +8,7 @@ import jakarta.ws.rs.Path;
 import tn.medimagetrust.common.security.RequireRecentAuth;
 
 import static tn.medimagetrust.common.security.Roles.ADMINISTRATEUR;
-import static tn.medimagetrust.common.security.Roles.CLINICIEN;
 import static tn.medimagetrust.common.security.Roles.RESPONSABLE_SECURITE;
-import static tn.medimagetrust.common.security.Roles.SPECIALISTE;
 
 /**
  * Opérations métier <b>factices</b> (réponse 204), pour jouer toute la matrice des droits avant que les ressources
@@ -18,51 +16,6 @@ import static tn.medimagetrust.common.security.Roles.SPECIALISTE;
  */
 @Path("/")
 public class MatrixStubs {
-
-    @GET
-    @Path("/protocoles")
-    @RolesAllowed(CLINICIEN)
-    public void listerProtocoles() {
-    }
-
-    @POST
-    @Path("/exports-recherche")
-    @RolesAllowed(CLINICIEN)
-    @RequireRecentAuth
-    public void exporterRecherche() {
-    }
-
-    @POST
-    @Path("/verifications")
-    @RolesAllowed({SPECIALISTE, RESPONSABLE_SECURITE})
-    public void verifier() {
-    }
-
-    @GET
-    @Path("/verifications/{traitementId}")
-    @RolesAllowed({SPECIALISTE, RESPONSABLE_SECURITE})
-    public void lireVerification() {
-    }
-
-    @POST
-    @Path("/extractions-lien")
-    @RolesAllowed(CLINICIEN)
-    @RequireRecentAuth
-    public void extraireLien() {
-    }
-
-    @POST
-    @Path("/analyses")
-    @RolesAllowed(RESPONSABLE_SECURITE)
-    @RequireRecentAuth
-    public void analyser() {
-    }
-
-    @GET
-    @Path("/analyses/{traitementId}")
-    @RolesAllowed(RESPONSABLE_SECURITE)
-    public void lireAnalyse() {
-    }
 
     @GET
     @Path("/alertes")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prépare un serveur de prod déjà installé pour les fonctions métier d'api, AVANT le premier déploiement qui apporte les
-# migrations V7 à V9. Idempotent : peut être relancé ; ne remplace aucun secret ni aucune KEK.
+# migrations V7 à V10. Idempotent : peut être relancé ; ne remplace aucun secret ni aucune KEK.
 #
 # Ordre (docs/mise-en-production.md) :
 #   1. scripts/prod/bootstrap-postgres.sh, en root : nouveaux rôles SQL, sauvegarde des fichiers chiffrés ;

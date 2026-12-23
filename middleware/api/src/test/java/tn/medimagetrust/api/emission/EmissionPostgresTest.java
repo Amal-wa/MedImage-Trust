@@ -346,15 +346,127 @@ class EmissionPostgresTest {
         assertEquals("emise", accepted(demand(image, recipient, true)).getString("etat"));
     }
 
+    private static String demand(String image, UUID recipient, boolean degraded, String reason) {
+        return demand(image, recipient, degraded).replace("}", ",\"motifNonMarquee\":\"" + reason + "\"}");
+    }
+
+    private void refused(String body, String type) throws Exception {
+        MockHttpResponse r = http.as(clinician).emit(body);
+        assertEquals(409, r.getStatus());
+        assertEquals(type, json(r).getString("type"));
+        assertEquals("0", platform.value("SELECT count(*) FROM processing_job WHERE tenant_id = ?", clinician.tid()));
+    }
+
     @Test
-    @DisplayName("Annotation incrustée déclarée : copie non marquée possible, aperçu refusé au destinataire (409)")
+    @DisplayName("Texte incrusté, réglage par défaut : copie non marquée refusée, même avec motif et mode dégradé permis")
+    void burnedInRefusedByDefault() throws Exception {
+        String forbidden = "urn:medimage:problem:burned-in-forbidden";
+        String declared = json(http.as(clinician).post(DicomPipelineSupport.annotationIncrustee(PipelineSupport.normalImage())))
+                .getString("id");
+        String seen = json(http.post(DicomPipelineSupport.fichier(PipelineSupport.normalImage()))).getString("id");
+        assertEquals("non_marquable", json(http.decide(seen, "{\"decision\":\"refuser\",\"motif\":\"texte_incruste\"}"))
+                .getString("etat"));
+        for (String image : List.of(declared, seen)) {
+            refused(demand(image, recipient, true, "urgence"), "urn:medimage:problem:degraded-mode-forbidden");
+        }
+        platform.admin(clinician.tid(), "policy", "--degraded", "on");
+        for (String image : List.of(declared, seen)) {
+            refused(demand(image, recipient, true), forbidden);
+            refused(demand(image, recipient, true, "urgence"), forbidden);
+            refused(demand(image, recipient, false, "urgence"), "about:blank");
+        }
+        // L'autorisation propre au texte incrusté ne remplace pas celle du mode dégradé.
+        platform.admin(clinician.tid(), "policy", "--degraded", "off");
+        platform.admin(clinician.tid(), "burned-in", "--active", "on");
+        refused(demand(declared, recipient, true, "urgence"), "urn:medimage:problem:degraded-mode-forbidden");
+        assertEquals(2, platform.storedFiles().size());
+        assertTrue(platform.trail(specialist.tid()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("Texte incrusté, politique favorable : motif de la liste exigé, gardé au registre et à l'audit, alerte A4")
     void burnedInAnnotation() throws Exception {
         platform.admin(clinician.tid(), "policy", "--degraded", "on");
+        platform.admin(clinician.tid(), "burned-in", "--active", "on");
         String image = json(http.as(clinician).post(DicomPipelineSupport.annotationIncrustee(PipelineSupport.normalImage())))
                 .getString("id");
-        String id = accepted(demand(image, recipient, true)).getString("id");
+        refused(demand(image, recipient, true), "urn:medimage:problem:unmarked-reason-required");
+        for (String bad : List.of("", "URGENCE", "autre", "x\\n")) {
+            assertEquals(400, http.emit(demand(image, recipient, true, bad)).getStatus(), bad);
+        }
+        JsonObject emission = accepted(demand(image, recipient, true, "urgence"));
+        String id = emission.getString("id");
+        assertEquals("emise_degradee", emission.getString("etat"));
+        assertEquals("urgence", platform.value("SELECT unmarked_reason FROM emission WHERE id = ?", UUID.fromString(id)));
+        List<String> trail = platform.trail(clinician.tid());
+        assertEquals(List.of("COPY_ISSUED_DEGRADED EMISSION:" + id + ":urgence SUCCESS",
+                "ALERT_RAISED DEGRADED_EMISSION SUCCESS", "ALERT_RAISED A4 SUCCESS"),
+                trail.subList(trail.size() - 3, trail.size()));
         assertEquals(409, http.as(specialist).get("/reception/" + id + "/apercu").getStatus());
         assertTrue(platform.trail(specialist.tid()).stream().noneMatch(e -> e.startsWith("COPY_VIEWED")));
+    }
+
+    @Test
+    @DisplayName("Motif donné sans texte incrusté : sans effet, jamais gardé au registre")
+    void uselessReason() throws Exception {
+        platform.admin(clinician.tid(), "policy", "--degraded", "on");
+        String id = accepted(demand(notMarkable(), recipient, true, "urgence")).getString("id");
+        assertEquals("aucun", platform.value("SELECT coalesce(unmarked_reason, 'aucun') FROM emission WHERE id = ?",
+                UUID.fromString(id)));
+    }
+
+    @Test
+    @DisplayName("Texte incrusté : autorisation retirée pendant l'attente → annulée, rien n'est déposé")
+    void burnedInWithdrawnWhileWaiting() throws Exception {
+        platform.admin(clinician.tid(), "policy", "--degraded", "on");
+        platform.admin(clinician.tid(), "burned-in", "--active", "on");
+        String image = json(http.as(clinician).post(DicomPipelineSupport.annotationIncrustee(PipelineSupport.normalImage())))
+                .getString("id");
+        Queue<Runnable> waiting = new ArrayDeque<>();
+        http = calls(waiting::add, chain, Clock.systemUTC());
+        String id = accepted(demand(image, recipient, true, "urgence")).getString("id");
+        platform.admin(clinician.tid(), "burned-in", "--active", "off");
+        waiting.remove().run();
+        cancelled(json(http.get("/emissions/" + id)), "texte_incruste_interdit");
+        assertEquals(1, platform.storedFiles().size());
+    }
+
+    @Test
+    @DisplayName("Politique du destinataire « pas de copie non marquée » : dépôt refusé, audité dans les deux chaînes")
+    void refusedByRecipient() throws Exception {
+        platform.admin(clinician.tid(), "policy", "--degraded", "on");
+        platform.admin(specialist.tid(), "unmarked-copies", "--accept", "off");
+        String image = notMarkable();
+        JsonObject emission = accepted(demand(image, recipient, true));
+        String id = emission.getString("id");
+        cancelled(emission, "refusee_par_destinataire");
+        assertEquals("COPY_REFUSED EMISSION:" + id + " DENIED", platform.trail(clinician.tid()).getLast());
+        assertEquals(List.of("ALERT_RAISED A5 SUCCESS", "COPY_REFUSED RECEPTION:" + id + " DENIED"),
+                platform.trail(specialist.tid()), "changement de politique (A5), puis refus");
+        assertEquals(1, platform.storedFiles().size(), "les deux fichiers de la copie sont supprimés");
+
+        // Une copie marquée passe toujours ; une copie non marquée passe de nouveau si la politique change.
+        assertEquals("emise", accepted(demand(markable(DicomPipelineSupport.fichier(PipelineSupport.normalImage())),
+                recipient, false)).getString("etat"));
+        platform.admin(specialist.tid(), "unmarked-copies", "--accept", "on");
+        assertEquals("emise_degradee", accepted(demand(image, recipient, true)).getString("etat"));
+    }
+
+    @Test
+    @DisplayName("Relation fermée après l'envoi : copie toujours lisible, fermeture auditée chez les deux établissements")
+    void receivedCopyStaysReadable() throws Exception {
+        String image = markable(DicomPipelineSupport.fichier(PipelineSupport.normalImage()));
+        String id = accepted(demand(image, recipient, false)).getString("id");
+        platform.exchange(clinician.tid(), specialist.tid(), false);
+        http.as(specialist);
+        assertEquals(id, json(http.get("/reception")).getJsonArray("copies").getJsonObject(0).getString("id"));
+        assertEquals(200, http.get("/reception/" + id + "/apercu").getStatus());
+        assertEquals(200, http.get("/reception/" + id + "/copie").getStatus());
+        assertEquals("EXCHANGE_CLOSED to:" + specialist.tid() + ":clinique SUCCESS",
+                platform.trail(clinician.tid()).getLast());
+        assertTrue(platform.trail(specialist.tid())
+                .contains("EXCHANGE_CLOSED from:" + clinician.tid() + ":clinique SUCCESS"));
+        assertEquals(404, http.as(clinician).emit(demand(image, recipient, false)).getStatus(), "plus aucun envoi");
     }
 
     // ---------------------------------------------------------------------------------------------- échecs fermés
@@ -432,7 +544,8 @@ class EmissionPostgresTest {
         cancelled(json(http.get("/emissions/" + id)), "depot_refuse");
         assertEquals("COPY_ISSUED EMISSION:" + id + " FAILURE", platform.trail(clinician.tid()).getLast());
         assertEquals(1, platform.storedFiles().size());
-        assertTrue(platform.trail(specialist.tid()).isEmpty());
+        assertEquals(List.of("EXCHANGE_CLOSED from:" + clinician.tid() + ":clinique SUCCESS"),
+                platform.trail(specialist.tid()), "la fermeture, et rien sur la copie");
     }
 
     @Test

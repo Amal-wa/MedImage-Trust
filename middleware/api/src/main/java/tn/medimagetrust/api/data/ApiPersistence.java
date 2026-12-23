@@ -23,10 +23,10 @@ public class ApiPersistence {
     public static final String UNIT = "api";
 
     /** Entités de l'unité, dans l'ordre du {@code persistence.xml}. */
-    public static final List<Class<?>> ENTITIES = List.of(AuditLogRow.class, CapabilityRow.class, EmissionRow.class,
-            ImageRow.class, KekKeyRow.class, ProcessingJobRow.class, ProtocolRow.class, ReceptionRow.class,
-            RecipientRow.class, RoniDecisionRow.class, SigningKeyRow.class, TenantExchangeRow.class,
-            TenantIssuerRow.class, TenantPolicyRow.class);
+    public static final List<Class<?>> ENTITIES = List.of(AnalysisAccusationRow.class, AnalysisResultRow.class,
+            AuditLogRow.class, CapabilityRow.class, EmissionRow.class, ImageRow.class, KekKeyRow.class, ProcessingJobRow.class,
+            ProtocolRow.class, ReceptionRow.class, RecipientRow.class, RoniDecisionRow.class, SigningKeyRow.class, TenantExchangeRow.class,
+            TenantIssuerRow.class, TenantPolicyRow.class, VerificationResultRow.class);
 
     @PersistenceUnit(unitName = UNIT)
     EntityManagerFactory unit;

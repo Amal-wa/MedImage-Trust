@@ -1,4 +1,4 @@
-import type { EtatEmission, EtatImage, Image, MotifEmission, MotifNonMarquable, MotifRefusRoni, RegleAlerte, Role } from '../api/types'
+import type { EtatEmission, EtatImage, Image, MotifEmission, MotifNonMarquable, MotifNonMarquee, MotifRefusRoni, RegleAlerte, Role } from '../api/types'
 
 export const ROLE_LABELS: Record<Role, string> = {
   clinicien: 'Clinicien',
@@ -53,6 +53,14 @@ export const MOTIF_EMISSION: Record<MotifEmission, string> = {
   service_non_configure: 'Service non configuré : clé absente',
   depot_refuse: 'Dépôt refusé : le destinataire n’est plus joignable',
   delai_depasse: 'Délai dépassé',
+  refusee_par_destinataire: 'L’établissement destinataire refuse les copies non marquées',
+  texte_incruste_interdit: 'Émission d’une image à texte incrusté interdite par l’établissement',
+}
+
+export const MOTIF_NON_MARQUEE: Record<MotifNonMarquee, string> = {
+  urgence: 'Urgence',
+  avis_diagnostique: 'Avis diagnostique attendu',
+  continuite_soins: 'Continuité des soins',
 }
 
 /** Libellés connus des motifs de vérification (§8.4) ; le code reçu est toujours affiché tel quel à côté. */

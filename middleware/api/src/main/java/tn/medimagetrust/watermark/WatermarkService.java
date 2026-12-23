@@ -3,7 +3,6 @@ package tn.medimagetrust.watermark;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -128,23 +127,20 @@ public final class WatermarkService {
         if (copy == null) {
             return VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
         }
-        final List<RoniProfile> candidats;
+        // Un masque à la fois : tous ensemble, ils prendraient jusqu'à 650 Mio à 36 millions de pixels.
+        VerificationResult[] meilleur = {VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE)};
         try {
-            candidats = RoniDetector.candidates(copy, effectiveBits);
+            RoniDetector.anyCandidate(copy, effectiveBits, candidat -> {
+                VerificationResult r = verifierCandidat(copy, candidat);
+                if (r.valid() || profondeur(r.reason()) > profondeur(meilleur[0].reason())) {
+                    meilleur[0] = r;
+                }
+                return r.valid();
+            });
         } catch (RuntimeException e) {
             return VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
         }
-        VerificationResult meilleur = VerificationResult.rejected(VerificationReason.PREUVE_ABSENTE);
-        for (RoniProfile candidat : candidats) {
-            VerificationResult r = verifierCandidat(copy, candidat);
-            if (r.valid()) {
-                return r;
-            }
-            if (profondeur(r.reason()) > profondeur(meilleur.reason())) {
-                meilleur = r;
-            }
-        }
-        return meilleur;
+        return meilleur[0];
     }
 
     private VerificationResult verifierCandidat(PixelImage copy, RoniProfile candidat) {

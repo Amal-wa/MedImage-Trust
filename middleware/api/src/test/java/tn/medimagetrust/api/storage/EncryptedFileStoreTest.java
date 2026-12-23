@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -82,6 +83,34 @@ class EncryptedFileStoreTest {
             assertFalse(raw.contains(clear));
         }
         assertNotEquals(id, store(root).store(crypto, 1, DATA), "deux enregistrements, deux noms");
+    }
+
+    @Test
+    @DisplayName("Contenu écrit en flux : relu à l'identique, empreinte du clair rendue ; producteur en échec : aucun reste")
+    void streamed() throws Exception {
+        EncryptedFileStore store = store(root);
+        EncryptedFileStore.Stored stored = store.store(crypto, 1, out -> {
+            out.write(DATA[0]);
+            out.write(DATA, 1, DATA.length - 1);
+        });
+        assertArrayEquals(DATA, store.read(crypto, 1, stored.id()));
+        assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(DATA), stored.sha256());
+
+        assertThrows(IllegalStateException.class, () -> store.store(crypto, 1, out -> {
+            out.write(DATA);
+            throw new IOException("synthétique");
+        }));
+        assertThrows(IllegalArgumentException.class, () -> store.store(crypto, 1, out -> {
+            out.write(DATA);
+            throw new IllegalArgumentException("synthétique");
+        }));
+        assertThrows(IllegalArgumentException.class, () -> store.store(crypto, 1, out -> {
+            byte[] block = new byte[1024 * 1024];
+            for (int i = 0; i <= EncryptedFileStore.MAX_DATA_BYTES / block.length; i++) {
+                out.write(block);
+            }
+        }), "taille maximale tenue aussi en flux");
+        assertEquals(1, files().size(), "ni fichier partiel ni temporaire");
     }
 
     @Test

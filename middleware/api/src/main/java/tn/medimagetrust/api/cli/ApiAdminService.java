@@ -93,6 +93,20 @@ final class ApiAdminService {
                 out.println(required ? "Validation par une deuxième personne exigée."
                         : "Validation par une deuxième personne non exigée.");
             }
+            case BURNED_IN -> {
+                boolean allowed = o.on("--active");
+                write(o.uuid("--tenant"), EventType.ROLE_CHANGE, "policy_burned_in_" + o.text("--active"),
+                        r -> r.saveBurnedIn(o.uuid("--tenant"), allowed));
+                out.println(allowed ? "Copie non marquée d'une image à texte incrusté autorisée, avec un motif."
+                        : "Copie non marquée d'une image à texte incrusté interdite.");
+            }
+            case UNMARKED_COPIES -> {
+                boolean accepted = o.on("--accept");
+                write(o.uuid("--tenant"), EventType.ROLE_CHANGE, "policy_unmarked_accept_" + o.text("--accept"),
+                        r -> r.saveRejectUnmarked(o.uuid("--tenant"), !accepted));
+                out.println(accepted ? "Copies non marquées acceptées à la réception."
+                        : "Copies non marquées refusées à la réception.");
+            }
             case EXCHANGE -> exchange(o);
             case RECIPIENT_ADD -> addRecipient(o);
             case RECIPIENT_SET -> {

@@ -8,7 +8,8 @@
 #             KEK et répertoire de données d'api, sites ;
 #   keys    : clés symétrique et HMAC du magasin d'iam (migrate_iam_keys, base déjà migrée) ;
 #   start   : démarrage, puis toute la configuration jboss-cli (configure_wildfly dev) ;
-#   check-load : après les scénarios (envois de taille maximale) : pic du tas, aucune mémoire épuisée ;
+#   check-load : après les scénarios (envois de taille maximale) : pic du tas sous 75 % du maximum, mémoire de
+#             WildFly, aucune mémoire épuisée ;
 #   check-api : KEK vues par Elytron, tas explicite, répertoire de données (après tools.sh keys) ;
 #   publish : WAR d'api et d'iam, PWA (frontend/dist), liste des établissements (entrée standard), réglages web,
 #             rechargement.
@@ -89,7 +90,19 @@ case "${1:-}" in
         peak="$(jboss_cli "$HOME_WF" --command="/core-service=platform-mbean/type=memory-pool/name=G1_Old_Gen:read-attribute(name=peak-usage)")"
         used="$(sed -n 's/.*"used" => \([0-9]*\)L.*/\1/p' <<<"$peak")"
         [[ "$used" =~ ^[0-9]+$ ]] || die "pic du tas illisible"
-        log "pic du tas (ancienne génération) : $((used / 1048576)) Mio"
+        heap="$(jboss_cli "$HOME_WF" --command="/core-service=platform-mbean/type=memory:read-attribute(name=heap-memory-usage)")"
+        max="$(sed -n 's/.*"max" => \([0-9]*\)L.*/\1/p' <<<"$heap")"
+        [[ "$max" =~ ^[1-9][0-9]+$ ]] || die "taille maximale du tas illisible"
+        log "pic du tas (ancienne génération) : $((used / 1048576)) Mio sur $((max / 1048576)) ($((used * 100 / max)) %)"
+        # Mémoire résidente maximale du serveur : tas, métaespace, piles, tampons directs.
+        for status in /proc/[0-9]*/status; do
+            if grep -qa 'jboss-modules.jar' "${status%status}cmdline" 2> /dev/null \
+                && grep -qa 'org.jboss.as.standalone' "${status%status}cmdline" 2> /dev/null; then
+                log "mémoire résidente maximale de WildFly : $(($(sed -n 's/^VmHWM:[^0-9]*\([0-9]*\) kB/\1/p' "$status") / 1024)) Mio"
+            fi
+        done
+        # Marge pour un pic plus haut qu'au banc : au-delà, une place de plus dans une file épuiserait le tas.
+        ((used * 100 < max * 75)) || die "pic du tas au-delà de 75 % du maximum"
         ! grep -Eq 'java\.lang\.OutOfMemoryError|Terminating due to' "${MIT_BASE}/logs/console.log" || die "mémoire épuisée pendant la charge"
         # Un fichier chiffré par image enregistrée, aucun fichier temporaire restant.
         [[ -z "$(find "$MIT_DATA_DIR" -type f -name '*.part' -print -quit)" ]] || die "fichier temporaire restant"

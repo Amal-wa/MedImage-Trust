@@ -53,8 +53,12 @@ public final class ApiAdmin {
         POLICY("policy", "Autorise (on) ou interdit (off) l'émission dégradée.", "--tenant", "--degraded"),
         SECOND_PERSON("second-person", "Exige (on) ou non (off) que la RONI soit validée par une autre personne que celle "
                 + "qui a importé l'image.", "--tenant", "--active"),
-        EXCHANGE("exchange", "Autorise ou retire l'émission de --tenant vers --to.", "--tenant", "--to", "--flow",
-                "--active"),
+        BURNED_IN("burned-in", "Autorise (on) ou interdit (off) une copie non marquée d'une image à texte incrusté, avec un "
+                + "motif ; exige aussi policy --degraded on.", "--tenant", "--active"),
+        UNMARKED_COPIES("unmarked-copies", "Accepte (on, par défaut) ou refuse (off) les copies non marquées envoyées à "
+                + "l'établissement.", "--tenant", "--accept"),
+        EXCHANGE("exchange", "Autorise ou retire l'émission de --tenant vers --to ; une copie déjà reçue reste "
+                + "lisible.", "--tenant", "--to", "--flow", "--active"),
         RECIPIENT_ADD("recipient-add", "Ajoute un compte de l'établissement --to à l'annuaire de --tenant.",
                 "--tenant", "--to", "--login", "--flow", "--label", "--institution"),
         RECIPIENT_SET("recipient-set", "Active ou retire un destinataire.", "--tenant", "--id", "--active"),
@@ -103,7 +107,7 @@ public final class ApiAdmin {
             s.append("  ").append(c.word).append("  ").append(String.join(" ", c.options.stream().sorted().toList()))
                     .append("\n      ").append(c.help).append('\n');
         }
-        return s.append("\nValeurs : --tenant, --to, --id, --laboratory : UUID ; --active, --degraded, --token : on ou "
+        return s.append("\nValeurs : --tenant, --to, --id, --laboratory : UUID ; --active, --accept, --degraded, --token : on ou "
                 + "off ;\n--flow : clinique ou recherche ; --label, --institution : libellé pseudonyme, 128 caractères "
                 + "au plus.\nConnexion : --jdbc-url <url> --db-user <compte> --db-password-file <fichier 600>\n"
                 + "Codes de sortie : 0 fait ; 2 usage ; 3 refus.").toString();
@@ -149,7 +153,7 @@ public final class ApiAdmin {
         return switch (name) {
             case "--tenant", "--to" -> TenantIds.parse(value).isPresent();
             case "--id", "--laboratory" -> value.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
-            case "--active", "--degraded", "--token" -> value.equals("on") || value.equals("off");
+            case "--active", "--accept", "--degraded", "--token" -> value.equals("on") || value.equals("off");
             case "--flow" -> value.equals("clinique") || value.equals("recherche");
             case "--capability" -> value.equals("export_recherche") || value.equals("extraction_lien");
             case "--label", "--institution" -> LABEL.matcher(value).matches() && !value.isBlank();

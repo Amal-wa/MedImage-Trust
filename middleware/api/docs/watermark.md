@@ -52,7 +52,7 @@ Ordre des contrôles, en échec fermé :
 
 La signature est vérifiée avec la clé publique du registre (`PublicKeyStatusRegistry`), jamais avec la KEK (SEC-K05).
 Les condensats sont comparés en temps constant (SEC-A04). Une clé révoquée refuse toutes les copies, même celles
-émises avant la révocation.
+émises avant la révocation (exception d'api, par le registre : plus bas).
 
 ### Révocation : refus total (décision de sécurité, écart au dossier v2.6, à reporter dans la v2.7)
 
@@ -73,10 +73,13 @@ la nouvelle clé. Une simple rotation (`EXPIRED` avec `validTo`) n'a pas cet eff
 restent valides (test `kidRetireValidePourUneCopieAnterieureAuRetraitSeulement`). Le refus total est vérifié par
 `kidRevoqueEstRefuseMemeSiLaDateDeWEstAnterieure`.
 
-Prévu en phases 3b et 4b (registre `emission` et table `signing_key` créés par V7 et V8, voir [`schema.md`](schema.md)) :
+**Exception par le registre** (phase 3b, `CopyCheckService.beforeRevocation`, hors de ce package). api accepte une copie
+signée par un kid révoqué si sa date d'inscription au **registre d'émission**, écrite par la base et non par le
+signataire, précède `revokedAt`, et si l'empreinte de W est celle du registre. La date lue dans W ne compte jamais. Voir
+[`controle-copies.md`](controle-copies.md).
 
-- accepter les copies antérieures à la révocation, en comparant `revokedAt` à la date d'émission **enregistrée dans le
-  registre d'émission** (écrite par le serveur, pas par le signataire), jamais à `issuedAt` lu dans W ;
+Prévu en phase 4b (table `signing_key`, voir [`schema.md`](schema.md)) :
+
 - émettre `KEY_REGISTRY_CHANGE` (déjà dans `EventType` et dans le `CHECK` SQL) à chaque écriture du registre des clés
   (ajout, rotation, révocation, CU17). L'outil `ApiAdmin` (`key-new`, `key-restore`) l'émet déjà ; la révocation et
   l'enregistrement d'une clé par la PWA arrivent en phase 4b. Lecture du registre : `PostgresKeyRegistry`.
@@ -96,7 +99,7 @@ condensats fournis ; `verifyCopy` prend une image, cherche le masque, lit W et S
 d'appeler `verifyWatermark`. Les deux noms disent ce que reçoit chaque méthode (une preuve, une copie) ; une
 surcharge `verifyWatermark(PixelImage, int)` mêlerait deux niveaux sous un même nom.
 
-Pour chaque masque de `RoniDetector.candidates(copie, effectiveBits)`, un par un :
+Pour chaque masque de `RoniDetector.anyCandidate(copie, effectiveBits, …)`, un seul en mémoire à la fois :
 
 1. `Partitions.of(candidat)`, puis lecture de W et de S par `LsbChannel.reader(...)` ;
 2. filtre peu coûteux : un W de format invalide écarte le candidat avant tout calcul de condensat ;

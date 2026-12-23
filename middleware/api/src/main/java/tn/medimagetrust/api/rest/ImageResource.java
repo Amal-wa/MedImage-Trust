@@ -20,7 +20,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -33,32 +32,22 @@ import tn.medimagetrust.api.images.ImageService;
 import tn.medimagetrust.api.images.RoniDecision;
 import tn.medimagetrust.api.images.SecondPersonException;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
-import tn.medimagetrust.api.keys.ServiceNotConfiguredException;
-import tn.medimagetrust.api.storage.StoredDicom;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.error.Problems;
-import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.common.security.MedImagePrincipal;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.token.StrictJson;
 import tn.medimagetrust.common.web.NoStore;
-import tn.medimagetrust.dicom.DicomReader;
 import tn.medimagetrust.dicom.DicomRejectedException;
 import tn.medimagetrust.embedding.EmbeddingProfile;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.security.MessageDigest;
 import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@code /api/images} : import, liste, aperçu, masque RONI et décision ({@code frontend/openapi/medimage.yaml}).
@@ -70,12 +59,8 @@ import java.util.regex.Pattern;
 @RolesAllowed({Roles.CLINICIEN, Roles.SPECIALISTE})
 public class ImageResource {
 
-    private static final Pattern REPR_DIGEST = Pattern.compile("sha-256=:([A-Za-z0-9+/]{43}=):");
-    private static final Pattern LENGTH = Pattern.compile("[0-9]{1,18}");
     private static final int MAX_DECISION_BYTES = 1024;
     private static final int UNPROCESSABLE = 422;
-    /** Durée totale de réception d'un fichier : le délai d'envoi de la PWA. */
-    private static final Duration UPLOAD_TIME = Duration.ofSeconds(120);
 
     @Inject
     ImageService images;
@@ -124,41 +109,17 @@ public class ImageResource {
     public Response importerImage(@Context SecurityContext sc, @HeaderParam("Repr-Digest") String reprDigest,
                                   @HeaderParam(HttpHeaders.CONTENT_LENGTH) String length, InputStream body) {
         MedImagePrincipal who = Requests.principal(sc);
-        Matcher announced = REPR_DIGEST.matcher(reprDigest == null ? "" : reprDigest);
-        if (!announced.matches() || length == null || !LENGTH.matcher(length).matches() || body == null) {
-            throw new BadRequestException();
-        }
-        long size = Long.parseLong(length);
-        if (size > DicomReader.MAX_FILE_BYTES) {
-            throw new ClientErrorException(Response.Status.REQUEST_ENTITY_TOO_LARGE);
-        }
-        if (size == 0) {
-            throw new BadRequestException();
-        }
-        byte[] expected = Base64.getDecoder().decode(announced.group(1));
-        ImageRow row;
-        try {
-            images.requireConfigured(who);
-            row = queue.upload(() -> record(who, body, (int) size, expected));
-        } catch (ServiceUnavailableException | ServiceNotConfiguredException e) {
-            // Corps lu et jeté : sinon le serveur coupe la connexion et le client perd souvent la réponse 503.
-            discard(body);
-            throw e;
-        }
+        ImageRow row = Upload.of(reprDigest, length, body, clock).receive(queue, () -> images.requireConfigured(who),
+                file -> record(who, file));
         return Response.status(Response.Status.CREATED).header(HttpHeaders.LOCATION, "/api/images/" + row.id)
                 .entity(detail(row, who).toString()).build();
     }
 
     /** Dans une place d'envoi : lecture du corps, contrôle de l'empreinte, import. */
-    private ImageRow record(MedImagePrincipal who, InputStream body, int size, byte[] expected) {
-        byte[] file = read(body, size);
-        byte[] sha256 = StoredDicom.sha256(file);
-        if (!MessageDigest.isEqual(expected, sha256)) {
-            images.refused(who, "digest_mismatch");
-            throw new ClientErrorException(UNPROCESSABLE);
-        }
+    private ImageRow record(MedImagePrincipal who, Upload.Body body) {
+        Upload.File file = body.read(() -> images.refused(who, "digest_mismatch"));
         try {
-            return images.importImage(who, file, sha256,
+            return images.importImage(who, file.bytes(), file.sha256(),
                     new DicomAuditAdapter(audit(), who.tid(), who.sub(), clock));
         } catch (DicomRejectedException e) {
             throw new ClientErrorException(UNPROCESSABLE);
@@ -237,47 +198,6 @@ public class ImageResource {
             throw new BadRequestException();
         }
         throw new BadRequestException();
-    }
-
-    /**
-     * Exactement {@code size} octets : corps plus court ou plus long que la taille annoncée, refus. Durée totale
-     * bornée : un envoi très lent ne garde pas une des places réservées.
-     */
-    private byte[] read(InputStream in, int size) {
-        try {
-            Instant deadline = clock.instant().plus(UPLOAD_TIME);
-            byte[] file = new byte[size];
-            int done = 0;
-            while (done < size) {
-                int n = in.read(file, done, Math.min(size - done, 64 * 1024));
-                if (n < 0) {
-                    throw new BadRequestException();
-                }
-                done += n;
-                if (clock.instant().isAfter(deadline)) {
-                    throw new ClientErrorException(Response.Status.REQUEST_TIMEOUT);
-                }
-            }
-            if (in.read() == -1) {
-                return file;
-            }
-        } catch (IOException e) {
-            throw new BadRequestException();
-        }
-        throw new BadRequestException();
-    }
-
-    /** Lit et jette le reste du corps, sans le garder en mémoire, dans la même durée totale que {@link #read}. */
-    private void discard(InputStream in) {
-        Instant deadline = clock.instant().plus(UPLOAD_TIME);
-        byte[] buffer = new byte[64 * 1024];
-        try {
-            while (in.read(buffer) >= 0 && clock.instant().isBefore(deadline)) {
-                // rien à garder
-            }
-        } catch (IOException e) {
-            SafeLog.warn("Corps d'un envoi refusé non lu en entier ({0})", e.getClass().getSimpleName());
-        }
     }
 
     // ---------------------------------------------------------------------------------------------- réponses

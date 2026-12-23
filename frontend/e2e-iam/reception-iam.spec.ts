@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { nav } from '../e2e/fixtures'
-import { bearer, call, dicomSynthetique, direct } from './api'
+import { bearer, call, dicomSynthetique, direct, importer, post, session } from './api'
 import { ETAB_2, ETAB_3, account, currentStep, expectSession, sql, submit, totp } from './comptes'
 
 /**
@@ -12,23 +12,6 @@ import { ETAB_2, ETAB_3, account, currentStep, expectSession, sql, submit, totp 
  */
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex')
-
-/** En-têtes des appels directs, avec la session de la page. */
-async function session(page: Page, context: BrowserContext): Promise<Record<string, string>> {
-  const token = await bearer(page)
-  const cookies = await context.cookies('https://api.medimage.localhost')
-  return { Authorization: token, Cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') }
-}
-
-async function importer(headers: Record<string, string>, file: Buffer): Promise<{ id: string; etat: string }> {
-  const digest = `sha-256=:${createHash('sha256').update(file).digest('base64')}:`
-  const r = await direct('POST', '/images', { ...headers, 'Content-Type': 'application/dicom', 'Repr-Digest': digest }, file)
-  expect(r.status).toBe(201)
-  return JSON.parse(r.body.toString('utf8')) as { id: string; etat: string }
-}
-
-const post = (headers: Record<string, string>, path: string, body: unknown) =>
-  direct('POST', path, { ...headers, 'Content-Type': 'application/json' }, Buffer.from(JSON.stringify(body)))
 
 async function emettre(page: Page, bouton: string): Promise<string> {
   const reponse = page.waitForResponse((r) => r.url().endsWith('/api/emissions') && r.request().method() === 'POST')

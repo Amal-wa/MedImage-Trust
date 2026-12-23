@@ -155,6 +155,9 @@ public final class AuditChainFormat {
             case INTEGRITY_FAILURE -> "ORIGINAL_HASH_MISMATCH";
             case SERVICE_NOT_CONFIGURED -> "SERVICE_NOT_CONFIGURED";
             case VERIFICATION -> "VERIFICATION_PERFORMED";
+            case EXTRACTION -> e.outcome() == AuditOutcome.FAILURE ? "EXTRACTION_DENIED" : "EXTRACTION_PERFORMED";
+            case ANALYSIS -> "COPY_ANALYZED";
+            case RESEARCH_EXPORT -> e.outcome() == AuditOutcome.FAILURE ? "RESEARCH_EXPORT_REFUSED" : "RESEARCH_EXPORT";
             case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> "ACCESS_DENIED";
             case SUSPICIOUS_FILE, IMPORT -> e.outcome() == AuditOutcome.FAILURE ? "FILE_REJECTED" : "FILE_IMPORTED";
             case KEY_ROTATION -> "KEY_ROTATION";
@@ -163,13 +166,13 @@ public final class AuditChainFormat {
         };
     }
 
-    /** Résultat de la chaîne : refus d'accès en {@code DENIED}, autres échecs en {@code FAILURE}. */
+    /** Résultat de la chaîne : refus d'accès ou d'extraction du lien en {@code DENIED}, autres échecs en {@code FAILURE}. */
     public static String chainResult(AuditEvent e) {
         if (e.outcome() == AuditOutcome.SUCCESS) {
             return "SUCCESS";
         }
         return switch (e.type()) {
-            case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> "DENIED";
+            case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED, EXTRACTION -> "DENIED";
             default -> "FAILURE";
         };
     }

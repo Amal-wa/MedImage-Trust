@@ -1,6 +1,7 @@
 package tn.medimagetrust.api.data;
 
 import jakarta.data.Limit;
+import jakarta.data.repository.Find;
 import jakarta.data.repository.Insert;
 import jakarta.data.repository.Query;
 import jakarta.data.repository.Repository;
@@ -65,6 +66,45 @@ public interface EmissionRepository {
                 .setParameter("emission", emission).setParameter("corr", correlationId)
                 .setParameter("file", file).setParameter("kid", kid).getSingleResult();
     }
+
+    /**
+     * Après un dépôt refusé par la politique du destinataire (état SQL {@value #REFUSED_BY_RECIPIENT}) : écrit le refus
+     * dans les deux chaînes d'audit et clôt le traitement ({@code deposit_refused}). La base revérifie le refus.
+     */
+    default void refused(UUID job, String correlationId) {
+        session().createNativeQuery("SELECT 1 FROM (SELECT deposit_refused(:job, :corr)) AS refus", Integer.class)
+                .setParameter("job", job).setParameter("corr", correlationId).getSingleResult();
+    }
+
+    /** État SQL d'un dépôt refusé parce que le destinataire n'accepte pas les copies non marquées. */
+    String REFUSED_BY_RECIPIENT = "MT001";
+
+    /**
+     * Copie au registre, quel que soit son émetteur : paramètres techniques seulement.
+     *
+     * @param signingKid absent, comme les suivants, d'une copie non marquée
+     */
+    record Registered(UUID id, Boolean degraded, Instant issuedAt, Integer signingKid, byte[] proofSha256,
+                      Short profileVersion, Short effectiveBits, Short bitsStored, Short pixelRepresentation,
+                      Boolean signedOutput) {
+    }
+
+    /** Copie portant cet identifiant SOP ({@code emission_registry_lookup}), par son condensat exact. */
+    default Optional<Registered> registered(byte[] uidSha256) {
+        return session().createNativeQuery("SELECT id, degraded, issued_at, signing_kid, proof_sha256, profile_version, "
+                        + "effective_bits, bits_stored, pixel_representation, signed_output "
+                        + "FROM emission_registry_lookup(:uid)", Registered.class)
+                .setParameter("uid", uidSha256).addScalar("id", UUID.class).addScalar("degraded", Boolean.class)
+                .addScalar("issued_at", Instant.class).addScalar("signing_kid", Integer.class)
+                .addScalar("proof_sha256", byte[].class).addScalar("profile_version", Short.class)
+                .addScalar("effective_bits", Short.class).addScalar("bits_stored", Short.class)
+                .addScalar("pixel_representation", Short.class).addScalar("signed_output", Boolean.class)
+                .uniqueResultOptional();
+    }
+
+    /** Émission de l'établissement de la session, quel que soit son demandeur. */
+    @Find
+    Optional<EmissionRow> issued(UUID id);
 
     @Query("from Reception where recipientSubject = :subject and receivedAt <= :at "
             + "and (receivedAt < :at or emissionId > :id) order by receivedAt desc, emissionId")

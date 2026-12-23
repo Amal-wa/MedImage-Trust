@@ -14,6 +14,9 @@
 #   tools.sh exchange <tenant émetteur> <tenant destinataire> <identifiant du destinataire>
 #       par ApiAdmin : relation d'échange clinique, destinataire de l'annuaire, mode dégradé autorisé, validation de la
 #       RONI par une deuxième personne exigée chez le destinataire ;
+#   tools.sh research <tenant émetteur> <tenant du laboratoire> <identifiant du chercheur> <identifiant du clinicien>
+#       par ApiAdmin : relation d'échange de recherche, laboratoire de l'annuaire, protocole qui autorise le jeton,
+#       habilitations du clinicien (export de recherche, extraction du lien) ;
 #   tools.sh secrets
 #       JSON des comptes (tenant, identifiant, mot de passe, secret TOTP, codes de secours) sur la sortie standard,
 #       pour run.sh, qui l'écrit hors du dépôt (600). Rien de tout cela n'est commité ni journalisé.
@@ -124,6 +127,19 @@ case "${1:-}" in
         api_admin "" second-person --tenant "$to" --active on
         log "OK : relation d'échange, destinataire et politiques (ApiAdmin)"
         ;;
+    research)
+        from="${2:?tenant émetteur}" to="${3:?tenant du laboratoire}" login="${4:?identifiant}" clinician="${5:?identifiant}"
+        api_admin "" exchange --tenant "$from" --to "$to" --flow recherche --active on
+        api_admin "" recipient-add --tenant "$from" --to "$to" --login "$login" --flow recherche \
+            --label "Laboratoire E2E" --institution "Hopital E2E 2"
+        laboratory="$(tr -d '\r' < "${E2E_DIR}/api-admin.log" | sed -n 's/^Destinataire ajouté : \([0-9a-f-]\{36\}\)$/\1/p')"
+        [[ -n "$laboratory" ]] || die "recipient-add : identifiant du laboratoire introuvable"
+        api_admin "" protocol-add --tenant "$from" --laboratory "$laboratory" --label "Protocole E2E" --token on
+        for capability in export_recherche extraction_lien; do
+            api_admin "" capability --tenant "$from" --login "$clinician" --capability "$capability" --active on
+        done
+        log "OK : laboratoire, protocole et habilitations (ApiAdmin)"
+        ;;
     secrets)
         first=1
         printf '{'
@@ -142,6 +158,6 @@ case "${1:-}" in
         printf '}\n'
         ;;
     *)
-        die "usage : $0 <migrate|account|keys|exchange|secrets>"
+        die "usage : $0 <migrate|account|keys|exchange|research|secrets>"
         ;;
 esac

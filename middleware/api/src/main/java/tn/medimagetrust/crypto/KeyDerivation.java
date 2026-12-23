@@ -16,6 +16,7 @@ import javax.crypto.spec.SecretKeySpec;
  *   <tr><td>K_tok</td><td>{@code MIT-KTOK-v1}</td><td>jeton S</td></tr>
  *   <tr><td>K_F</td><td>{@code MIT-KF-v1}</td><td>fingerprint (HMAC)</td></tr>
  *   <tr><td>K_store</td><td>{@code MIT-KSTORE-v1}</td><td>fichiers au repos</td></tr>
+ *   <tr><td>K_uid</td><td>{@code MIT-KUID-v1}</td><td>pseudonymes des UID des exports de recherche (HMAC)</td></tr>
  *   <tr><td>graine SK</td><td>{@code MIT-SIG-v1}</td><td>clé de signature Ed25519 (W)</td></tr>
  *   <tr><td>graine K_log</td><td>{@code MIT-LOG-v1}</td><td>signature Ed25519 des ancrages du journal</td></tr>
  * </table>
@@ -28,10 +29,13 @@ final class KeyDerivation {
     static final String K_TOK = "MIT-KTOK-v1";
     static final String K_F = "MIT-KF-v1";
     static final String K_STORE = "MIT-KSTORE-v1";
+    static final String K_UID = "MIT-KUID-v1";
     static final String SIG_SEED = "MIT-SIG-v1";
     static final String LOG_SEED = "MIT-LOG-v1";
     /** Sous-clé du jeton S, par émission. */
     static final String S_SUBKEY = "MIT-S-v1";
+    /** Sous-clé des pseudonymes, par protocole de recherche. */
+    static final String UID_SUBKEY = "MIT-UID-v1";
     /** Sous-clé d'un fichier au repos. */
     static final String FILE_SUBKEY = "MIT-FILE-v1";
 
@@ -86,6 +90,10 @@ final class KeyDerivation {
 
     static SecretKey kStore(KeyProvider keys, int kid) {
         return aesKey(fromKek(keys, K_STORE, kid));
+    }
+
+    static SecretKey kUid(KeyProvider keys, int kid) {
+        return aesKey(fromKek(keys, K_UID, kid));
     }
 
     static byte[] signingSeed(KeyProvider keys, int kid) {

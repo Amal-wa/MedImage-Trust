@@ -41,4 +41,4 @@ En plus du rôle, l'export de recherche et l'extraction du lien exigent une habi
 endpoint** : 31 opérations, 6 rôles, sans jeton, rôle inconnu, authentification ancienne, audit en panne. Les
 endpoints pas encore écrits sont représentés par des classes factices de test (`MatrixStubs`), remplacées phase par
 phase. Phase 2 : les six opérations des images. Phase 3a : destinataires, émissions et réception (`EmissionResource`,
-`ReceptionResource`).
+`ReceptionResource`). Phase 3b : protocoles, export de recherche, vérification, extraction, analyse (`CopyCheckResource`).
