@@ -18,6 +18,9 @@ export type ApiErrorKind =
   | 'recipient_limit'
   | 'burned_in_forbidden'
   | 'unmarked_reason_required'
+  | 'login_taken'
+  | 'roles_forbidden'
+  | 'own_account'
   | 'not_configured'
   | 'too_large'
   | 'rejected'
@@ -37,6 +40,9 @@ export const GENERIC_MESSAGES: Record<ApiErrorKind, string> = {
   recipient_limit: 'Cette image a déjà le nombre maximal de destinataires.',
   burned_in_forbidden: 'Votre établissement interdit l’émission d’une image qui contient du texte incrusté.',
   unmarked_reason_required: 'Un texte est incrusté dans cette image : indiquez la raison de l’émission.',
+  login_taken: 'Cet identifiant est déjà pris dans votre établissement.',
+  roles_forbidden: 'Un administrateur ne peut avoir aucun autre rôle.',
+  own_account: 'Vous ne pouvez pas modifier votre propre compte.',
   not_configured: 'Service non configuré : une clé de chiffrement manque. Prévenez votre administrateur.',
   too_large: 'Le fichier dépasse la taille autorisée.',
   rejected: 'Le fichier ou la demande a été refusé par le serveur.',
@@ -80,6 +86,9 @@ const KIND_BY_TYPE: Record<string, { status: number; kind: ApiErrorKind }> = {
   'urn:medimage:problem:recipient-limit': { status: 409, kind: 'recipient_limit' },
   'urn:medimage:problem:burned-in-forbidden': { status: 409, kind: 'burned_in_forbidden' },
   'urn:medimage:problem:unmarked-reason-required': { status: 409, kind: 'unmarked_reason_required' },
+  'urn:medimage:problem:login-taken': { status: 409, kind: 'login_taken' },
+  'urn:medimage:problem:role-combination-forbidden': { status: 409, kind: 'roles_forbidden' },
+  'urn:medimage:problem:own-account': { status: 409, kind: 'own_account' },
 }
 
 export function kindForProblem(status: number, type: string | undefined): ApiErrorKind {

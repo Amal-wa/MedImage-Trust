@@ -4,7 +4,7 @@
 # Usage : scripts/ci/e2e-iam/run.sh <up|test|down|all>
 #   up   : PostgreSQL 18, WildFly 42 configuré par les fonctions réelles de scripts/lib/common.sh (dev), migrations
 #          Flyway (db-migrate), comptes de test créés par l'outil réel CreateAccount, api, iam et PWA déployés ;
-#   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts : connexion, images, émission), puis
+#   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts : comptes, connexion, images, émission), puis
 #          contrôle du tas après la charge d'images ;
 #   down : arrêt et suppression des conteneurs et des volumes (secrets compris) ;
 #   all  : up, test, down (down même en cas d'échec).
@@ -87,6 +87,7 @@ up() {
     in_tools account e2e-specialiste --tenant "$t2" --login e2e-specialiste --etab E2E-2 --roles specialiste
     in_tools account e2e-chercheur --tenant "$t2" --login e2e-chercheur --etab E2E-2 --roles chercheur
     in_tools account e2e-securite --tenant "$t1" --login e2e-securite --etab E2E-1 --roles responsable_securite
+    in_tools account e2e-admin --tenant "$t1" --login e2e-admin --etab E2E-1 --roles administrateur
     in_tools account e2e-sans-cle --create-tenant "Hopital E2E 3" --login e2e-sans-cle --etab E2E-3 --roles clinicien
     t3="$(tenant_of e2e-sans-cle)"
     [[ -n "$t3" ]] || die "tenant du troisième compte introuvable"

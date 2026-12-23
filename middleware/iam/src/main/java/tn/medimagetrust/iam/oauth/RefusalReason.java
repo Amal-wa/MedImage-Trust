@@ -38,6 +38,13 @@ public enum RefusalReason {
     RECOVERY_ON_PENDING,
     /** Code de secours faux ou déjà utilisé. */
     BAD_RECOVERY,
+    // ----------------------------------------------------------------- activation (/activation)
+    /** Aucun code d'activation ouvert pour ce compte. */
+    NO_ACTIVATION,
+    /** Code d'activation échu (24 heures). */
+    ACTIVATION_EXPIRED,
+    /** Code d'activation faux, mal formé, ou utilisé entre-temps. */
+    BAD_ACTIVATION,
     // ----------------------------------------------------------------- jetons (/oauth/token)
     /** {@code grant_type} absent ou non pris en charge, {@code refresh_token} dans le corps. */
     BAD_GRANT_TYPE,
@@ -69,6 +76,8 @@ public enum RefusalReason {
     REFRESH_EXPIRED,
     /** Famille de jetons déjà révoquée (déconnexion, rejeu). */
     FAMILY_REVOKED,
+    /** Session ouverte avant une désactivation ou une réinitialisation du second facteur : elle n'est plus prolongée. */
+    SESSION_CLOSED,
     /** Compte du code ou du jeton introuvable. */
     UNKNOWN_ACCOUNT;
 

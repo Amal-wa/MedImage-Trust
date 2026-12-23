@@ -182,7 +182,7 @@ public final class AccountAdmin {
         if (account.isEmpty() || !audited(audit, clock, o, account.get(), out)) {
             return Optional.empty();
         }
-        if (!store.setDisabled(o.tenant(), account.get().id(), disabled)) {
+        if (!store.setDisabled(o.tenant(), account.get().id(), disabled, clock.instant())) {
             out.println("Compte introuvable au moment de l'écriture : rien n'est changé.");
             return Optional.empty();
         }
@@ -198,6 +198,11 @@ public final class AccountAdmin {
                                               TotpSecretCipher cipher, PasswordHasher hasher, SecureRandom random,
                                               PrintWriter out) {
         Optional<Account> account = target(store, o, out);
+        if (account.isPresent() && account.get().passwordPhc() == null) {
+            out.println("Compte jamais activé : il n'a pas encore de second facteur. Un administrateur émet un nouveau "
+                    + "code d'activation dans l'application. Rien n'est changé.");
+            return Optional.empty();
+        }
         if (account.isEmpty() || !audited(audit, clock, o, account.get(), out)) {
             return Optional.empty();
         }

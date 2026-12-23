@@ -32,7 +32,9 @@ tn.medimagetrust.iam
 ├── oauth/      OAuthSettings, Pkce, LoginService, TokenIssuer, OAuthService, OAuthError, GrantTokens,
 │               PasetoGrantTokens (codes et jetons de rafraîchissement v4.local), Tenant (« default » de la phase 2,
 │               refusé)
-├── rest/       OAuthResource, LogoutResource, ReauthResource, MfaResource, WellKnownResource, HttpSupport
+├── account/    AccountService (comptes de l'établissement), ActivationService, ActivationCode, Activation
+├── rest/       OAuthResource, LogoutResource, ReauthResource, MfaResource, AccountResource (AdminOnly), ActivationResource,
+│               WellKnownResource, HttpSupport
 ├── web/        NoHttpSessionFilter (aucune session HTTP, aucun cookie JSESSIONID)
 └── cli/        CreateAccount (scripts/iam/create-account.sh, scripts/prod/create-first-admin.sh et add-account.sh ;
                 --tenant ou --create-tenant ; refus précis), AccountAdmin (disable, enable, reset-mfa :
@@ -57,6 +59,8 @@ sur l'hôte d'api ni sur le domaine nu, et api ne répond pas sur l'hôte d'iam 
 | `POST /oauth/revoke` (RFC 7009), `POST /logout` | `@PermitAll`, `Origin` exigée | révoquent le `jti` présenté et la famille de rafraîchissement, effacent les deux cookies, émettent `TOKEN_REVOKED` (chaîne : `LOGOUT`) |
 | `POST /reauth` | `@RolesAllowed` | mot de passe et TOTP ; nouveau jeton, `auth_time` à jour ; l'ancien est révoqué |
 | `POST /mfa/enroll`, `POST /mfa/confirm` | `@RolesAllowed` + `@RequireRecentAuth` | nouveau secret en attente, URI `otpauth://` une fois ; activation après un code juste, 10 codes de secours une fois |
+| `GET`, `POST /admin/comptes`, `PATCH /admin/comptes/{id}`, `POST …/activation`, `POST …/second-facteur` | `administrateur` (tout autre rôle : 404) ; ré-authentification pour toute écriture | comptes de l'établissement, voir « Comptes et activation » ; erreurs `application/problem+json` |
+| `POST /activation/debut`, `POST /activation/fin` | `@PermitAll` | activation par le titulaire, voir « Comptes et activation » |
 | `GET /.well-known/jwks.json` | `@PermitAll` | clés publiées (`JwkSet` de core), `Cache-Control: public, max-age=300` |
 | `GET /.well-known/oauth-authorization-server` | `@PermitAll` | RFC 8414, seulement ce qui est pris en charge |
 
@@ -153,6 +157,38 @@ inconnu). Jamais de mot de passe, de code TOTP, de code de secours ni de jeton.
 écrit au niveau INFO et n'est **pas** audité : sinon n'importe quel client anonyme remplirait la chaîne de la
 plateforme. Un cookie en double reste `BAD_REFRESH`, audité. Tests : `RefusalReasonTest` (réponse identique pour
 chaque raison, un seul Argon2id, raison dans le journal et l'audit seulement).
+
+### Comptes et activation
+
+Le contrat est dans `frontend/openapi/medimage.yaml` (opérations dont le serveur est l'hôte iam) ; `AccountContractTest` compare
+les ressources à ce fichier.
+
+- **Aucun mot de passe donné.** L'administrateur crée un compte (identifiant, rôles). Il reçoit un code d'activation, montré une
+  seule fois : 16 caractères (79 bits), 24 heures, usage unique. La base n'en garde que le condensat Argon2id
+  (`account_activation`, un seul code ouvert par compte ; un nouveau code ferme le précédent).
+- **Activation.** Sur `https://www.<domaine>/activation`, le titulaire donne son établissement, son identifiant et son code. Il reçoit
+  un secret TOTP, choisit son mot de passe, saisit un code TOTP juste, puis reçoit dix codes de secours, une fois. Un mot de passe
+  ou un TOTP refusé (422) ne consomme pas le code.
+- **Second facteur réinitialisé.** Même mécanisme : le secret TOTP et les codes de secours sont retirés, les sessions fermées
+  (`sessions_from`). Le mot de passe ne change pas : le titulaire doit saisir l'actuel. Le code seul ne suffit donc pas.
+- **Refus.** Compte, établissement ou code faux, expiré ou déjà utilisé : même réponse, `400 access_denied`. Raison précise au
+  journal et à l'audit seulement : `NO_ACTIVATION`, `ACTIVATION_EXPIRED`, `BAD_ACTIVATION`. Ralentissement par adresse
+  (`429`, `Retry-After`) et par identifiant (même refus générique : il ne révèle rien).
+- **Règles.** Un administrateur n'a aucun autre rôle (SEC10, contrôlé aussi en base) ; il ne peut pas modifier son propre compte ;
+  le rôle `service` n'est ni affiché ni attribuable. Désactivation : sessions fermées au prochain rafraîchissement ; un jeton
+  d'accès déjà émis vaut 5 minutes au plus.
+- **Audit.** `ROLE_CHANGE`, écrit avant le changement ; audit impossible, rien n'est changé. Ressource : identifiant du compte, puis
+  `.new`, `.a<rôle>`, `.r<rôle>` (`cl`, `sp`, `ch`, `rs`, `ad`), `.off`, `.on`, `.cod` (nouveau code), `.mfa`, `.act` (activé).
+- **Droits en base.** Rôle dédié `iam_account_manager` (V11) : création sans mot de passe, rôles, désactivation, codes. Ni `DELETE`, ni
+  changement d'identifiant ou d'unité, ni lecture des autres établissements. `iam_admin` reste aux outils.
+
+Limites :
+
+- L'administrateur connaît le code qu'il remet : il pourrait activer lui-même un compte **neuf**. Le titulaire le verrait (son code est
+  refusé), et l'événement est au journal. L'alerte au responsable sécurité arrive en phase 4b.
+- Pas de procédure de mot de passe oublié : désactiver le compte, en créer un autre.
+- Pas de QR code : clé à copier, ou lien `otpauth:` sur le même appareil.
+- Un pas TOTP ne sert qu'une fois, même après un changement de secret : attendre le code suivant (30 s au plus).
 
 ### Comptes désactivés
 
@@ -453,11 +489,13 @@ Une seule base, `medimage`, pour api et iam : les tables d'iam portent des clés
 `api/db/migration/V1__audit_log.sql`, `api/db/migration/V2__audit_log_multi_tenant.sql`,
 `iam/db/migration/V3__iam.sql`, `iam/db/migration/V4__iam_stateless.sql`, `iam/db/migration/V5__iam_multi_tenant.sql`,
 `iam/db/migration/V6__iam_account_admin.sql` (colonne `account.disabled`, droits de `iam_admin` pour désactiver un
-compte et renouveler son second facteur).
+compte et renouveler son second facteur), puis `iam/db/migration/V11__iam_account_api.sql` (comptes à activer, codes
+d'activation, droits de `iam_account_manager` ; V7 à V10 sont à api). V11 échoue, sans rien changer, si un compte cumule
+`administrateur` et un autre rôle : retirer ce cumul avant.
 Configuration commune : `middleware/db/flyway.conf` ; règles (migrations immuables, retour arrière) :
 `docs/mise-en-production.md`, section « Base de données ».
 
-Après : `tenant` (registre), `account`, `recovery_code`, `revoked_token` (révocations, usages
+Après : `tenant` (registre), `account`, `account_activation`, `recovery_code`, `revoked_token` (révocations, usages
 uniques, familles), `login_throttle` (compteurs par IP et identifiant inconnu), toutes avec `tenant_id` et la sécurité
 au niveau des lignes (`ENABLE` + `FORCE`), fonction `iam_purge_expired()` (`SECURITY DEFINER`, parcourt les tenants). `auth_code` et `refresh_token` n'existent plus.
 
@@ -476,10 +514,11 @@ d'un ou deux groupes. `roles.conf` est la seule liste ; `scripts/prod/bootstrap-
 | `audit_maint_role` | groupe | maintenance de l'audit (aucun compte de connexion en prod) |
 | `iam_app` | groupe | iam : lecture, mises à jour des seules colonnes de connexion et des compteurs, aucun `DELETE` |
 | `iam_admin` | groupe | création de compte et de tenant, rôles |
+| `iam_account_manager` | groupe | iam : comptes de l'établissement et codes d'activation, sans mot de passe ni `DELETE` |
 | `revocation_reader` | groupe | api : lecture de `revoked_token` |
 | `migration_reader` | groupe | lecture de `flyway_schema_history` (commande `info` hors fenêtre) |
 | `medimage_api` | connexion, WildFly (`MedImageDS`) | `revocation_reader` |
-| `medimage_iam` | connexion, WildFly (`MedImageIamDS`) | `iam_app`, `app_role` |
+| `medimage_iam` | connexion, WildFly (`MedImageIamDS`) | `iam_app`, `iam_account_manager`, `app_role` |
 | `medimage_admin` | connexion, outils seulement | `iam_admin`, `app_role`, `migration_reader` (`CreateAccount`, `MigrateKeyStore`, `iam-rotate-key.sh`, `info` des migrations) |
 
 Tous les comptes de connexion sont `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` ; ils héritent
@@ -589,6 +628,8 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `NoDatabaseAtStartupTest` | base absente : unités construites sans connexion, puis magasin, audit et révocation refusent |
 | `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13, 14, 15 (aucune session HTTP) et 16 (vérificateur de jetons par tenant) d'iam |
 | `CreateAccountTest` | outil de création : `--tenant` inconnu ou suspendu refusé (rien écrit) ; `--create-tenant` crée un tenant actif et le compte dedans (10 codes de secours) ; nom de tenant déjà pris refusé (code 3, rien écrit) ; plateforme refusée ; options exclusives et canoniques ; sans terminal interactif : refus ; `--db-password-file` : fichier vide, illisible ou lisible par le groupe ou les autres refusé, mot de passe jamais dans le message ; sur PostgreSQL (groupe `postgres`, rôle `iam_admin`) : registre réel, plateforme active refusée, nom en double refusé, droits suffisants |
+| `AccountResourceTest`, `ActivationResourceTest`, `ActivationCodeTest` | comptes : rôles, ré-authentification, audit avant changement, refus ; activation : usage unique, expiration, refus identiques, sessions fermées, aucun secret au journal |
+| `AccountContractTest` | ressources et contrat de la PWA : mêmes opérations, chemins, rôles, ré-authentification et champs |
 | `DatabaseRolesTest` (groupe `postgres`) | base préparée comme en prod (owner, `roles.conf`, `PUBLIC` révoqué, Flyway) : les comptes de l'application ne peuvent faire aucun DDL, ni désactiver ou contourner la sécurité au niveau des lignes ; aucun n'a `BYPASSRLS` ni `SUPERUSER` |
 | `FlywayMigrationsTest` (groupe `postgres`) | base vide : toutes les migrations appliquées par l'API Flyway avec la configuration commune ; second `migrate` sans effet ; `validate` et `info` au vert ; `clean` refusé ; migration modifiée après coup : `validate` et `migrate` en échec |
 
@@ -596,7 +637,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 `MEDIMAGE_TEST_PG_URL` ; sans l'un ni l'autre, les tests sont sautés avec un message (et le job CI échoue).
 Le schéma de chaque test est appliqué par l'API Flyway (`PostgresSupport`), avec le compte propriétaire, comme en prod.
 SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh` (Flyway jusqu'à chaque version, puis les tests `001` à
-`003` ; dont `003_iam_multi_tenant_test.sql` :
+`004` ; dont `003_iam_multi_tenant_test.sql` :
 sécurité au niveau des lignes, identifiant unique par tenant, purge par tenant, aucun rôle `BYPASSRLS`).
 
 ## Limites

@@ -94,7 +94,8 @@ class DatabaseRolesTest {
             refused(c, "CREATE TABLE public.intrus (id int)");
             refused(c, "CREATE TEMP TABLE intrus (id int)");
             refused(c, "CREATE FUNCTION public.intrus() RETURNS int LANGUAGE sql AS 'SELECT 1'");
-            for (String table : List.of("account", "audit_log", "tenant", "revoked_token", "login_throttle")) {
+            for (String table : List.of("account", "account_activation", "audit_log", "tenant", "revoked_token",
+                    "login_throttle")) {
                 refused(c, "ALTER TABLE public." + table + " ADD COLUMN intrus int");
                 refused(c, "DROP TABLE public." + table);
             }
@@ -113,7 +114,8 @@ class DatabaseRolesTest {
     @DisplayName("2. Sécurité au niveau des lignes : ni désactivable, ni contournable par row_security = off")
     void rowLevelSecurityStays(String role) throws SQLException {
         try (Connection c = as(role)) {
-            for (String table : List.of("account", "recovery_code", "revoked_token", "login_throttle", "audit_log")) {
+            for (String table : List.of("account", "account_activation", "recovery_code", "revoked_token",
+                    "login_throttle", "audit_log")) {
                 refused(c, "ALTER TABLE public." + table + " DISABLE ROW LEVEL SECURITY");
                 refused(c, "ALTER TABLE public." + table + " NO FORCE ROW LEVEL SECURITY");
             }

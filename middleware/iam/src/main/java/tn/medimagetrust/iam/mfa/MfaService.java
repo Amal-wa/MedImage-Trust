@@ -53,9 +53,14 @@ public final class MfaService {
         this.issuer = Objects.requireNonNull(issuer, "issuer");
     }
 
-    /** Nouveau secret en attente ; URI {@code otpauth://}, ou vide si le compte n'existe plus. */
-    public Optional<String> enroll(UUID tenant, UUID accountId) {
-        Optional<Account> account = store.findAccount(tenant, accountId);
+    /**
+     * Nouveau secret en attente ; URI {@code otpauth://}, ou vide si la session ne vaut plus (compte absent, désactivé,
+     * second facteur réinitialisé) : un second facteur retiré ne se remplace que par un code d'activation.
+     *
+     * @param authTime authentification de la session (jeton vérifié)
+     */
+    public Optional<String> enroll(UUID tenant, UUID accountId, Instant authTime) {
+        Optional<Account> account = store.findAccount(tenant, accountId).filter(a -> a.allowsSession(authTime));
         if (account.isEmpty()) {
             return Optional.empty();
         }
@@ -72,8 +77,8 @@ public final class MfaService {
      * Active le secret en attente si {@code code} est juste (fenêtre ±1 pas, anti-rejeu) ; renvoie les 10 codes de
      * secours neufs, ou vide (code faux, rejoué, aucune attente).
      */
-    public Optional<List<String>> confirm(UUID tenant, UUID accountId, String code) {
-        Optional<Account> account = store.findAccount(tenant, accountId);
+    public Optional<List<String>> confirm(UUID tenant, UUID accountId, Instant authTime, String code) {
+        Optional<Account> account = store.findAccount(tenant, accountId).filter(a -> a.allowsSession(authTime));
         byte[] pending = account.map(Account::totpPendingEnc).orElse(null);
         if (pending == null) {
             return refused(tenant, accountId);

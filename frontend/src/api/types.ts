@@ -185,8 +185,23 @@ export interface Compte {
   id: string
   identifiant: string
   roles: Role[]
-  etab?: string
+  etab: string
   actif: boolean
+  etat: 'a_activer' | 'actif' | 'desactive'
+  /** Échéance du code ouvert d'un compte à activer. */
+  codeExpireLe?: string
+}
+
+export interface PageComptes {
+  comptes: Compte[]
+  suivant?: string
+}
+
+/** Compte et code d'activation à usage unique, rendu une seule fois. */
+export interface CompteEtCode {
+  compte: Compte
+  codeActivation: string
+  expireLe: string
 }
 
 export interface Parametre {

@@ -807,7 +807,7 @@ commit ni push.
 | Le destinataire peut refuser les copies non marquées | `reject_unmarked_copies`, `deposit_reception()`, `COPY_REFUSED` dans les deux chaînes, commande `unmarked-copies` | `EmissionPostgresTest.refusedByRecipient`, SQL `005`, `emission.test.tsx` |
 | Fermeture d'une relation journalisée ; copie reçue lisible | déclencheur `tenant_exchange_closed`, `EXCHANGE_CLOSED` | `EmissionPostgresTest`, SQL `005` |
 | Pic du tas sous 75 % | copie chiffrée au fil de l'écriture, places de calcul partagées, recherche du masque sans copie ; seuil contrôlé par le banc | `CopyMakerTest`, `EncryptedFileStoreTest`, `ProcessingQueueTest`, `RoniDetectorTest`, banc |
-| CU04, RM02, RM05, RM08, SEC-D06 : export de recherche | `EmissionService`, `ResearchHeader` (`MIT-RECH-v1`), habilitation, protocole | `ResearchExportPostgresTest`, `ResearchHeaderTest`, `export.test.tsx`, banc |
+| CU04, RM02, RM05, RM08, SEC-D06 : export de recherche | `EmissionService`, `ResearchHeader` (`MIT-RECH-v1`, remplacé en section 20 par `MIT-RECH-v2`), habilitation, protocole | `ResearchExportPostgresTest`, `ResearchHeaderTest`, `export.test.tsx`, banc |
 | CU06 : vérification, clé révoquée | `CopyCheckService.verify`, `emission_registry_lookup()` | `CopyCheckPostgresTest`, `CopyCheckServiceTest`, SQL `005`, banc |
 | CU05, CUS05 : extraction du lien, refus identiques, alerte A3 | `CopyCheckService.extract` | `CopyCheckPostgresTest.link`, `noLink`, `researchLink`, banc |
 | CU08, RM09, SEC-D04 : personne n'est cité sous le seuil | `CopyCheckService.analyze`, déclencheur `analysis_accusation_check_insert` | `CopyCheckPostgresTest.leak`, `nobodyAccused`, SQL `005`, `analysis.test.tsx`, banc |
@@ -823,8 +823,8 @@ commit ni push.
 | 164 | Moyen | analyse | Après un changement de clé, une comparaison par kid multipliait les chances d'accuser à tort. | Un seul seuil, calculé sur le total des comparaisons. | `CopyCheckPostgresTest.leak` | Corrigé |
 | 165 | Moyen | vérification | Une preuve valide recopiée sous l'identifiant d'une autre copie passait la seule cryptographie. | Émission, clé et empreinte de W comparées au registre. | `CopyCheckPostgresTest.otherIdentifier` | Corrigé |
 | 166 | Faible | contrat | Verdict et rapport « en cours », puis suivi. | Calcul fait pendant l'envoi : le 202 porte le résultat. Le suivi reste. 400, 408, 415 et 503 « non configuré » ajoutés. | `AccessMatrixTest`, `contract.test.ts` | Corrigé |
-| 167 | Faible | en-tête de recherche | Attributs codés gardés sans contrôle de leur valeur ; aucune conformité PS3.15 revendiquée. | Documenté dans `dicom.md`. | `ResearchHeaderTest` | Risque résiduel |
-| 168 | Faible | analyse | Bornes de confiance (1,25 et 2 fois le seuil) choisies ici : le dossier n'en donne pas. | Affichage seulement. | `CopyCheckServiceTest` | À valider |
+| 167 | Faible | en-tête de recherche | Attributs codés gardés sans contrôle de leur valeur ; aucune conformité PS3.15 revendiquée. | Liste d'autorisation stricte, valeurs contrôlées (section 20, constat 178). | `ResearchHeaderTest` | Corrigé |
+| 168 | Faible | analyse | Bornes de confiance (1,25 et 2 fois le seuil) choisies ici : le dossier n'en donne pas. | Affichage seulement, mention « indicatif » dans la PWA, le contrat et la doc. | `CopyCheckServiceTest`, `analysis.test.tsx` | Validé |
 | 169 | Faible | aperçu | Une image refusée par une personne pour `texte_incruste` garde son aperçu dans son établissement. | Il faut voir l'image pour juger ; l'annotation déclarée, elle, bloque l'aperçu. | — | À valider |
 | 170 | Info | outils Java | Sans borne, un outil d'administration pouvait prendre le quart de la VM. | `-Xmx512m`. | banc (migrations) | Corrigé |
 | 171 | Info | journal | Le responsable sécurité trouvera l'identifiant d'une image au journal, servi en phase 4b. | D'ici là, il est affiché sur la page de l'image (clinicien, spécialiste). | `analysis.test.tsx` | Phase 4b |
@@ -890,3 +890,55 @@ variation. Partage de la VM avec PostgreSQL et le système : `docs/mise-en-produ
 | 175 | Moyen | `api/client.ts` | Un 401 reçu pour un ancien jeton fermait la session en cours, même renouvelée. | Seul le refus du jeton courant ferme la session. L'appel échoue dans les deux cas. | `auth.test.ts` | Corrigé |
 | 176 | Faible | `PreviewImage.tsx` | Écran quitté pendant le chargement : l'URL `blob:` de l'aperçu restait jusqu'à la déconnexion, et le masque était encore demandé. | URL révoquée dès l'arrivée de l'image, masque non demandé. | `roni.test.tsx` | Corrigé |
 | 177 | Info | `tests/setup.ts` | Des requêtes passaient d'un test au suivant ; attente d'un élément limitée à 1 s. | Fin des requêtes attendue avant le test suivant ; attente de 5 s. Vérifications inchangées. | suite entière, ordre aléatoire | Corrigé |
+
+## 20. Endpoints métier (`feat/endpoints-metier`), export de recherche revu et phase 4a : comptes, constats 178 à 191
+
+Livré : export de recherche en liste stricte, réponse 202 précisée, confiance « indicatif », comptes sur l'hôte iam avec code d'activation
+à usage unique, migration V11, écrans Administration et Activation. Ni commit ni push.
+
+### 20.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| SEC-D06 : rien d'autre que la lecture de l'image ne sort | `ResearchHeader` (`MIT-RECH-v2`), relecture du fichier produit | `ResearchHeaderTest` (fichiers piégés), `ResearchExportPostgresTest`, banc |
+| CU09 : comptes créés sans mot de passe donné | `AccountService`, `ActivationCode`, table `account_activation` | `AccountResourceTest`, `ActivationCodeTest`, SQL `004`, `admin.test.tsx`, Playwright P6, banc |
+| Activation par le titulaire, usage unique, 24 h | `ActivationService`, `/activation/debut`, `/activation/fin` | `ActivationResourceTest`, `PostgresRepositoriesTest.activationIsSingleUseUnderConcurrency`, `activation.test.tsx`, banc |
+| SEC02 : ré-authentification, second facteur réinitialisé | `@RequireRecentAuth`, `sessions_from`, mot de passe actuel exigé | `AccountResourceTest`, `ActivationResourceTest`, banc |
+| SEC03, SEC10 : rôle interdit, séparation des rôles | `AdminOnlyFilter` (404 et audit), règle `account_admin_exclusive` | `AccountResourceTest`, SQL `004`, `AccountContractTest`, banc |
+| WildFly sans `iam_admin` | rôle `iam_account_manager` (V11) | `DatabaseRolesTest`, `PostgresRepositoriesTest`, SQL `004` |
+
+### 20.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 178 | Élevé | export de recherche | Des attributs gardés n'avaient pas de contrôle de valeur : un nom pouvait sortir dans un champ inattendu. | Liste d'autorisation, valeurs contrôlées, export annulé au moindre écart. | `ResearchHeaderTest` | Corrigé |
+| 179 | Info | `dicom.md` | Options PS3.15. | Aucune option appliquée, aucune conformité revendiquée : écrit tel quel. | — | Documenté |
+| 180 | Moyen | contrat des comptes | L'ancien contrat plaçait les comptes sur api et ne disait pas comment la personne obtenait son mot de passe. | Hôte iam, code d'activation, sept opérations comparées au code. | `AccountContractTest`, `AccessMatrixTest`, `contract.test.ts` | Corrigé |
+| 181 | Moyen | rôles | La PWA n'interdisait que certains cumuls avec l'administrateur. | Administrateur exclusif de tout autre rôle, plus strict que SEC10 : PWA, service, outil et base. V11 échoue si un compte existant cumule. | SQL `004`, `CreateAccountTest`, `admin.test.tsx` | À valider |
+| 182 | Moyen | code d'activation | L'administrateur connaît le code : il pourrait activer lui-même un compte neuf. | Audité ; le titulaire voit son code refusé. Pour un compte existant, le mot de passe actuel est exigé. | `ActivationResourceTest` | Risque résiduel |
+| 183 | Faible | sessions | Après désactivation ou réinitialisation, un jeton d'accès déjà émis reste valable 5 minutes au plus. | Rafraîchissement refusé tout de suite (`sessions_from`). | `ActivationResourceTest`, banc | Accepté |
+| 184 | Faible | mot de passe oublié | Aucune procédure. | Désactiver le compte, en créer un autre. | — | À valider |
+| 185 | Info | second facteur | Un pas TOTP ne sert qu'une fois, même après un changement de secret : un refus 422 est possible pendant 30 s. | Anti-rejeu voulu ; message « attendez le code suivant ». | `ActivationResourceTest` | Accepté |
+| 186 | Info | écran d'activation | Pas de QR code. | Clé à copier et lien `otpauth:` ; aucune bibliothèque ajoutée. | `activation.test.tsx` | Accepté |
+| 187 | Info | écran Administration | L'écran disait que le responsable sécurité était notifié. Rien ne l'envoyait. | Texte retiré ; alerte prévue en phase 4b. | — | Phase 4b |
+| 188 | Info | tests de droits | Un test affirmait que la connexion d'iam ne peut pas désactiver un compte. Elle le peut maintenant, par le rôle dédié. | Assertion remplacée : refus vérifiés pour `iam_app` seul, et pour identifiant, unité, suppression et mot de passe. | `PostgresRepositoriesTest` | À relire |
+| 189 | Élevé | comptes, vrai serveur | `GET /admin/comptes` répondait 503 : WildFly impose des requêtes strictement conformes à Jakarta Persistence et refusait une fonction. Les tests Java n'avaient pas ce réglage. | Réglage déclaré dans les `persistence.xml` d'api et d'iam, dans les tests et dans les outils ; requête corrigée. | `PostgresRepositoriesTest`, `PersistenceXmlTest`, banc | Corrigé |
+| 190 | Moyen | journal d'iam | Un 503 des comptes ne laissait aucune trace. | Types d'exception, endroit et code SQL au journal, jamais les messages. Les autres points d'accès d'iam restent muets. | `FailureOriginTest` | Corrigé en partie |
+| 191 | Info | rafraîchissement | Après une désactivation, la PWA représente son ancien cookie : le journal note `REFRESH_REUSE`, comme pour un vol. | Comportement antérieur, sans effet sur l'accès. À traiter avant l'alerte de la phase 4b. | — | À traiter |
+
+### 20.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 656 (1 sauté, même raison), iam 236 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 71, iam 40, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 173 et 118 contrôles (71 avant) ; 11 migrations, V1 à V10 inchangées |
+| `frontend/` : `lint`, Vitest, deux builds (avec `tsc`) | succès : 177 tests (157 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 19 tests (18 avant) |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 25 scénarios (23 avant) ; pic du tas 56 % |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck, actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
+| CI GitHub, Chromium sous Linux, serveur de production | **non lancés** |
+
+`PasswordHasherTest.dummyCostsTheSame` compare deux durées. Il a échoué une fois (rapport 1,55 pour 1,5) quand les modules tournaient en
+parallèle (`-T 3`). Il passe dans la commande normale. Seuil inchangé.

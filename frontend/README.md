@@ -118,8 +118,9 @@ tests/unit/   Vitest            e2e/   Playwright
 | Vérification | spécialiste, responsable sécurité |
 | Analyse de copie, alertes, journal, clés | responsable sécurité |
 | Administration | administrateur |
+| Activer mon compte (`/activation`) | public, sans session |
 
-L'administrateur n'a aucun écran d'images, de clés ni de journal. Une route interdite au rôle affiche la même
+L'administrateur n'a aucun écran d'images, de clés ni de journal, et aucun autre rôle. Une route interdite au rôle affiche la même
 page qu'une route inexistante. L'affichage n'est qu'un confort : l'autorisation reste vérifiée par le serveur.
 
 ## Décisions
@@ -178,6 +179,10 @@ Flux de première connexion (compte créé par `CreateAccount`, `add-account.sh`
 4. un code de secours est refusé tant que le secret n'est pas confirmé (raison `RECOVERY_ON_PENDING`) ; ensuite, il
    sert une seule fois.
 
+Compte créé dans l'écran Administration : l'administrateur remet un code d'activation (24 heures, une seule fois), montré une fois. Sur
+`/activation`, la personne donne ce code, enregistre la clé TOTP, choisit son mot de passe et note ses codes de secours. Rien n'est
+stocké dans le navigateur. Détails : [`../middleware/iam/docs/iam.md`](../middleware/iam/docs/iam.md), « Comptes et activation ».
+
 ## Écarts avec le contrat, la spécification ou le middleware
 
 Écarts restants. Ceux corrigés après la revue de sécurité de la PR #39 (E2 mot de passe, E3 erreurs de
@@ -207,7 +212,7 @@ format CSV ni contrôle automatique de traçabilité : ce tableau est tenu à la
 | SEC04 | Service worker, stockage, aperçus | `T-SEC04` : `security-headers.test.ts`, `inbox.test.tsx`, `e2e/storage.spec.ts`, `e2e/service-worker.spec.ts` |
 | SEC07 | Messages d'erreur (corrélation) | `T-SEC07` : `errors.test.tsx` |
 | SEC08 | Import, Retry-After | `T-SEC08` : `upload.test.ts`, `errors.test.tsx`, `emission.test.tsx`, `e2e/csp.spec.ts` |
-| SEC10 | Administration ; alertes et journal en lecture | `T-SEC10` : `roles.test.tsx`, `readonly.test.tsx` |
+| SEC10 | Administration ; alertes et journal en lecture | `T-SEC10` : `roles.test.tsx`, `readonly.test.tsx`, `admin.test.tsx`, `activation.test.tsx`, `e2e/p6-comptes.spec.ts` |
 | SEC-D02 | Images (libellés DICOM en texte) | `T-SEC-D02` : `xss.test.tsx`, `e2e/csp.spec.ts` |
 | SEC-D04 | Analyse de copie | `T-SEC-D04` : `analysis.test.tsx`, `e2e/p4-fuite.spec.ts` |
 | SEC-D06 | Export de recherche | `T-SEC-D06` : `export.test.tsx` |

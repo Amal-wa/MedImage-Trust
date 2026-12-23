@@ -92,7 +92,7 @@ export function LeakAnalysis() {
                   <tr>
                     <th scope="col">Destinataire</th>
                     <th scope="col">Score</th>
-                    <th scope="col">Confiance</th>
+                    <th scope="col">Confiance (indicatif)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -105,7 +105,9 @@ export function LeakAnalysis() {
                   ))}
                 </tbody>
               </table>
-              <p>Ce rapport n’est pas une preuve.</p>
+              <p>
+                Le niveau de confiance est indicatif : ce n’est pas une probabilité. Ce rapport n’est pas une preuve.
+              </p>
             </Notice>
           ) : (
             <Notice kind="resultat" title="Attribution impossible ou incertaine" testId="attribution-incertaine">

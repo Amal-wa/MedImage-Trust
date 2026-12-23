@@ -24,6 +24,8 @@ describe('T-SEC-D04 analyse de copie : liste éventuellement vide d’accusés, 
     expect(r.textContent).toContain('31.2')
     expect(r.textContent).toContain('Ce rapport n’est pas une preuve.')
     expect(screen.getByText('Résultat indicatif, pas une preuve')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Confiance (indicatif)' })).toBeInTheDocument()
+    expect(r.textContent).toContain('Le niveau de confiance est indicatif : ce n’est pas une probabilité.')
     expect(screen.getByTestId('sha-serveur')).toBeInTheDocument()
   })
   it('incertain (copie recadrée) : « Attribution impossible ou incertaine », personne n’est désigné', async () => {

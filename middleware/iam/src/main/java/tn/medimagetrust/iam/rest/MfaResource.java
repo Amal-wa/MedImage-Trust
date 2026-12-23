@@ -58,7 +58,7 @@ public class MfaResource {
             return HttpSupport.error(OAuthError.ACCESS_DENIED);
         }
         try {
-            return s.get().mfa().enroll(account.get().tid(), UUID.fromString(account.get().sub()))
+            return s.get().mfa().enroll(account.get().tid(), UUID.fromString(account.get().sub()), account.get().authTime())
                     .map(uri -> HttpSupport.json(200, "{\"otpauth_uri\":\"" + uri + "\"}").build())
                     .orElseGet(() -> HttpSupport.error(OAuthError.ACCESS_DENIED));
         } catch (RuntimeException e) {
@@ -84,7 +84,7 @@ public class MfaResource {
         }
         try {
             Optional<List<String>> codes = s.get().mfa().confirm(account.get().tid(),
-                    UUID.fromString(account.get().sub()), HttpSupport.param(form, "totp"));
+                    UUID.fromString(account.get().sub()), account.get().authTime(), HttpSupport.param(form, "totp"));
             if (codes.isEmpty()) {
                 return HttpSupport.error(OAuthError.ACCESS_DENIED);
             }

@@ -28,6 +28,13 @@ public final class Problems {
     /** URN : nombre maximal de destinataires atteint pour cette image (409). */
     public static final String RECIPIENT_LIMIT = "urn:medimage:problem:recipient-limit";
 
+    /** URN : identifiant de connexion déjà pris dans l'établissement (409). */
+    public static final String LOGIN_TAKEN = "urn:medimage:problem:login-taken";
+    /** URN : cumul de rôles interdit ; un administrateur n'a aucun autre rôle (409). */
+    public static final String ROLE_COMBINATION_FORBIDDEN = "urn:medimage:problem:role-combination-forbidden";
+    /** URN : un administrateur ne modifie pas son propre compte (409). */
+    public static final String OWN_ACCOUNT = "urn:medimage:problem:own-account";
+
     /** Titres propres à un type ; fixes, comme ceux des statuts. */
     private static final Map<String, String> TYPE_TITLES = Map.of(
             SERVICE_NOT_CONFIGURED, "Service non configuré",
@@ -35,7 +42,10 @@ public final class Problems {
             DEGRADED_MODE_FORBIDDEN, "Mode dégradé interdit",
             BURNED_IN_FORBIDDEN, "Copie non marquée interdite pour une image à texte incrusté",
             UNMARKED_REASON_REQUIRED, "Motif exigé pour une copie non marquée",
-            RECIPIENT_LIMIT, "Nombre maximal de destinataires atteint");
+            RECIPIENT_LIMIT, "Nombre maximal de destinataires atteint",
+            LOGIN_TAKEN, "Identifiant déjà pris",
+            ROLE_COMBINATION_FORBIDDEN, "Cumul de rôles interdit",
+            OWN_ACCOUNT, "Modification de son propre compte interdite");
 
     private static final Map<Integer, String> TITLES = Map.ofEntries(
             Map.entry(400, "Requête invalide"),

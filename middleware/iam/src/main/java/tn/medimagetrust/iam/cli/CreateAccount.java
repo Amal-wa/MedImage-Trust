@@ -3,6 +3,7 @@ package tn.medimagetrust.iam.cli;
 import jakarta.persistence.EntityManagerFactory;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.tenant.TenantIds;
+import tn.medimagetrust.iam.account.AccountService;
 import tn.medimagetrust.iam.data.IamPersistence;
 import tn.medimagetrust.iam.keys.KeyStoreSigningKeyProvider;
 import tn.medimagetrust.iam.mfa.RecoveryCodes;
@@ -164,7 +165,7 @@ public final class CreateAccount {
                 ? tenant.isPresent()
                 : tenantText == null && TENANT_NAME.matcher(newTenantName).matches();
         if (url == null || dbUser == null || login == null || etab == null || roles.isEmpty() || !tenantChoice
-                || !Roles.ALL.containsAll(roles) || args.length % 2 != 0
+                || !Roles.ALL.containsAll(roles) || !AccountService.compatible(roles) || args.length % 2 != 0
                 || (dbPasswordFile != null && dbPasswordFile.isBlank()) || !LOGIN.matcher(login).matches()
                 || !ETAB.matcher(etab).matches()) {
             return Optional.empty();
@@ -216,6 +217,9 @@ public final class CreateAccount {
             if (!Roles.ALL.contains(role)) {
                 out.add("Rôle inconnu : « " + role + " » ; rôles permis : " + String.join(", ", Roles.ALL) + ".");
             }
+        }
+        if (!AccountService.compatible(roles)) {
+            out.add("Rôles refusés : un administrateur n'a aucun autre rôle (ni images, ni clés, ni journal).");
         }
         String tenant = v.get("--tenant");
         String newTenant = v.get("--create-tenant");

@@ -9,3 +9,5 @@ playwright-report-iam/
 .env.local
 .env.*.local
 *.local
+# Cache de compilation de TypeScript
+*.tsbuildinfo

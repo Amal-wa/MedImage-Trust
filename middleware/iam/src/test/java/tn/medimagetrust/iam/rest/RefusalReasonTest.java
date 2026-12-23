@@ -112,7 +112,7 @@ class RefusalReasonTest {
                 .getStatus());
         assertEquals(303, authorize(tenant, dave.login(), dave.passwordText(), f.totpNow(dave), null).response()
                 .getStatus());
-        f.store.setDisabled(f.tenant, erin.id(), true);
+        f.store.setDisabled(f.tenant, erin.id(), true, f.clock.instant());
         f.store.saveThrottle(f.tenant, frank.id(), new ThrottlePolicy.State(5, f.clock.instant(), 1,
                 f.clock.instant().plus(Duration.ofMinutes(5))));
         String wrongTotp = "000000".equals(f.totpNow(carol)) ? "111111" : "000000";

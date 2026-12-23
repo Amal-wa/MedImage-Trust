@@ -1,0 +1,61 @@
+import { expect, test } from '@playwright/test'
+import { login, logout, nav, PASSWORD, TENANT, TOTP } from './fixtures'
+
+const CODE = /[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){3}/
+
+test('P6 compte : créé par l’administrateur, activé par son titulaire, puis désactivé (CU09, SEC10)', async ({ page }) => {
+  // Identifiant neuf à chaque essai : le simulateur garde les comptes d'un essai à l'autre.
+  const identifiant = `p6-${Date.now().toString(36)}`
+  const phrase = 'Une phrase synthetique 2026'
+
+  await login(page, 'admin')
+  await nav(page, 'Administration')
+  await page.getByLabel('Identifiant').fill(identifiant)
+  const form = page.getByRole('form', { name: 'Créer un compte' })
+  await form.getByRole('checkbox', { name: 'Clinicien' }).check()
+  await form.getByRole('checkbox', { name: 'Administrateur' }).check()
+  await page.getByRole('button', { name: 'Créer le compte' }).click()
+  await expect(page.getByText('Un administrateur ne peut avoir aucun autre rôle.')).toBeVisible()
+  await form.getByRole('checkbox', { name: 'Administrateur' }).uncheck()
+  await page.getByRole('button', { name: 'Créer le compte' }).click()
+  const code = (await page.getByTestId('code-activation').getByText(CODE).innerText()).trim()
+  await expect(page.getByRole('row', { name: new RegExp(identifiant) })).toContainText('à activer')
+  await logout(page)
+
+  await page.getByRole('link', { name: 'J’ai un code d’activation' }).click()
+  await page.getByLabel('Établissement').selectOption({ label: TENANT.clinicien! })
+  await page.getByLabel('Identifiant').fill(identifiant)
+  await page.getByLabel('Code d’activation').fill(code)
+  await page.getByRole('button', { name: 'Continuer' }).click()
+  await expect(page.getByTestId('secret-totp')).toBeVisible()
+  await page.getByLabel('Code TOTP (6 chiffres)').fill(TOTP)
+  await page.getByLabel('Nouveau mot de passe').fill(phrase)
+  await page.getByLabel('Confirmer le mot de passe').fill(phrase)
+  await page.getByRole('button', { name: 'Activer le compte' }).click()
+  await expect(page.getByTestId('codes-secours').getByRole('listitem')).toHaveCount(10)
+  await page.getByRole('link', { name: 'J’ai noté mes codes, me connecter' }).click()
+
+  const connecter = async (motDePasse: string) => {
+    await page.getByLabel('Établissement').selectOption({ label: TENANT.clinicien! })
+    await page.getByLabel('Identifiant').fill(identifiant)
+    await page.getByLabel('Mot de passe').fill(motDePasse)
+    await page.getByLabel('Code TOTP (6 chiffres)').fill(TOTP)
+    await page.getByRole('button', { name: 'Se connecter' }).click()
+  }
+  await connecter(PASSWORD)
+  await expect(page.getByText('Identification refusée. Vérifiez vos informations et réessayez.')).toBeVisible()
+  await connecter(phrase)
+  await expect(page.getByRole('navigation', { name: 'Navigation principale' })).toBeVisible()
+  await logout(page)
+
+  await login(page, 'admin')
+  await nav(page, 'Administration')
+  const ligne = page.getByRole('row', { name: new RegExp(identifiant) })
+  await ligne.getByRole('button', { name: 'Modifier' }).click()
+  await page.getByRole('checkbox', { name: 'actif', exact: true }).uncheck()
+  await page.getByRole('button', { name: 'Enregistrer' }).first().click()
+  await expect(ligne).toContainText('désactivé')
+  await logout(page)
+  await connecter(phrase)
+  await expect(page.getByText('Identification refusée. Vérifiez vos informations et réessayez.')).toBeVisible()
+})

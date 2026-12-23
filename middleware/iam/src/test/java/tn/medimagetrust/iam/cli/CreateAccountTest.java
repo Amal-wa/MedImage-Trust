@@ -91,6 +91,15 @@ class CreateAccountTest {
     }
 
     @Test
+    @DisplayName("Administrateur avec un autre rôle : refusé avec la raison (SEC10)")
+    void administratorHasNoOtherRole() {
+        String[] a = args("--tenant", UUID.randomUUID().toString());
+        a[java.util.Arrays.asList(a).indexOf(Roles.ADMINISTRATEUR)] = Roles.ADMINISTRATEUR + "," + Roles.CLINICIEN;
+        assertTrue(CreateAccount.options(a).isEmpty());
+        assertTrue(CreateAccount.problems(a).stream().anyMatch(p -> p.contains("un administrateur n'a aucun autre rôle")));
+    }
+
+    @Test
     @DisplayName("--tenant inconnu : compte non créé, message précis")
     void unknownTenantRefused() {
         UUID unknown = UUID.randomUUID();

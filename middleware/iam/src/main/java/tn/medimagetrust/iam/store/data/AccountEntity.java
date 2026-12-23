@@ -36,7 +36,8 @@ public class AccountEntity {
     @Column(name = "login", nullable = false)
     String login;
 
-    @Column(name = "password_phc", nullable = false)
+    /** Nul : compte à activer (V11__iam_account_api.sql). */
+    @Column(name = "password_phc")
     String passwordPhc;
 
     @Column(name = "totp_secret_enc")
@@ -73,6 +74,10 @@ public class AccountEntity {
     /** Compte désactivé par un administrateur (V6__iam_account_admin.sql). */
     @Column(name = "disabled", nullable = false)
     boolean disabled;
+
+    /** Une session authentifiée avant cet instant n'est plus prolongée (V11__iam_account_api.sql). */
+    @Column(name = "sessions_from")
+    Instant sessionsFrom;
 
     /** Pour Jakarta Persistence. */
     protected AccountEntity() {

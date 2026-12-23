@@ -21,6 +21,7 @@ function usedPaths(): string[] {
     const s = readFileSync(f, 'utf8')
     for (const m of s.matchAll(/apiPath`([^`]+)`/g)) out.add((m[1] ?? '').replace(/\$\{[^}]+\}/g, '{}'))
     for (const m of s.matchAll(/(?:apiJson|apiFetch|apiBlob|uploadDicom|useApi|usePages)(?:<[^>]*>)?\(\s*'([^']+)'/g)) out.add(m[1] ?? '')
+    for (const m of s.matchAll(/activationPost\('([^']+)'/g)) out.add(m[1] ?? '')
     for (const m of s.matchAll(/useApi<[^>]*>\(`([^`]+)`\)/g)) out.add((m[1] ?? '').replace(/\$\{[^}]+\}/g, ''))
   }
   return [...out].map((p) => p.split('?')[0] ?? p)
@@ -41,6 +42,17 @@ describe('Contrat : aucun endpoint utilisé par la PWA hors de openapi/medimage.
     for (const m of s.matchAll(/http\.\w+\(u\('([^']+)'\)/g)) {
       expect(contract, `mock hors contrat : ${m[1]}`).toContain((m[1] ?? '').replace(/:[A-Za-z]+/g, '{}'))
     }
+  })
+  it('chemins servis par l’hôte iam : appelés et simulés sur cet hôte, et seulement eux', () => {
+    const hosted = paths.filter((p) => new RegExp(`^ {2}${p.replace(/[{}/]/g, '\\$&')}:\\s*\\r?\\n {4}servers:\\s*\\r?\\n {6}- url: https://iam\\.`, 'm').test(yaml))
+    expect(hosted.map(norm).sort()).toEqual([
+      '/activation/debut', '/activation/fin', '/admin/comptes', '/admin/comptes/{}', '/admin/comptes/{}/activation',
+      '/admin/comptes/{}/second-facteur',
+    ])
+    const s = readFileSync(join(root, 'src/mocks/iamHandlers.ts'), 'utf8')
+    const mocked = [...s.matchAll(/http\.\w+\(`\$\{iamOrigin\}(\/(?:admin|activation)[^`]*)`/g)].map((m) => (m[1] ?? '').replace(/:[A-Za-z]+/g, '{}'))
+    expect([...new Set(mocked)].sort()).toEqual(hosted.map(norm).sort())
+    expect(readFileSync(join(root, 'src/mocks/apiHandlers.ts'), 'utf8')).not.toContain('/admin/comptes')
   })
   it('aucune route vers un original (SEC-F05)', () => {
     expect(paths.join('\n')).not.toMatch(/original/i)

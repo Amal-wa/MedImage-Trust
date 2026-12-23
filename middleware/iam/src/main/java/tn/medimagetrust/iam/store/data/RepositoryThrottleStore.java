@@ -66,7 +66,7 @@ public final class RepositoryThrottleStore implements ThrottleStore {
             return sessions.inTransaction(TenantIds.PLATFORM,
                     (StatelessSession s) -> work.apply(new IamRepository_(s)));
         } catch (RuntimeException e) {
-            throw new RepositoryIamStore.IamStoreException();
+            throw new RepositoryIamStore.IamStoreException(e);
         }
     }
 
@@ -110,7 +110,7 @@ public final class RepositoryThrottleStore implements ThrottleStore {
         try {
             return keyHash(key.get(), scope, value);
         } catch (RuntimeException e) {
-            throw new RepositoryIamStore.IamStoreException();
+            throw new RepositoryIamStore.IamStoreException(e);
         }
     }
 

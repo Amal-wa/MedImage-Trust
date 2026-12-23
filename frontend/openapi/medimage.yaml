@@ -32,7 +32,8 @@ info:
     `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri avec `code`, ou avec
     `error`, `state` et `iss` en cas de refus), `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token
     par cookie `__Host-mit-refresh`), `POST /oauth/revoke` (jeton présenté et cookie de rafraîchissement),
-    `POST /reauth`. Le champ `password` porte le mot de passe tel que saisi, dans le corps du POST, sous TLS (SEC02).
+    `POST /reauth`. Les comptes (`/admin/comptes…`) et l'activation (`/activation/…`) sont décrits plus bas avec leur propre
+    serveur : ils sont servis par l'hôte iam, pas par l'hôte api. Le champ `password` porte le mot de passe tel que saisi, dans le corps du POST, sous TLS (SEC02).
 servers:
   - url: https://api.medimage.localhost/api
     description: développement (scripts/wildfly/dev.properties)
@@ -60,6 +61,8 @@ tags:
     description: CU10 alertes et journal, lecture seule (F12)
   - name: administration
     description: CU09 comptes, rôles, paramètres (F14)
+  - name: activation
+    description: CU09 activation d'un compte par son titulaire (hôte iam)
   - name: clés
     description: CU17 registre des clés publiques (F13)
 
@@ -307,7 +310,9 @@ paths:
             schema: { $ref: '#/components/schemas/DemandeEmission' }
       responses:
         '202':
-          description: émission acceptée, traitement asynchrone
+          description: >-
+            Émission acceptée, traitement asynchrone : le corps donne l'état `en_cours`, pas encore de résultat. Suivi par
+            GET /emissions/{emissionId}.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
@@ -344,9 +349,10 @@ paths:
       description: |
         L'attestation « aucun identifiant incrusté » est obligatoire (RM08, SEC-M05) : sans elle, 422. Image non
         marquable : refus (RM05, SEC-D08). Clinicien « habilité » : contrôle côté serveur (attribut absent du jeton) ;
-        sans habilitation, sans protocole actif ou sans laboratoire autorisé : même 404. L'en-tête de la copie est
-        réécrit par une liste blanche d'attributs, avec des identifiants de remplacement ; le jeton de liaison n'est
-        posé que si le protocole l'autorise (RM02).
+        sans habilitation, sans protocole actif ou sans laboratoire autorisé : même 404. Texte incrusté déclaré ou
+        signalé : refus (409). L'en-tête de la copie est reconstruit par une liste d'autorisation stricte : seulement les
+        attributs nécessaires à la lecture de l'image, UID remplacés, ni date, ni séquence, ni balise privée. Aucune
+        conformité à DICOM PS3.15 n'est revendiquée. Le jeton de liaison n'est posé que si le protocole l'autorise (RM02).
       x-roles: [clinicien]
       x-reauth: true
       requestBody:
@@ -356,7 +362,9 @@ paths:
             schema: { $ref: '#/components/schemas/DemandeExport' }
       responses:
         '202':
-          description: export accepté, traitement asynchrone (suivi par GET /emissions/{emissionId})
+          description: >-
+            Export accepté, traitement asynchrone : le corps donne l'état `en_cours`, pas encore de résultat. Suivi par
+            GET /emissions/{emissionId}.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
@@ -475,7 +483,10 @@ paths:
             schema: { type: string, format: binary, maxLength: 83886080 }
       responses:
         '202':
-          description: vérification faite
+          description: >-
+            Vérification déjà faite : le corps porte le verdict, complet et définitif. Rien ne reste à traiter, aucun suivi
+            n'est nécessaire. Le code 202 est celui de la règle commune des POST de contrôle ; `Location` permet de relire le
+            même résultat plus tard.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
@@ -567,7 +578,10 @@ paths:
             schema: { type: string, format: binary, maxLength: 83886080 }
       responses:
         '202':
-          description: analyse faite (journalisée)
+          description: >-
+            Analyse déjà faite, et journalisée : le corps porte le résultat, complet et définitif. Rien ne reste à traiter,
+            aucun suivi n'est nécessaire. Le code 202 est celui de la règle commune des POST de contrôle ; `Location` permet
+            de relire le même résultat plus tard.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
@@ -680,24 +694,54 @@ paths:
         '429': { $ref: '#/components/responses/Sature' }
 
   /admin/comptes:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
     get:
       tags: [administration]
       operationId: listerComptes
+      summary: Comptes de l'établissement (CU09)
+      description: |
+        Par identifiant de connexion, page par page. `suivant` présent : le redonner dans `curseur` ; absent : dernière page.
+        Les comptes de service n'y figurent pas.
       x-roles: [administrateur]
+      parameters:
+        - name: curseur
+          in: query
+          description: valeur `suivant` de la page précédente ; absent, première page
+          schema: { $ref: '#/components/schemas/IdentifiantCompte' }
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
-          description: comptes de l'établissement
+          description: page de comptes
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Compte' }
+                type: object
+                required: [comptes]
+                properties:
+                  comptes:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: '#/components/schemas/Compte' }
+                  suivant: { $ref: '#/components/schemas/IdentifiantCompte' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '503': { $ref: '#/components/responses/Indisponible' }
     post:
       tags: [administration]
       operationId: creerCompte
-      summary: Créer un compte (CU09) ; mot de passe initial et enrôlement TOTP hors PWA (outil create-account)
+      summary: Créer un compte à activer (CU09)
+      description: |
+        Aucun mot de passe n'est choisi ni généré. La réponse porte un **code d'activation à usage unique**, valable 24 h,
+        montré une seule fois ; le serveur n'en garde que le condensat. L'administrateur le remet au titulaire, qui choisit
+        son mot de passe et enrôle son second facteur (`/activation`). L'unité du compte est celle de l'administrateur.
+        Chaque rôle donné est journalisé (`PRIVILEGE_CHANGE`).
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -707,28 +751,38 @@ paths:
             schema: { $ref: '#/components/schemas/NouveauCompte' }
       responses:
         '201':
-          description: compte créé, changement de privilège notifié au responsable sécurité (SEC10)
+          description: compte créé, à activer
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Compte' }
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409':
-          description: cumul administrateur + responsable sécurité refusé (SEC10), ou identifiant déjà pris
+          description: |
+            - `urn:medimage:problem:role-combination-forbidden` : un administrateur n'a aucun autre rôle (SEC10, MT30) ;
+            - `urn:medimage:problem:login-taken` : identifiant déjà pris dans l'établissement.
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes/{compteId}:
-    parameters:
-      - name: compteId
-        in: path
-        required: true
-        schema: { $ref: '#/components/schemas/Uuid' }
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
     patch:
       tags: [administration]
       operationId: modifierCompte
+      summary: Changer les rôles ou l'état d'un compte
+      description: |
+        Compte désactivé : plus aucune connexion ni prolongation de session, même après une réactivation. Un jeton d'accès
+        déjà émis expire en 5 minutes au plus.
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -738,14 +792,175 @@ paths:
             schema: { $ref: '#/components/schemas/ModificationCompte' }
       responses:
         '200':
-          description: modification appliquée, journalisée et notifiée
+          description: modification appliquée et journalisée
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Compte' }
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
-        '409': { $ref: '#/components/responses/Probleme' }
+        '409':
+          description: |
+            - `urn:medimage:problem:role-combination-forbidden` : cumul interdit ;
+            - `urn:medimage:problem:own-account` : un administrateur ne modifie pas son propre compte ;
+            - `about:blank` : compte modifié entre-temps.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /admin/comptes/{compteId}/activation:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
+    post:
+      tags: [administration]
+      operationId: renouvelerCode
+      summary: Nouveau code pour un compte qui attend son activation ; l'ancien code ne sert plus
+      x-roles: [administrateur]
+      x-reauth: true
+      responses:
+        '200':
+          description: nouveau code, montré une seule fois
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: compte déjà activé ou désactivé (`about:blank`), ou son propre compte (`own-account`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /admin/comptes/{compteId}/second-facteur:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
+    post:
+      tags: [administration]
+      operationId: reinitialiserSecondFacteur
+      summary: Réinitialiser le second facteur d'un compte activé (appareil perdu)
+      description: |
+        Secret TOTP et codes de secours retirés, sessions fermées, code d'activation émis. Le mot de passe est gardé : il sera
+        exigé avec le code. Le code seul ne donne donc pas le compte.
+      x-roles: [administrateur]
+      x-reauth: true
+      responses:
+        '200':
+          description: second facteur retiré ; code montré une seule fois
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: compte jamais activé ou désactivé (`about:blank`), ou son propre compte (`own-account`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /activation/debut:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    post:
+      tags: [activation]
+      operationId: commencerActivation
+      security: []
+      summary: Vérifier un code d'activation et commencer l'enrôlement du second facteur
+      description: |
+        Sans session ; `Origin` de la PWA exigée. Le code reste ouvert : l'étape peut être refaite, seul le dernier secret
+        compte. Erreurs au format d'iam (`{"error": …}`), sans corrélation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DebutActivation' }
+      responses:
+        '200':
+          description: code juste ; secret montré une seule fois
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [otpauthUri, motDePasse]
+                properties:
+                  otpauthUri: { type: string, pattern: '^otpauth://totp/' }
+                  motDePasse:
+                    type: string
+                    enum: [nouveau, actuel]
+                    description: nouveau, à choisir (compte neuf) ; actuel, à saisir (second facteur réinitialisé)
+        '400': { $ref: '#/components/responses/RefusIam' }
+        '403': { $ref: '#/components/responses/RefusIam' }
+        '429': { $ref: '#/components/responses/RalentiIam' }
+        '503': { $ref: '#/components/responses/RalentiIam' }
+
+  /activation/fin:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    post:
+      tags: [activation]
+      operationId: terminerActivation
+      security: []
+      summary: Terminer l'activation ; le code ne sert plus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinActivation' }
+      responses:
+        '200':
+          description: compte activé ; codes de secours montrés une seule fois ; aucune session ouverte
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [codesSecours]
+                properties:
+                  codesSecours:
+                    type: array
+                    minItems: 10
+                    maxItems: 10
+                    items: { type: string }
+        '400': { $ref: '#/components/responses/RefusIam' }
+        '403': { $ref: '#/components/responses/RefusIam' }
+        '422':
+          description: |
+            Code d'activation juste, saisie à corriger ; le code reste ouvert :
+            - `mot_de_passe_refuse`, avec `motif` : nouveau mot de passe refusé par la politique ;
+            - `totp_refuse` : code TOTP faux.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string, enum: [mot_de_passe_refuse, totp_refuse] }
+                  motif: { type: string, enum: [too_short, too_long, common, context_word] }
+        '429': { $ref: '#/components/responses/RalentiIam' }
+        '503': { $ref: '#/components/responses/RalentiIam' }
 
   /admin/parametres:
     get:
@@ -940,11 +1155,31 @@ components:
       name: taille
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    CompteId:
+      name: compteId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
     Page:
       name: page
       in: query
       schema: { type: integer, minimum: 0, default: 0 }
   responses:
+    RefusIam:
+      description: |
+        `access_denied` : même réponse pour un établissement, un identifiant ou un code inconnu, faux, échu, déjà utilisé, un
+        compte désactivé, ou un mot de passe actuel faux ; `invalid_request` : corps mal formé ; 403 : origine refusée.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErreurIam' }
+    RalentiIam:
+      description: trop d'essais depuis cette adresse (429), ou service indisponible (503)
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErreurIam' }
     Probleme:
       description: erreur générique RFC 9457
       content:
@@ -1206,7 +1441,12 @@ components:
         destinataireId: { $ref: '#/components/schemas/Uuid' }
         libelle: { type: string, maxLength: 128 }
         score: { type: number, description: toujours au-dessus du seuil }
-        confiance: { type: string, enum: [elevee, moyenne, faible] }
+        confiance:
+          type: string
+          enum: [elevee, moyenne, faible]
+          description: >-
+            Niveau indicatif, calculé d'après le rapport du score au seuil. Ce n'est ni une probabilité ni une preuve ; la
+            seule règle d'accusation est le seuil.
     Analyse:
       type: object
       required: [id, etat]
@@ -1246,37 +1486,83 @@ components:
         ressource: { type: string, maxLength: 64, description: identifiant opaque }
         resultat: { type: string, enum: [succes, refus, echec] }
         correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+    IdentifiantCompte:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9._-]{2,63}$'
     Compte:
       type: object
-      required: [id, identifiant, roles, actif]
+      required: [id, identifiant, roles, etab, actif, etat]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
-        identifiant: { type: string, pattern: '^[a-z0-9._-]{3,64}$' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
         roles:
           type: array
           items: { $ref: '#/components/schemas/Role' }
         etab: { type: string, maxLength: 32 }
-        actif: { type: boolean }
+        actif: { type: boolean, description: faux si un administrateur a désactivé le compte }
+        etat:
+          type: string
+          enum: [a_activer, actif, desactive]
+          description: a_activer, le titulaire doit encore utiliser un code d'activation
+        codeExpireLe:
+          type: string
+          format: date-time
+          description: échéance du code ouvert d'un compte à activer ; le code lui-même n'est jamais relu
+    CompteEtCode:
+      type: object
+      required: [compte, codeActivation, expireLe]
+      properties:
+        compte: { $ref: '#/components/schemas/Compte' }
+        codeActivation:
+          type: string
+          pattern: '^[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){3}$'
+          description: usage unique, montré une seule fois, jamais journalisé
+        expireLe: { type: string, format: date-time }
     NouveauCompte:
       type: object
       required: [identifiant, roles]
       additionalProperties: false
       properties:
-        identifiant: { type: string, pattern: '^[a-z0-9._-]{3,64}$' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
         roles:
           type: array
           minItems: 1
+          uniqueItems: true
           items: { $ref: '#/components/schemas/Role' }
-        etab: { type: string, maxLength: 32 }
     ModificationCompte:
       type: object
+      minProperties: 1
       additionalProperties: false
       properties:
         roles:
           type: array
           minItems: 1
+          uniqueItems: true
           items: { $ref: '#/components/schemas/Role' }
         actif: { type: boolean }
+    DebutActivation:
+      type: object
+      required: [tenant, identifiant, code]
+      additionalProperties: false
+      properties:
+        tenant: { $ref: '#/components/schemas/Uuid' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
+        code: { type: string, maxLength: 32, description: 'majuscules ou minuscules, tirets et espaces ignorés' }
+    FinActivation:
+      type: object
+      required: [tenant, identifiant, code, motDePasse, totp]
+      additionalProperties: false
+      properties:
+        tenant: { $ref: '#/components/schemas/Uuid' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
+        code: { type: string, maxLength: 32 }
+        motDePasse: { type: string, description: 'tel que saisi, sous TLS ; 12 à 128 caractères pour un nouveau' }
+        totp: { type: string, pattern: '^[0-9]{6}$' }
+    ErreurIam:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
     Parametre:
       type: object
       required: [cle, valeur]

@@ -1,36 +1,40 @@
 package tn.medimagetrust.dicom;
 
 import org.dcm4che3.data.Attributes;
-import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
 import org.dcm4che3.data.VR;
 
-import java.util.HashSet;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
- * Nettoyage de l'en-tête d'un export de recherche (SEC-D06), liste versionnée {@value #VERSION}.
+ * En-tête d'un export de recherche (SEC-D06), liste d'autorisation stricte versionnée {@value #VERSION}.
  *
- * <p>La liste est inspirée de l'annexe E de DICOM PS3.15, sans en revendiquer la conformité. Elle est écrite à l'envers :
- * au lieu d'énumérer ce qui identifie une personne, elle énumère ce qui est gardé. Un attribut absent de la liste, connu
- * ou non, est retiré.</p>
+ * <p>Un fichier neuf est construit : seuls les attributs de {@link #RULES}, nécessaires pour lire l'image, y sont recopiés,
+ * et seulement si leur valeur a le type et la plage attendus. Tout le reste est absent, connu ou non : textes, dates,
+ * paramètres d'acquisition, balises privées, toutes les séquences.</p>
  * <ul>
- *   <li>Gardés : attributs d'interprétation des pixels (SEC-M03) et paramètres techniques d'acquisition, tous numériques
- *       ou codés. Aucun texte libre, aucune date, aucun nom de personne, de lieu ou d'appareil.</li>
- *   <li>Vidés : attributs d'identité que la norme exige présents.</li>
- *   <li>Remplacés : UID d'étude, de série et de repère, par un pseudonyme constant pour un même protocole ; l'UID de
- *       l'instance est tiré au hasard par {@link DicomWriter}.</li>
+ *   <li>Valeur inattendue dans un attribut gardé (un nom dans un champ numérique, par exemple) : export annulé.</li>
+ *   <li>Table de correspondance {@code ModalityLUTSequence} : export annulé. Sans elle, les valeurs changeraient de sens ;
+ *       avec elle, une séquence de données libres sortirait.</li>
+ *   <li>Attributs d'identité et d'étude exigés présents par la norme (type 2) : écrits sans valeur.</li>
+ *   <li>UID d'étude, de série et de repère : pseudonyme constant pour un même protocole ; UID de l'instance tiré au
+ *       hasard par {@link DicomWriter}.</li>
  * </ul>
- * <p>{@link #check} relit le résultat avec la même liste : un attribut en trop, ou un attribut d'identité non vide, bloque
- * l'export.</p>
+ * <p>{@link #check} relit le résultat avec la même liste. Aucune conformité à DICOM PS3.15 n'est revendiquée : voir
+ * {@code middleware/api/docs/dicom.md}.</p>
  */
 public final class ResearchHeader {
 
     /** Version de la liste, écrite dans {@code DeidentificationMethod (0012,0063)}. */
-    public static final String VERSION = "MIT-RECH-v1";
+    public static final String VERSION = "MIT-RECH-v2";
 
-    /** Identifiant restant après le nettoyage : l'export est annulé. Message fixe, sans nom ni valeur d'attribut. */
+    /** En-tête non exportable : l'export est annulé. Message fixe, sans nom ni valeur d'attribut. */
     public static final class ResidualIdentifierException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
@@ -39,158 +43,176 @@ public final class ResearchHeader {
         }
     }
 
-    private static final Set<Integer> KEPT = Set.of(
-            // Objet et acquisition
-            Tag.SOPClassUID, Tag.ImageType, Tag.Modality, Tag.ConversionType, Tag.PresentationIntentType,
-            Tag.BodyPartExamined, Tag.ViewPosition, Tag.Laterality, Tag.ImageLaterality, Tag.PatientPosition,
-            Tag.PatientOrientation, Tag.KVP, Tag.ExposureTime, Tag.XRayTubeCurrent, Tag.Exposure, Tag.ExposureInuAs,
-            Tag.SliceThickness, Tag.SpacingBetweenSlices, Tag.ScanningSequence, Tag.SequenceVariant, Tag.ScanOptions,
-            Tag.MRAcquisitionType, Tag.RepetitionTime, Tag.EchoTime, Tag.InversionTime, Tag.FlipAngle,
-            Tag.MagneticFieldStrength, Tag.BodyPartThickness, Tag.CompressionForce, Tag.GantryDetectorTilt,
-            // Position dans la série
-            Tag.SeriesNumber, Tag.AcquisitionNumber, Tag.InstanceNumber, Tag.ImagePositionPatient,
-            Tag.ImageOrientationPatient, Tag.SliceLocation,
-            // Pixels et leur interprétation (SEC-M03)
-            Tag.SamplesPerPixel, Tag.PhotometricInterpretation, Tag.Rows, Tag.Columns, Tag.NumberOfFrames,
-            Tag.PixelSpacing, Tag.ImagerPixelSpacing, Tag.PixelAspectRatio, Tag.BitsAllocated, Tag.BitsStored, Tag.HighBit,
-            Tag.PixelRepresentation, Tag.PixelPaddingValue, Tag.PixelPaddingRangeLimit, Tag.PixelIntensityRelationship,
-            Tag.PixelIntensityRelationshipSign, Tag.RescaleIntercept, Tag.RescaleSlope, Tag.RescaleType,
-            Tag.WindowCenter, Tag.WindowWidth, Tag.VOILUTFunction, Tag.PresentationLUTShape, Tag.ModalityLUTSequence,
-            Tag.VOILUTSequence, Tag.LossyImageCompression, Tag.LossyImageCompressionRatio);
+    /** Représentation écrite et valeurs permises d'un attribut gardé. */
+    private record Rule(VR vr, Predicate<String[]> values) {
+    }
 
-    /** Dans {@code ModalityLUTSequence} et {@code VOILUTSequence}. */
-    private static final Set<Integer> KEPT_IN_LUT = Set.of(Tag.LUTDescriptor, Tag.LUTData, Tag.ModalityLUTType);
+    private static final Pattern DECIMAL = Pattern.compile("[+-]?[0-9]{1,15}(\\.[0-9]{0,14})?([eE][+-]?[0-9]{1,2})?");
 
-    /** Exigés par la norme (type 2), écrits sans valeur. */
-    private static final Set<Integer> EMPTIED = Set.of(Tag.PatientName, Tag.PatientID, Tag.PatientBirthDate,
-            Tag.PatientSex, Tag.StudyDate, Tag.StudyTime, Tag.StudyID, Tag.AccessionNumber, Tag.ReferringPhysicianName);
+    /** Classes d'objets à une image des modalités acceptées à l'import (CR, DX, MG, CT, MR) et capture secondaire. */
+    private static final Set<String> CLASSES = Set.of("1.2.840.10008.5.1.4.1.1.1", "1.2.840.10008.5.1.4.1.1.1.1",
+            "1.2.840.10008.5.1.4.1.1.1.1.1", "1.2.840.10008.5.1.4.1.1.1.2", "1.2.840.10008.5.1.4.1.1.1.2.1",
+            "1.2.840.10008.5.1.4.1.1.2", "1.2.840.10008.5.1.4.1.1.4", "1.2.840.10008.5.1.4.1.1.7");
+
+    /** Unités définies par PS3.3 C.11.1.1.2 ; toute autre valeur, un texte libre, devient « US », non précisée. */
+    private static final Set<String> UNITS = Set.of("HU", "OD", "US", "MGML", "Z_EFF", "ED", "EDW", "HU_MOD", "PCT");
+
+    private static final Map<Integer, Rule> RULES = Map.ofEntries(
+            Map.entry(Tag.SOPClassUID, code(VR.UI, CLASSES)),
+            Map.entry(Tag.Modality, code(VR.CS, DicomReader.ACCEPTED_MODALITIES)),
+            Map.entry(Tag.SamplesPerPixel, integer(1, 1)),
+            Map.entry(Tag.PhotometricInterpretation, code(VR.CS, Set.of("MONOCHROME1", "MONOCHROME2"))),
+            Map.entry(Tag.Rows, integer(1, 0xFFFF)),
+            Map.entry(Tag.Columns, integer(1, 0xFFFF)),
+            Map.entry(Tag.BitsAllocated, integer(8, 16)),
+            Map.entry(Tag.BitsStored, integer(1, 16)),
+            Map.entry(Tag.HighBit, integer(0, 15)),
+            Map.entry(Tag.PixelRepresentation, integer(0, 1)),
+            Map.entry(Tag.PixelPaddingValue, integer(Short.MIN_VALUE, 0xFFFF)),
+            Map.entry(Tag.PixelPaddingRangeLimit, integer(Short.MIN_VALUE, 0xFFFF)),
+            Map.entry(Tag.PixelSpacing, decimal(2, 2, 1e-6, 100)),
+            Map.entry(Tag.ImagerPixelSpacing, decimal(2, 2, 1e-6, 100)),
+            Map.entry(Tag.PixelAspectRatio, new Rule(VR.IS, v -> v.length == 2 && numbers(v, 1, 0xFFFF)
+                    && Arrays.stream(v).allMatch(s -> s.matches("[0-9]+")))),
+            Map.entry(Tag.RescaleIntercept, decimal(1, 1, -1e5, 1e5)),
+            Map.entry(Tag.RescaleSlope, decimal(1, 1, -1e5, 1e5)),
+            Map.entry(Tag.RescaleType, code(VR.LO, UNITS)),
+            Map.entry(Tag.WindowCenter, decimal(1, 8, -1e5, 1e5)),
+            Map.entry(Tag.WindowWidth, decimal(1, 8, 0, 1e5)),
+            Map.entry(Tag.VOILUTFunction, code(VR.CS, Set.of("LINEAR", "LINEAR_EXACT", "SIGMOID"))),
+            Map.entry(Tag.PresentationLUTShape, code(VR.CS, Set.of("IDENTITY", "INVERSE"))),
+            Map.entry(Tag.LossyImageCompression, code(VR.CS, Set.of("00", "01"))));
+
+    /** Exigés présents par la norme (type 2), écrits sans valeur. */
+    private static final Map<Integer, VR> EMPTIED = Map.of(Tag.PatientName, VR.PN, Tag.PatientID, VR.LO,
+            Tag.PatientBirthDate, VR.DA, Tag.PatientSex, VR.CS, Tag.StudyDate, VR.DA, Tag.StudyTime, VR.TM,
+            Tag.StudyID, VR.SH, Tag.AccessionNumber, VR.SH, Tag.ReferringPhysicianName, VR.PN);
 
     private static final Set<Integer> PSEUDONYMS = Set.of(Tag.StudyInstanceUID, Tag.SeriesInstanceUID,
             Tag.FrameOfReferenceUID);
 
-    /** Unités définies par PS3.3 C.11.1.1.2 ; toute autre valeur, un texte libre, devient « US », non précisée. */
-    private static final Set<String> UNITS = Set.of("HU", "OD", "US", "MGML", "Z_EFF", "ED", "EDW", "HU_MOD", "PCT");
+    /** Écrits par l'export, valeurs fixes. L'image marquée est une image dérivée. */
+    private static final Map<Integer, Rule> CONSTANTS = Map.of(
+            Tag.ImageType, new Rule(VR.CS, v -> Arrays.equals(v, new String[] {"DERIVED", "SECONDARY"})),
+            Tag.PatientIdentityRemoved, code(VR.CS, Set.of("YES")),
+            Tag.DeidentificationMethod, code(VR.LO, Set.of(VERSION)),
+            Tag.LongitudinalTemporalInformationModified, code(VR.CS, Set.of("REMOVED")));
+
+    /** Pixels déclarés identifiants (texte incrusté, visage reconnaissable) : seule la valeur « NO » permet l'export. */
+    private static final int[] IDENTIFYING_PIXELS = {Tag.BurnedInAnnotation, Tag.RecognizableVisualFeatures};
+
+    /** 16 octets en décimal : la forme écrite par {@link DicomWriter#uid}. */
+    private static final Pattern NEW_UID = Pattern.compile("2\\.25\\.(0|[1-9][0-9]{0,38})");
 
     private ResearchHeader() {
     }
 
     /**
-     * En-tête nettoyé et contrôlé.
+     * En-tête neuf, contrôlé.
      *
-     * @param source     copie déjà filtrée par {@link DicomWriter#sanitizedCopy}
+     * @param source     jeu de données d'origine
      * @param pseudonyms 16 octets stables pour un UID d'origine, sans lien calculable avec lui
+     * @throws ResidualIdentifierException valeur inattendue, table de correspondance, ou pixels déclarés identifiants
      */
     static Attributes clean(Attributes source, Function<String, byte[]> pseudonyms) {
+        require(!source.containsValue(Tag.ModalityLUTSequence));
+        for (int tag : IDENTIFYING_PIXELS) {
+            require(!source.containsValue(tag) || "NO".equals(source.getString(tag)));
+        }
         Attributes out = new Attributes(source.bigEndian());
-        for (int tag : KEPT) {
-            VR vr = source.getVR(tag);
-            if (vr == null) {
-                continue;
+        RULES.forEach((tag, rule) -> {
+            if (!source.containsValue(tag)) {
+                return;
             }
-            if (vr == VR.SQ) {
-                tables(source, tag, out);
+            String[] values = values(source, tag);
+            if (tag == Tag.RescaleType && !rule.values().test(values)) {
+                values = new String[] {"US"};
+            }
+            require(rule.values().test(values));
+            if (rule.vr() == VR.US) {
+                int value = Integer.parseInt(values[0]);
+                out.setInt(tag, value < 0 || source.getVR(tag) == VR.SS ? VR.SS : VR.US, value);
             } else {
-                out.setValue(tag, vr, source.getValue(tag));
+                out.setString(tag, rule.vr(), values);
             }
-        }
-        unit(out, Tag.RescaleType);
-        String[] type = out.getStrings(Tag.ImageType);
-        if (type != null && type.length > 3) {
-            out.setString(Tag.ImageType, VR.CS, type[0], type[1], type[2]); // la suite est propre au fabricant
-        }
-        EMPTIED.forEach(tag -> out.setNull(tag, vr(tag)));
+        });
+        EMPTIED.forEach(out::setNull);
         for (int tag : PSEUDONYMS) {
             String uid = source.getString(tag);
             if (uid != null) {
                 out.setString(tag, VR.UI, DicomWriter.uid(pseudonyms.apply(uid)));
             }
         }
+        out.setString(Tag.ImageType, VR.CS, "DERIVED", "SECONDARY");
         out.setString(Tag.PatientIdentityRemoved, VR.CS, "YES");
         out.setString(Tag.DeidentificationMethod, VR.LO, VERSION);
         out.setString(Tag.LongitudinalTemporalInformationModified, VR.CS, "REMOVED");
         return out;
     }
 
-    private static void tables(Attributes source, int tag, Attributes out) {
-        Sequence items = source.getSequence(tag);
-        if (items == null || items.isEmpty()) {
-            return;
-        }
-        Sequence copies = out.newSequence(tag, items.size());
-        for (Attributes item : items) {
-            Attributes copy = new Attributes(item.bigEndian());
-            for (int inner : KEPT_IN_LUT) {
-                if (item.getVR(inner) != null) {
-                    copy.setValue(inner, item.getVR(inner), item.getValue(inner));
-                }
-            }
-            unit(copy, Tag.ModalityLUTType);
-            copies.add(copy);
-        }
-    }
-
-    private static void unit(Attributes ds, int tag) {
-        String value = ds.getString(tag);
-        if (value != null && !UNITS.contains(value)) {
-            ds.setString(tag, VR.LO, "US");
-        }
-    }
-
-    private static VR vr(int tag) {
-        return switch (tag) {
-            case Tag.PatientName, Tag.ReferringPhysicianName -> VR.PN;
-            case Tag.PatientID -> VR.LO;
-            case Tag.PatientBirthDate, Tag.StudyDate -> VR.DA;
-            case Tag.StudyTime -> VR.TM;
-            case Tag.PatientSex -> VR.CS;
-            default -> VR.SH;
-        };
-    }
-
     /**
      * Contrôle d'une copie relue.
      *
-     * @throws ResidualIdentifierException attribut hors de la liste, ou attribut d'identité non vide
+     * @throws ResidualIdentifierException attribut hors de la liste, valeur inattendue ou attribut d'identité non vide
      */
     public static void requireClean(DicomImage copy) {
         check(copy.dataset());
     }
 
     static void check(Attributes ds) {
-        Set<Integer> allowed = new HashSet<>(KEPT);
-        allowed.addAll(EMPTIED);
-        allowed.addAll(PSEUDONYMS);
-        allowed.addAll(Set.of(Tag.SOPInstanceUID, Tag.PatientIdentityRemoved, Tag.DeidentificationMethod,
-                Tag.LongitudinalTemporalInformationModified));
-        only(ds, allowed);
-        for (int tag : EMPTIED) {
-            require(!ds.containsValue(tag));
-        }
-        for (int tag : PSEUDONYMS) {
-            require(!ds.containsValue(tag) || ds.getString(tag).startsWith(DicomWriter.UUID_ROOT));
-        }
-        require("YES".equals(ds.getString(Tag.PatientIdentityRemoved))
-                && VERSION.equals(ds.getString(Tag.DeidentificationMethod)));
-        unitOnly(ds, Tag.RescaleType);
-        for (int tag : new int[] {Tag.ModalityLUTSequence, Tag.VOILUTSequence}) {
-            Sequence items = ds.getSequence(tag);
-            if (items != null) {
-                for (Attributes item : items) {
-                    only(item, KEPT_IN_LUT);
-                    unitOnly(item, Tag.ModalityLUTType);
-                }
+        Map<Integer, Rule> allowed = new HashMap<>(RULES);
+        allowed.putAll(CONSTANTS);
+        PSEUDONYMS.forEach(tag -> allowed.put(tag, newUid()));
+        allowed.put(Tag.SOPInstanceUID, newUid());
+        for (int tag : ds.tags()) {
+            if (EMPTIED.containsKey(tag)) {
+                require(!ds.containsValue(tag));
+            } else {
+                Rule rule = allowed.get(tag);
+                require(rule != null && ds.getVR(tag) != VR.SQ && ds.containsValue(tag)
+                        && rule.values().test(values(ds, tag)));
             }
         }
+        CONSTANTS.keySet().forEach(tag -> require(ds.containsValue(tag)));
     }
 
-    private static void only(Attributes ds, Set<Integer> allowed) {
-        for (int tag : ds.tags()) {
-            require(allowed.contains(tag));
+    private static Rule newUid() {
+        return new Rule(VR.UI, v -> v.length == 1 && NEW_UID.matcher(v[0]).matches());
+    }
+
+    private static Rule code(VR vr, Set<String> permitted) {
+        return new Rule(vr, v -> v.length == 1 && permitted.contains(v[0]));
+    }
+
+    /** Entier binaire sur 16 bits, écrit {@code US} ou {@code SS}. */
+    private static Rule integer(int min, int max) {
+        return new Rule(VR.US, v -> v.length == 1 && v[0].matches("-?[0-9]{1,5}") && numbers(v, min, max));
+    }
+
+    private static Rule decimal(int least, int most, double min, double max) {
+        return new Rule(VR.DS, v -> v.length >= least && v.length <= most && numbers(v, min, max));
+    }
+
+    private static boolean numbers(String[] values, double min, double max) {
+        for (String s : values) {
+            if (s == null || s.length() > 16 || !DECIMAL.matcher(s).matches()) {
+                return false;
+            }
+            double value = Double.parseDouble(s);
+            if (value < min || value > max) {
+                return false;
+            }
         }
+        return true;
     }
 
-    private static void unitOnly(Attributes ds, int tag) {
-        require(!ds.containsValue(tag) || UNITS.contains(ds.getString(tag)));
+    /** Valeurs en texte ; tableau vide pour une séquence ou une valeur illisible. */
+    private static String[] values(Attributes ds, int tag) {
+        if (ds.getVR(tag) == VR.SQ) {
+            return new String[0];
+        }
+        String[] values = ds.getStrings(tag);
+        return values == null ? new String[0] : values;
     }
 
     private static void require(boolean condition) {

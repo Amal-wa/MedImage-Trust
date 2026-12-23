@@ -31,12 +31,29 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@DisplayName("SEC-D06 : en-tête d'un export de recherche, liste MIT-RECH-v1")
+@DisplayName("SEC-D06 : en-tête d'un export de recherche, liste d'autorisation stricte MIT-RECH-v2")
 class ResearchHeaderTest {
 
     /** Présent dans toutes les valeurs identifiantes des fichiers de test. */
     private static final String NEEDLE = "NOMSYNTHETIQUE";
     private static final String DATE = "19700102";
+
+    /** Tout ce que contient un export du fichier de test, hors méta-informations et pixels : rien d'autre ne sort. */
+    private static final Set<Integer> EXPORTED = Set.of(Tag.ImageType, Tag.SOPClassUID, Tag.SOPInstanceUID, Tag.StudyDate,
+            Tag.StudyTime, Tag.AccessionNumber, Tag.Modality, Tag.ReferringPhysicianName, Tag.PatientName, Tag.PatientID,
+            Tag.PatientBirthDate, Tag.PatientSex, Tag.PatientIdentityRemoved, Tag.DeidentificationMethod,
+            Tag.StudyInstanceUID, Tag.SeriesInstanceUID, Tag.StudyID, Tag.FrameOfReferenceUID, Tag.SamplesPerPixel,
+            Tag.PhotometricInterpretation, Tag.Rows, Tag.Columns, Tag.BitsAllocated, Tag.BitsStored, Tag.HighBit,
+            Tag.PixelRepresentation, Tag.WindowCenter, Tag.WindowWidth, Tag.RescaleIntercept, Tag.RescaleSlope,
+            Tag.RescaleType, Tag.LongitudinalTemporalInformationModified);
+
+    private static Set<Integer> tags(Attributes ds) {
+        Set<Integer> tags = new java.util.HashSet<>();
+        for (int tag : ds.tags()) {
+            tags.add(tag);
+        }
+        return tags;
+    }
 
     private static byte[] pseudonym(String context, String uid) {
         try {
@@ -138,9 +155,10 @@ class ResearchHeaderTest {
             assertTrue(ds.contains(tag) && !ds.containsValue(tag), "exigé par la norme, sans valeur");
         }
         assertEquals("YES", ds.getString(Tag.PatientIdentityRemoved));
-        assertEquals("MIT-RECH-v1", ds.getString(Tag.DeidentificationMethod));
+        assertEquals("MIT-RECH-v2", ds.getString(Tag.DeidentificationMethod));
         assertEquals("US", ds.getString(Tag.RescaleType), "texte libre remplacé");
-        assertArrayEquals(new String[] {"ORIGINAL", "PRIMARY", "AXIAL"}, ds.getStrings(Tag.ImageType));
+        assertArrayEquals(new String[] {"DERIVED", "SECONDARY"}, ds.getStrings(Tag.ImageType));
+        assertEquals(EXPORTED, tags(ds));
     }
 
     @Test
@@ -201,12 +219,172 @@ class ResearchHeaderTest {
                     Attributes item = new Attributes();
                     item.setString(Tag.LUTExplanation, VR.LO, NEEDLE);
                     ds.newSequence(Tag.VOILUTSequence, 1).add(item);
-                });
+                },
+                ds -> ds.newSequence(Tag.ModalityLUTSequence, 1).add(new Attributes()),
+                ds -> ds.setString(Tag.StudyInstanceUID, VR.UI, "2.25." + NEEDLE),
+                ds -> ds.setString(Tag.ImageType, VR.CS, "DERIVED", "SECONDARY", NEEDLE),
+                ds -> ds.setString(Tag.KVP, VR.DS, "120"),
+                ds -> ds.setString(Tag.StudyDate, VR.DA, DATE),
+                ds -> ds.setString(Tag.WindowCenter, VR.DS, DATE));
         for (var residue : residues) {
             Attributes ds = ResearchHeader.clean(source, p);
             residue.accept(ds);
             var e = assertThrows(ResearchHeader.ResidualIdentifierException.class, () -> ResearchHeader.check(ds));
             assertFalse(e.getMessage().contains(NEEDLE));
         }
+    }
+
+    /** Séquence imbriquée sur {@code depth} niveaux, un nom, une date et une balise privée à chaque niveau. */
+    private static Attributes trappedItem(int depth) {
+        Attributes item = new Attributes();
+        item.setString(Tag.PersonName, VR.PN, NEEDLE);
+        item.setString(Tag.TextValue, VR.UT, NEEDLE);
+        item.setString(Tag.Date, VR.DA, DATE);
+        item.setString(Tag.DateTime, VR.DT, DATE + "101112");
+        item.setString("CREATEUR", 0x00091001, VR.LO, NEEDLE);
+        if (depth > 1) {
+            item.newSequence(Tag.ContentSequence, 1).add(trappedItem(depth - 1));
+            item.newSequence(Tag.ReferencedImageSequence, 1).add(trappedItem(depth - 1));
+        }
+        return item;
+    }
+
+    private static void assertNothingLeaks(Attributes ds) throws Exception {
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (var out = new org.dcm4che3.io.DicomOutputStream(raw, org.dcm4che3.data.UID.ExplicitVRLittleEndian)) {
+            out.writeDataset(null, ds);
+        }
+        String text = raw.toString(StandardCharsets.ISO_8859_1);
+        assertFalse(text.contains(NEEDLE), "nom");
+        assertFalse(text.contains(DATE) || text.contains("101112") || text.contains("054Y"), "date, heure ou âge");
+        for (int tag : ds.tags()) {
+            assertFalse((tag >>> 16 & 1) == 1, "balise privée");
+            assertFalse(ds.getVR(tag) == VR.SQ, "séquence");
+        }
+    }
+
+    @Test
+    @DisplayName("Piège : tous les attributs du dictionnaire DICOM remplis d'un nom, d'une date ou d'une séquence, rien ne sort")
+    void everyAttributeTrapped() throws Exception {
+        Attributes clean = parse(DicomFixture.of(phantom(1, 12), 16, 0).bytes());
+        Attributes trapped = new Attributes(clean);
+        int traps = 0;
+        for (java.lang.reflect.Field field : Tag.class.getFields()) {
+            if (field.getType() != int.class) {
+                continue; // couples date et heure de dcm4che : leurs deux attributs sont déjà parcourus
+            }
+            int tag = field.getInt(null);
+            int group = tag >>> 16;
+            VR vr = org.dcm4che3.data.ElementDictionary.vrOf(tag, null);
+            // Pixels et groupes de fichier : jamais dans le jeu de données ; attributs gardés : testés un par un plus bas.
+            if (group < 8 || group >= 0x7FE0 || clean.contains(tag) && tag != Tag.Manufacturer
+                    || tag == Tag.ModalityLUTSequence || tag == Tag.BurnedInAnnotation
+                    || tag == Tag.RecognizableVisualFeatures || GUARDED.contains(tag)) {
+                continue;
+            }
+            switch (vr) {
+                case SQ -> trapped.newSequence(tag, 1).add(trappedItem(3));
+                case DA, IS, DS -> trapped.setString(tag, vr, DATE);
+                case DT -> trapped.setString(tag, vr, DATE + "101112");
+                case TM -> trapped.setString(tag, vr, "101112");
+                case AS -> trapped.setString(tag, vr, "054Y");
+                case UI -> trapped.setString(tag, vr, "1.2." + DATE);
+                case OB, OW, UN, OD, OF, OL, OV -> trapped.setBytes(tag, vr, (NEEDLE + NEEDLE.charAt(0) + "X")
+                        .getBytes(StandardCharsets.US_ASCII));
+                case US, SS, UL, SL, FL, FD, AT, SV, UV -> trapped.setBytes(tag, vr,
+                        DATE.getBytes(StandardCharsets.US_ASCII));
+                default -> trapped.setString(tag, vr, NEEDLE);
+            }
+            traps++;
+        }
+        for (int element = 0x1001; element < 0x1040; element++) {
+            trapped.setString("CREATEUR " + NEEDLE, 0x00090000 | element, VR.LO, NEEDLE);
+            trapped.setBytes("AUTRE", 0x00290000 | element, VR.UN, NEEDLE.getBytes(StandardCharsets.US_ASCII));
+        }
+        assertTrue(traps > 3000, "pièges posés : " + traps);
+        Attributes out = ResearchHeader.clean(trapped, u -> pseudonym("p", u));
+        out.setString(Tag.SOPInstanceUID, VR.UI, DicomWriter.newUid());
+        ResearchHeader.check(out);
+        assertNothingLeaks(out);
+        Set<Integer> expected = new java.util.HashSet<>(EXPORTED);
+        expected.remove(Tag.RescaleType); // absent du fichier de base
+        assertEquals(expected, tags(out));
+    }
+
+    /** Attributs gardés absents du fichier de base. */
+    private static final Set<Integer> GUARDED = Set.of(Tag.PixelPaddingValue, Tag.PixelPaddingRangeLimit, Tag.PixelSpacing,
+            Tag.ImagerPixelSpacing, Tag.PixelAspectRatio, Tag.RescaleType, Tag.VOILUTFunction, Tag.PresentationLUTShape,
+            Tag.LossyImageCompression);
+
+    @Test
+    @DisplayName("Piège : nom, date ou trop de valeurs dans un attribut gardé, export annulé ; unité libre remplacée par « US »")
+    void trappedInKeptAttribute() throws Exception {
+        Function<String, byte[]> p = u -> pseudonym("p", u);
+        Attributes source = parse(DicomFixture.of(phantom(1, 12), 16, 0).bytes());
+        List<java.util.function.Consumer<Attributes>> traps = List.of(
+                ds -> ds.setString(Tag.SOPClassUID, VR.UI, "1.2." + DATE),
+                ds -> ds.setString(Tag.Modality, VR.CS, NEEDLE),
+                ds -> ds.setString(Tag.PhotometricInterpretation, VR.CS, NEEDLE),
+                ds -> ds.setString(Tag.PixelSpacing, VR.DS, NEEDLE, "0.5"),
+                ds -> ds.setString(Tag.PixelSpacing, VR.DS, "0.5", DATE),
+                ds -> ds.setString(Tag.PixelSpacing, VR.LO, "0.5", "0.5 " + NEEDLE),
+                ds -> ds.setString(Tag.ImagerPixelSpacing, VR.DS, "0.5"),
+                ds -> ds.setString(Tag.PixelAspectRatio, VR.IS, "1", DATE),
+                ds -> ds.setString(Tag.WindowCenter, VR.DS, DATE),
+                ds -> ds.setString(Tag.WindowWidth, VR.DS, "1", "2", "3", "4", "5", "6", "7", "8", "9"),
+                ds -> ds.setString(Tag.RescaleSlope, VR.LO, NEEDLE),
+                ds -> ds.setString(Tag.RescaleIntercept, VR.DS, DATE),
+                ds -> ds.setString(Tag.VOILUTFunction, VR.CS, NEEDLE),
+                ds -> ds.setString(Tag.PresentationLUTShape, VR.CS, NEEDLE),
+                ds -> ds.setString(Tag.LossyImageCompression, VR.CS, NEEDLE),
+                ds -> ds.setString(Tag.Rows, VR.LO, NEEDLE),
+                ds -> ds.newSequence(Tag.PixelSpacing, 1).add(trappedItem(2)),
+                ds -> ds.newSequence(Tag.ModalityLUTSequence, 1).add(trappedItem(1)));
+        for (int i = 0; i < traps.size(); i++) {
+            Attributes ds = new Attributes(source);
+            traps.get(i).accept(ds);
+            var e = assertThrows(ResearchHeader.ResidualIdentifierException.class, () -> ResearchHeader.clean(ds, p), "piège " + i);
+            assertFalse(e.getMessage().contains(NEEDLE));
+        }
+        Attributes unit = new Attributes(source);
+        unit.setString(Tag.RescaleType, VR.LO, NEEDLE);
+        assertEquals("US", ResearchHeader.clean(unit, p).getString(Tag.RescaleType));
+    }
+
+    @ParameterizedTest(name = "« {0} »")
+    @ValueSource(strings = {"YES", "yes", "Y", "UNKNOWN"})
+    @DisplayName("Texte incrusté ou visage reconnaissable : toute valeur autre que « NO » annule l'export")
+    void identifyingPixels(String value) throws Exception {
+        Attributes source = parse(DicomFixture.of(phantom(1, 12), 16, 0).bytes());
+        for (int tag : new int[] {Tag.BurnedInAnnotation, Tag.RecognizableVisualFeatures}) {
+            Attributes ds = new Attributes(source);
+            ds.setString(tag, VR.CS, value);
+            assertThrows(ResearchHeader.ResidualIdentifierException.class,
+                    () -> ResearchHeader.clean(ds, u -> pseudonym("p", u)));
+            ds.setString(tag, VR.CS, "NO");
+            assertFalse(ResearchHeader.clean(ds, u -> pseudonym("p", u)).contains(tag));
+        }
+    }
+
+    @Test
+    @DisplayName("Fichier piégé complet : préambule, méta-informations, balises privées, séquences imbriquées")
+    void trappedFile() throws Exception {
+        DicomFixture f = identified(phantom(3, 12), 0);
+        byte[] needle = NEEDLE.getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(needle, 0, f.preamble, 0, needle.length);
+        f.str(Tag.KVP, "DS", "120");
+        f.str(Tag.BodyPartExamined, "CS", NEEDLE);
+        f.str(Tag.PatientOrientation, "CS", NEEDLE);
+        f.str(Tag.ScanOptions, "CS", NEEDLE);
+        f.str(Tag.SeriesNumber, "IS", DATE);
+        f.str(Tag.AcquisitionDateTime, "DT", DATE + "101112");
+        f.str(0x00091003, "UN", NEEDLE);
+        byte[] name = f.element(Tag.PersonName, "PN", (NEEDLE + "^X").getBytes(StandardCharsets.US_ASCII), NEEDLE.length() + 2);
+        byte[] nested = f.sequence(Tag.ContentSequence, f.sequence(Tag.ContentSequence, name));
+        f.encoded(Tag.ContentSequence, nested);
+        byte[] file = export(f, 7, "p");
+        String raw = new String(file, StandardCharsets.ISO_8859_1);
+        assertFalse(raw.contains(NEEDLE) || raw.contains(DATE));
+        assertEquals(EXPORTED, tags(parse(file)));
     }
 }

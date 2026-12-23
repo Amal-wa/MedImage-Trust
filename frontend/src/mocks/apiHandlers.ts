@@ -3,7 +3,6 @@ import type {
   Alerte,
   Analyse,
   ClePublique,
-  Compte,
   CopieRecue,
   Destinataire,
   Emission,
@@ -94,7 +93,6 @@ interface Db {
   emissions: Map<string, Emission & { cible: 'emise' | 'emise_degradee' }>
   verifications: Map<string, Verification>
   analyses: Map<string, Analyse>
-  comptes: Compte[]
   parametres: Parametre[]
   cles: ClePublique[]
 }
@@ -113,7 +111,6 @@ export const IDS = {
   copieClinique: '40000000-0000-4000-8000-000000000001',
   copieRecherche: '40000000-0000-4000-8000-000000000002',
   copieHostile: '40000000-0000-4000-8000-000000000003',
-  compteClin: '50000000-0000-4000-8000-000000000001',
 } as const
 
 export const XSS_LABEL = '<script>alert(1)</script>'
@@ -176,11 +173,6 @@ function freshDb(): Db {
     emissions: new Map(),
     verifications: new Map(),
     analyses: new Map(),
-    comptes: [
-      { id: IDS.compteClin, identifiant: 'clinicien', roles: ['clinicien'], etab: 'H1', actif: true },
-      { id: uuid(), identifiant: 'securite', roles: ['responsable_securite'], etab: 'H1', actif: true },
-      { id: uuid(), identifiant: 'admin', roles: ['administrateur'], etab: 'H1', actif: true },
-    ],
     parametres: [
       { cle: 'session.inactivite.minutes', valeur: '15', description: 'Inactivité avant fermeture du rafraîchissement' },
       { cle: 'alerte.a1.seuil', valeur: '5', description: 'Échecs de connexion en 5 min' },
@@ -645,35 +637,6 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.post(u('/journal/verification'), ({ request }) => {
       const g = guard(request, RS, opts)
       return 'response' in g ? g.response : ok({ valide: true, verifieeLe: new Date().toISOString() })
-    }),
-
-    http.get(u('/admin/comptes'), ({ request }) => {
-      const g = guard(request, ADMIN, opts)
-      return 'response' in g ? g.response : ok(db.comptes)
-    }),
-
-    http.post(u('/admin/comptes'), async ({ request }) => {
-      const g = guard(request, ADMIN, opts, true)
-      if ('response' in g) return g.response
-      const b = (await request.json()) as { identifiant?: string; roles?: Role[]; etab?: string }
-      const roles = b.roles ?? []
-      if (roles.includes('administrateur') && roles.includes('responsable_securite')) return problem(409) // SEC10
-      if (!b.identifiant || db.comptes.some((c) => c.identifiant === b.identifiant)) return problem(409)
-      const c: Compte = { id: uuid(), identifiant: b.identifiant, roles, actif: true, ...(b.etab ? { etab: b.etab } : {}) }
-      db.comptes.push(c)
-      return ok(c, 201)
-    }),
-
-    http.patch(u('/admin/comptes/:id'), async ({ request, params }) => {
-      const g = guard(request, ADMIN, opts, true)
-      if ('response' in g) return g.response
-      const c = db.comptes.find((x) => x.id === params.id)
-      if (!c) return notFound()
-      const b = (await request.json()) as { roles?: Role[]; actif?: boolean }
-      if (b.roles?.includes('administrateur') && b.roles.includes('responsable_securite')) return problem(409)
-      if (b.roles) c.roles = b.roles
-      if (typeof b.actif === 'boolean') c.actif = b.actif
-      return ok(c)
     }),
 
     http.get(u('/admin/parametres'), ({ request }) => {

@@ -340,7 +340,7 @@ public final class OAuthService {
             boolean tenantOk = tenantActive(tenant);
             boolean valid = clientOk & !expired & sameClient & sameRedirect & verifierOk & tenantOk & !familyRevoked;
             Optional<Account> account = store.findAccount(tenant, c.sub());
-            boolean accountOk = account.isPresent() && !account.get().disabled();
+            boolean accountOk = account.isPresent() && account.get().allowsSession(c.authTime());
             if (valid & accountOk) {
                 decision = new TokenDecision.FromCode(account.get(), c);
             } else if (!familyRevoked) {
@@ -351,7 +351,7 @@ public final class OAuthService {
             reason = expired ? RefusalReason.CODE_EXPIRED : !sameClient ? RefusalReason.BAD_CLIENT
                     : !sameRedirect ? RefusalReason.REDIRECT_MISMATCH : !verifierOk ? RefusalReason.BAD_VERIFIER
                     : !tenantOk ? RefusalReason.TENANT_SUSPENDED : familyRevoked ? RefusalReason.FAMILY_REVOKED
-                    : account.isEmpty() ? RefusalReason.UNKNOWN_ACCOUNT : RefusalReason.ACCOUNT_DISABLED;
+                    : accountRefusal(account);
         }
         if (!clientOk) {
             decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_CLIENT));
@@ -361,6 +361,13 @@ public final class OAuthService {
             tokenRefused(reason, tenant, opened.map(c -> c.sub().toString()).orElse(null), clientIp);
         }
         return issueTokens(decision, now);
+    }
+
+    /** Raison d'un refus dû au compte : introuvable, désactivé, à activer, ou session fermée. */
+    private static RefusalReason accountRefusal(Optional<Account> account) {
+        return account.isEmpty() ? RefusalReason.UNKNOWN_ACCOUNT
+                : account.get().disabled() ? RefusalReason.ACCOUNT_DISABLED
+                : !account.get().activated() ? RefusalReason.ACCOUNT_PENDING : RefusalReason.SESSION_CLOSED;
     }
 
     /**
@@ -394,7 +401,7 @@ public final class OAuthService {
             boolean tenantOk = tenantActive(tenant);
             boolean valid = clientOk & inTime & sameClient & tenantOk & !familyRevoked;
             Optional<Account> account = store.findAccount(tenant, t.sub());
-            boolean accountOk = account.isPresent() && !account.get().disabled();
+            boolean accountOk = account.isPresent() && account.get().allowsSession(t.authTime());
             if (valid & accountOk) {
                 decision = new TokenDecision.FromRefresh(account.get(), t);
             } else if (!familyRevoked) {
@@ -404,7 +411,7 @@ public final class OAuthService {
             }
             reason = !inTime ? RefusalReason.REFRESH_EXPIRED : !sameClient ? RefusalReason.BAD_CLIENT
                     : !tenantOk ? RefusalReason.TENANT_SUSPENDED : familyRevoked ? RefusalReason.FAMILY_REVOKED
-                    : account.isEmpty() ? RefusalReason.UNKNOWN_ACCOUNT : RefusalReason.ACCOUNT_DISABLED;
+                    : accountRefusal(account);
         }
         if (!clientOk) {
             decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_CLIENT));

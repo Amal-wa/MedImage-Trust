@@ -16,6 +16,8 @@ export interface ApiRequest {
   headers?: Record<string, string>
   timeoutMs?: number
   accept?: string
+  /** Hôte appelé : api (par défaut), ou iam pour les comptes. */
+  host?: 'api' | 'iam'
 }
 
 type Handler = () => void
@@ -35,14 +37,14 @@ export function apiPath(strings: TemplateStringsArray, ...values: string[]): str
 }
 
 /**
- * Appel de l'API (hôte api). Jeton en en-tête Authorization (jamais dans l'URL), cookie d'empreinte par
+ * Appel de l'API (hôte api, ou iam pour les comptes). Jeton en en-tête Authorization (jamais dans l'URL), cookie d'empreinte par
  * credentials: 'include', cache: 'no-store' (SEC04). Les erreurs deviennent des ApiError (SEC07).
  * Aucun rafraîchissement n'est tenté sur 401 : le jeton est rafraîchi avant son expiration par la session ; un 401
  * signifie une session révoquée ou invalide, d'où le retour direct à la connexion, sans boucle.
  */
 export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Response> {
   if (!path.startsWith('/') || path.startsWith('//')) throw new Error('chemin d’API invalide')
-  const { apiOrigin } = getConfig()
+  const { apiOrigin, iamOrigin } = getConfig()
   const headers = new Headers(req.headers)
   headers.set('Accept', req.accept ?? 'application/json, application/problem+json')
   const token = getAccessToken()
@@ -56,7 +58,7 @@ export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Resp
   }
   let res: Response
   try {
-    res = await fetch(`${apiOrigin}/api${path}`, {
+    res = await fetch(req.host === 'iam' ? `${iamOrigin}${path}` : `${apiOrigin}/api${path}`, {
       method: req.method ?? 'GET',
       headers,
       body,

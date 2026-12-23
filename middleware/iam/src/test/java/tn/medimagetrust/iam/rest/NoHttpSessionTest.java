@@ -4,6 +4,8 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import jakarta.json.Json;
+import jakarta.json.JsonObject;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
@@ -29,13 +31,18 @@ import tn.medimagetrust.common.token.AccessTokenClaims;
 import tn.medimagetrust.common.token.AccessTokenVerifier;
 import tn.medimagetrust.common.token.Base64Url;
 import tn.medimagetrust.iam.HealthResource;
+import tn.medimagetrust.iam.mfa.Totp;
 import tn.medimagetrust.iam.oauth.Pkce;
 import tn.medimagetrust.iam.testsupport.IamFixture;
 import tn.medimagetrust.iam.testsupport.TestSupport;
 import tn.medimagetrust.iam.web.NoHttpSessionFilter;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.io.StringReader;
 import java.lang.reflect.Proxy;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -155,7 +162,48 @@ class NoHttpSessionTest {
                 "Origin", IamFixture.ORIGIN)));
         assertFalse(fingerprint.isEmpty());
 
+        accounts(f);
         assertEquals(resourceMethods(), covered, "chaque méthode de ressource d'iam est appelée par ce test");
+    }
+
+    /** Comptes et activation, chemin nominal : créer, renouveler le code, activer, réinitialiser, désactiver. */
+    private void accounts(IamFixture f) {
+        IamFixture.TestAccount admin = f.createAccount("admin-h1", List.of(Roles.ADMINISTRATEUR));
+        SecurityContext sc = new TokenSecurityContext(new MedImagePrincipal(admin.id().toString(), f.tenant,
+                Set.of(Roles.ADMINISTRATEUR), "H1", f.clock.instant(), List.of("pwd", "otp"),
+                UUID.randomUUID().toString()), true);
+        AccountResource accounts = new AccountResource(f.components);
+        ActivationResource activation = new ActivationResource(f.components);
+        String id = json(201, checked("AccountResource#creerCompte", accounts.creerCompte(sc,
+                stream("{\"identifiant\":\"bob-h1\",\"roles\":[\"clinicien\"]}")))).getJsonObject("compte").getString("id");
+        json(200, checked("AccountResource#listerComptes", accounts.listerComptes(sc, null, null)));
+        String code = json(200, checked("AccountResource#renouvelerCode", accounts.renouvelerCode(sc, id)))
+                .getString("codeActivation");
+
+        var claim = Json.createObjectBuilder().add("tenant", f.tenant.toString()).add("identifiant", "bob-h1")
+                .add("code", code).build();
+        byte[] secret = ActivationResourceTest.secret(json(200, checked("ActivationResource#commencerActivation",
+                activation.commencerActivation(TestSupport.headers("Origin", IamFixture.ORIGIN),
+                        guarded("198.51.100.22"), stream(claim.toString())))).getString("otpauthUri"));
+        json(200, checked("ActivationResource#terminerActivation", activation.terminerActivation(
+                TestSupport.headers("Origin", IamFixture.ORIGIN), guarded("198.51.100.22"),
+                stream(Json.createObjectBuilder(claim).add("motDePasse", verifier())
+                        .add("totp", Totp.code(secret, Totp.step(f.clock.instant()))).build().toString()))));
+
+        json(200, checked("AccountResource#reinitialiserSecondFacteur", accounts.reinitialiserSecondFacteur(sc, id)));
+        json(200, checked("AccountResource#modifierCompte", accounts.modifierCompte(sc, id,
+                stream("{\"actif\":false}"))));
+    }
+
+    private static InputStream stream(String body) {
+        return new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static JsonObject json(int status, Response r) {
+        assertEquals(status, r.getStatus(), String.valueOf(r.getEntity()));
+        try (var reader = Json.createReader(new StringReader(String.valueOf(r.getEntity())))) {
+            return reader.readObject();
+        }
     }
 
     /** Toutes les méthodes de ressource REST des classes {@code @Path} d'iam (code de production). */

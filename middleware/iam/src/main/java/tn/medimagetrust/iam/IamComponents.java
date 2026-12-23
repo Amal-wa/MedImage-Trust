@@ -8,6 +8,8 @@ import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.common.security.TokenRevocationList;
 import tn.medimagetrust.common.security.UsedTokenList;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
+import tn.medimagetrust.iam.account.AccountService;
+import tn.medimagetrust.iam.account.ActivationService;
 import tn.medimagetrust.iam.keys.KeyStoreSigningKeyProvider;
 import tn.medimagetrust.iam.keys.SigningKeyProvider;
 import tn.medimagetrust.iam.mfa.MfaService;
@@ -58,7 +60,8 @@ public class IamComponents {
     EntityManagerFactory iamUnit;
 
     /** Services prêts à l'emploi. */
-    public record Services(OAuthService oauth, MfaService mfa, SigningKeyProvider keys, OAuthSettings settings) {
+    public record Services(OAuthService oauth, MfaService mfa, AccountService accounts, ActivationService activation,
+                           SigningKeyProvider keys, OAuthSettings settings) {
     }
 
     private volatile Services services;
@@ -162,7 +165,10 @@ public class IamComponents {
                 d.revocations(), d.used(), d.audit(), d.clock());
         MfaService mfa = new MfaService(d.store(), cipher, d.hasher(), d.audit(), d.clock(), d.random(),
                 d.settings().totpIssuer());
-        return new Services(oauth, mfa, d.keys(), d.settings());
+        AccountService accounts = new AccountService(d.store(), d.hasher(), d.audit(), d.clock(), d.random());
+        ActivationService activation = new ActivationService(d.store(), d.hasher(), cipher, d.throttle(), d.audit(),
+                d.clock(), d.random(), d.settings().totpIssuer());
+        return new Services(oauth, mfa, accounts, activation, d.keys(), d.settings());
     }
 
     /**

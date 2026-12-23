@@ -18,7 +18,8 @@ public final class LocalPersistence {
 
     /**
      * Réglages communs à toutes les unités : dialecte PostgreSQL 18 déclaré, aucune connexion au démarrage (un
-     * déploiement sans base réussit, la première requête échoue), aucune action sur le schéma.
+     * déploiement sans base réussit, la première requête échoue), aucune action sur le schéma, requêtes strictes comme
+     * WildFly les impose (sinon une requête refusée par le serveur passerait dans les tests).
      */
     public static final Map<String, String> PROPERTIES = properties();
 
@@ -33,6 +34,8 @@ public final class LocalPersistence {
         p.put("hibernate.boot.allow_jdbc_metadata_access", "false");
         p.put("jakarta.persistence.schema-generation.database.action", "none");
         p.put("hibernate.hbm2ddl.auto", "none");
+        p.put("hibernate.jpa.compliance", "true");
+        p.put("hibernate.query.jpaql_strict_compliance", "true");
         return Map.copyOf(p);
     }
 

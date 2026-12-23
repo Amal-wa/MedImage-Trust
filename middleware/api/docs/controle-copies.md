@@ -56,9 +56,11 @@ n'a pas accès aux images ; l'identifiant est au journal et sur la page de l'ima
 | `incertain` | personne au-dessus du seuil, ou la preuve W désigne quelqu'un d'autre ; aucun nom, aucun score |
 | `impossible` | aucune copie marquée de cette image, ou copie illisible |
 
-La base refuse aussi un accusé dont le score ne dépasse pas le seuil (RM09). Confiance, selon le rapport du score au seuil :
-`elevee` à partir de 2, `moyenne` à partir de 1,25, `faible` en dessous. Ces deux bornes sont un choix d'affichage, pas une
-probabilité. **Un rapport n'est pas une preuve.**
+La base refuse aussi un accusé dont le score ne dépasse pas le seuil (RM09).
+
+**Niveau de confiance : indicatif.** Il vient du rapport du score au seuil : `elevee` à partir de 2, `moyenne` à partir de 1,25,
+`faible` en dessous. Ces deux bornes sont un choix d'affichage. Ce n'est pas une probabilité, et aucune décision ne doit s'y
+fier. La PWA et le contrat portent la même mention. **Un rapport n'est pas une preuve.**
 
 ## Tests
 

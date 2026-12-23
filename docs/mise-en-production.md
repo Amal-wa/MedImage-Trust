@@ -248,7 +248,7 @@ d'audit, registre des tenants, iam) ; schémas appliqués par **Flyway** au dép
 | Mots de passe d'api et d'iam (`medimage_api`, `medimage_iam`) | magasin d'identifiants Elytron `medimage-db` (`/opt/medimage/iam/db-credentials.cs`), lu par les sources de données | idem |
 | Magasin des KEK (credential store Elytron), son mot de passe masqué, répertoire de données | `/opt/medimage/api` (deploy, 700), `/opt/medimage/data` (deploy, 700) | `scripts/prod/prepare-api.sh` (deploy) |
 | Copie des fichiers chiffrés, sans les KEK | `/var/backups/medimage-files` (deploy, 700), `medimage-files-backup.service` | `bootstrap-postgres.sh` |
-| Schémas (migrations `V1` à `V8`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
+| Schémas (migrations `V1` à `V11`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
 
 Les mots de passe sont tirés sur le serveur (`openssl rand`, 32 octets), jamais affichés, jamais passés en argument,
 et **ne sortent jamais du serveur**. WildFly ne peut pas lire `/etc/medimage` (`InaccessiblePaths` dans le service
@@ -353,7 +353,7 @@ livraison) arrive avec la version et tourne avec le java du serveur. `activate.s
 Une migration en échec arrête tout avant la bascule : la fenêtre est refermée, la version active reste en service,
 la base est inchangée (transaction annulée). Ensuite seulement : bascule, redéploiement, test de fumée (serveur et
 internet), avec les contrôles de base décrits plus bas. Journal attendu : `OK : base à jour, fenêtre de migration
-refermée : 8 migrations appliquées, dernière version V8`. Journal système :
+refermée : 11 migrations appliquées, dernière version V11`. Journal système :
 
 ```bash
 journalctl -t medimage-db-window -t medimage-activate --since today   # ouvertures, fermetures, version, résultat
@@ -397,6 +397,10 @@ Ne jamais copier un secret TOTP (URI `otpauth://`) ou un code de secours ailleur
 d'authentification et un gestionnaire de mots de passe : ni message, ni ticket, ni capture, ni fichier.
 
 ### Comptes : ajouter, désactiver, renouveler le second facteur
+
+**Voie normale** : écran Administration de la PWA. L'administrateur crée le compte et remet un code d'activation (24 heures, une seule
+fois). La personne active son compte sur `https://www.<domaine>/activation`. Détails : `middleware/iam/docs/iam.md`, « Comptes et
+activation ». Les outils ci-dessous servent au premier administrateur, à un administrateur bloqué et au secours.
 
 Sur le serveur, en `deploy`, dans un terminal interactif (les outils refusent de démarrer sans terminal). Chaque
 script vérifie que la base est à jour, puis lance l'outil Java de la version active (`/opt/medimage/current`). Codes
@@ -464,13 +468,13 @@ Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne c
 
 ### Fonctions métier d'api : ordre des étapes
 
-À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V10. L'ordre compte.
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V11. L'ordre compte.
 
 | # | Où | Commande | Si elle manque |
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés | la migration échoue, la base et la version active restent inchangées |
 | 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
-| 3 | poste | déploiement (étape 2) : V7 à V10, puis bascule | — |
+| 3 | poste | déploiement (étape 2) : V7 à V11, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée |
 | 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés en 503 « service non configuré », avec audit et alerte |
 | 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires, protocoles, habilitations | aucun destinataire proposé ; copie non marquée, export de recherche et extraction du lien interdits |
 

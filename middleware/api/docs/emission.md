@@ -95,13 +95,15 @@ Clinicien **habilité** (`export_recherche`), authentification récente. Corps s
 |---|---|
 | Attestation « aucun identifiant incrusté » (RM08) | 422 |
 | Habilitation, image, laboratoire joignable, protocole actif de ce laboratoire | même 404 |
-| Image marquable : jamais de copie non marquée en recherche (RM05) | 409 |
+| Image non marquable : jamais de copie non marquée en recherche (RM05) | 409 |
+| Texte incrusté déclaré dans l'en-tête, ou signalé à la validation de la RONI | 409 |
 
 Même traitement que l'émission clinique, avec deux différences :
 
-- **En-tête réécrit par une liste blanche**, `MIT-RECH-v1` (`ResearchHeader`) : seuls des attributs techniques sont gardés.
-  Le résultat est relu avec la même liste ; un attribut en trop annule l'export (`identifiant_residuel`). Voir
-  [`dicom.md`](dicom.md).
+- **En-tête reconstruit par une liste d'autorisation stricte**, `MIT-RECH-v2` (`ResearchHeader`) : seuls sortent les attributs
+  nécessaires à la lecture de l'image, valeur contrôlée. Ni balise privée, ni séquence, ni date. UID remplacés. Le résultat est
+  relu avec la même liste ; un attribut en trop annule l'export (`identifiant_residuel`). Aucune conformité à PS3.15 n'est
+  revendiquée. Liste exacte : [`dicom.md`](dicom.md).
 - **Jeton de liaison** posé seulement si le protocole l'autorise (RM02). Sans lui, personne ne peut réidentifier la copie.
 
 L'événement d'audit est `COPY_ISSUED`, dans les deux chaînes. Le suivi se fait par `GET /api/emissions/{id}`.

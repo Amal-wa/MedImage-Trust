@@ -7,6 +7,8 @@ export interface Pages<T> {
   error: unknown
   /** Charge la page suivante ; absent s'il n'y en a plus ou pendant une lecture. */
   more: (() => void) | undefined
+  /** Relit la première page ; les lignes déjà lues restent affichées en attendant. */
+  reload: () => void
 }
 
 /**
@@ -16,6 +18,7 @@ export interface Pages<T> {
 export function usePages<P extends { suivant?: string }, T extends { id: string }>(
   path: string,
   rowsOf: (page: P) => T[],
+  host: 'api' | 'iam' = 'api',
 ): Pages<T> {
   const [rows, setRows] = useState<T[]>([])
   const [next, setNext] = useState<string | undefined>(undefined)
@@ -26,7 +29,7 @@ export function usePages<P extends { suivant?: string }, T extends { id: string 
   useEffect(() => {
     let live = true
     const { cursor } = wanted
-    apiJson<P>(cursor === undefined ? path : `${path}?curseur=${encodeURIComponent(cursor)}`).then(
+    apiJson<P>(cursor === undefined ? path : `${path}?curseur=${encodeURIComponent(cursor)}`, { host }).then(
       (page) => {
         if (!live) return
         const read = rowsOf(page)
@@ -43,7 +46,7 @@ export function usePages<P extends { suivant?: string }, T extends { id: string 
     return () => {
       live = false
     }
-  }, [path, rowsOf, wanted])
+  }, [path, rowsOf, wanted, host])
 
   const more = useCallback(() => {
     setLoading(true)
@@ -51,5 +54,11 @@ export function usePages<P extends { suivant?: string }, T extends { id: string 
     setWanted({ cursor: next })
   }, [next])
 
-  return { rows, loading, error, more: next !== undefined && !loading ? more : undefined }
+  const reload = useCallback(() => {
+    setLoading(true)
+    setError(null)
+    setWanted({ cursor: undefined })
+  }, [])
+
+  return { rows, loading, error, more: next !== undefined && !loading ? more : undefined, reload }
 }

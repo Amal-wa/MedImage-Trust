@@ -218,6 +218,11 @@ class ResearchExportPostgresTest {
         String burned = json(http.post(DicomPipelineSupport.annotationIncrustee(PipelineSupport.normalImage())))
                 .getString("id");
         assertEquals(409, export(demand(burned, laboratory, protocol)).getStatus());
+        // Texte incrusté signalé par une personne à la validation de la RONI : même refus.
+        String reported = json(http.post(DicomPipelineSupport.fichierNomme(PipelineSupport.normalImage(), "A", "B")))
+                .getString("id");
+        assertEquals(200, http.decide(reported, "{\"decision\":\"refuser\",\"motif\":\"texte_incruste\"}").getStatus());
+        assertEquals(409, export(demand(reported, laboratory, protocol)).getStatus());
         assertEquals("0", platform.value("SELECT count(*) FROM processing_job WHERE tenant_id = ?", clinician.tid()));
     }
 

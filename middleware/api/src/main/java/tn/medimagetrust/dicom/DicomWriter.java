@@ -78,7 +78,7 @@ public final class DicomWriter {
                                     OutputStream out) throws IOException {
         Objects.requireNonNull(original, "original");
         Objects.requireNonNull(pseudonyms, "pseudonymes");
-        return writeMarked(original, ResearchHeader.clean(sanitizedCopy(original.dataset()), pseudonyms), marked, true, out);
+        return writeMarked(original, ResearchHeader.clean(original.dataset(), pseudonyms), marked, true, out);
     }
 
     private static String writeMarked(DicomImage original, Attributes ds, EmbeddingResult marked, boolean research,
