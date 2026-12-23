@@ -388,11 +388,11 @@ function ParamEditor({ param, onSaved }: { param: Parametre; onSaved: () => void
 
   return (
     <form onSubmit={onSubmit} className="inline">
-      <label htmlFor={`${id}-v`}>
-        <code>{param.cle}</code>
-        {param.description ? ` — ${param.description}` : ''}
-      </label>
-      <input id={`${id}-v`} value={valeur} maxLength={256} onChange={(e) => setValeur(e.target.value)} />
+      <label htmlFor={`${id}-v`}>{param.description}</label>
+      <select id={`${id}-v`} value={valeur} onChange={(e) => setValeur(e.target.value as Parametre['valeur'])}>
+        <option value="oui">Oui</option>
+        <option value="non">Non</option>
+      </select>
       <button type="submit" className="secondary">
         Enregistrer
       </button>

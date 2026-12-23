@@ -497,6 +497,34 @@ class ActivationResourceTest {
     }
 
     @Test
+    @DisplayName("Rôles changés : jeton déjà émis refusé dès la requête suivante, par api et par iam ; le rafraîchissement donne les "
+            + "nouveaux rôles ; rôle rendu : l'ancien jeton reste refusé ; un autre compte n'est pas touché")
+    void changedRolesAreRefusedAtOnce() {
+        IamFixture.TestAccount alice = f.createAccount("alice-h1", List.of(Roles.CLINICIEN, Roles.RESPONSABLE_SECURITE));
+        IamFixture.TestAccount bob = f.createAccount("bob-h1", List.of(Roles.CLINICIEN));
+        Session before = session(alice);
+        Session other = session(bob);
+        assertEquals(200, whoami(before));
+        AccountApi.Answer changed = api.as(f.tenant, admin.id(), Roles.ADMINISTRATEUR)
+                .call("PATCH", "/admin/comptes/" + alice.id(), "{\"roles\":[\"" + Roles.CLINICIEN + "\"]}");
+        assertEquals(200, changed.status(), changed.body());
+        assertEquals(401, whoami(before), "l'horloge n'a pas avancé");
+        var oauthService = f.components.services().orElseThrow().oauth();
+        assertTrue(oauthService.verifyIamToken(before.access()).isEmpty(), "iam aussi");
+        assertEquals(200, whoami(other));
+
+        Session renewed = session(refresh(before.cookie())); // la session continue, avec les nouveaux rôles
+        assertEquals(200, whoami(renewed));
+        var claims = oauthService.verifyIamToken(renewed.access()).orElseThrow();
+        assertEquals(List.of(Roles.CLINICIEN), claims.roles());
+        assertEquals(2, claims.rolesVersion());
+
+        assertEquals(200, api.as(f.tenant, admin.id(), Roles.ADMINISTRATEUR).call("PATCH", "/admin/comptes/" + alice.id(),
+                "{\"roles\":[\"" + Roles.CLINICIEN + "\",\"" + Roles.RESPONSABLE_SECURITE + "\"]}").status());
+        assertEquals(401, whoami(before), "rôle rendu : ancien jeton toujours refusé");
+    }
+
+    @Test
     @DisplayName("Second facteur ou mot de passe réinitialisé : jeton d'avant refusé dès la requête suivante")
     void resetIsRefusedAtOnce() {
         for (String path : List.of("/second-facteur", "/mot-de-passe")) {

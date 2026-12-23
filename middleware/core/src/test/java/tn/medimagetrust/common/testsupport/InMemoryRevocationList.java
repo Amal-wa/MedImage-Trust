@@ -31,10 +31,20 @@ public final class InMemoryRevocationList implements TokenRevocationList {
         sessionsFrom.put(tenant + "/" + subject, from);
     }
 
+    /** Version des rôles : clé {@code tenant/sub} ; 1 par défaut, comme un compte neuf. */
+    private final Map<String, Integer> rolesVersions = new ConcurrentHashMap<>();
+
+    /** Rôles du compte changés : nouvelle version. */
+    public void setRolesVersion(UUID tenant, String subject, int version) {
+        rolesVersions.put(tenant + "/" + subject, version);
+    }
+
     @Override
-    public boolean isSessionClosed(UUID tenant, String subject, Instant authTime) {
-        Instant from = sessionsFrom.get(tenant + "/" + subject);
-        return from != null && authTime.isBefore(from);
+    public boolean isSessionClosed(UUID tenant, String subject, Instant authTime, Integer rolesVersion) {
+        String key = tenant + "/" + subject;
+        Instant from = sessionsFrom.get(key);
+        return rolesVersion == null || rolesVersions.getOrDefault(key, 1).intValue() != rolesVersion
+                || from != null && authTime.isBefore(from);
     }
 
     /** Vrai si {@code jti} est révoqué dans le tenant des jetons de test ({@link TestTokens#TENANT}). */

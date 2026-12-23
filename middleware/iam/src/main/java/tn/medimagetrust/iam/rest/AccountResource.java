@@ -28,13 +28,13 @@ import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.token.StrictJson;
 import tn.medimagetrust.iam.IamComponents;
 import tn.medimagetrust.iam.account.AccountService;
+import tn.medimagetrust.iam.account.PageRequest;
 
 import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Comptes de l'établissement (CU09), pour l'administrateur seulement. Contrat : {@code frontend/openapi/medimage.yaml},
@@ -53,8 +53,6 @@ import java.util.regex.Pattern;
 public class AccountResource {
 
     private static final int MAX_BODY = 1024;
-    private static final int DEFAULT_SIZE = 50;
-    private static final Pattern SIZE = Pattern.compile("[1-9][0-9]?|100");
 
     @Inject
     IamComponents components;
@@ -81,21 +79,16 @@ public class AccountResource {
     @RolesAllowed(Roles.ADMINISTRATEUR)
     public Response listerComptes(@Context SecurityContext security, @QueryParam("curseur") String cursor,
                                   @QueryParam("taille") String size) {
-        return run(security, null, (accounts, tenant, admin, clientIp) -> {
-            if (!AccountService.validCursor(cursor) || size != null && !SIZE.matcher(size).matches()) {
-                throw new IllegalArgumentException("Page invalide");
-            }
-            return accounts.list(tenant, admin, cursor == null ? "" : cursor,
-                    size == null ? DEFAULT_SIZE : Integer.parseInt(size)).map(page -> {
-                        JsonArrayBuilder rows = Json.createArrayBuilder();
-                        page.accounts().forEach(a -> rows.add(json(a)));
-                        JsonObjectBuilder out = Json.createObjectBuilder().add("comptes", rows);
-                        if (page.next() != null) {
-                            out.add("suivant", page.next());
-                        }
-                        return ok(200, out);
-                    });
-        });
+        return run(security, null, (accounts, tenant, admin, clientIp) ->
+                accounts.list(tenant, admin, PageRequest.parse(cursor, size)).map(page -> {
+                    JsonArrayBuilder rows = Json.createArrayBuilder();
+                    page.accounts().forEach(a -> rows.add(json(a)));
+                    JsonObjectBuilder out = Json.createObjectBuilder().add("comptes", rows);
+                    if (page.next() != null) {
+                        out.add("suivant", page.next());
+                    }
+                    return ok(200, out);
+                }));
     }
 
     /** {@code {"identifiant":"…","roles":["…"],"etab":"…"}} : compte à activer, et son code. {@code etab} : facultatif. */

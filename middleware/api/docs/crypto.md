@@ -105,7 +105,7 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 
 - KEK : `api.keys.KekStore` (credential store Elytron) et `api.keys.TenantKeyProvider` (kid de l'établissement
   seulement), voir [`stockage.md`](stockage.md).
-- Kid actif et rotation : `scripts/prod/api-admin.sh key-new` ; le nouveau kid est actif aussitôt.
+- Kid actif et rotation : `scripts/prod/api-admin.sh key-new` ou écran Clés de la PWA ; le nouveau kid est actif aussitôt.
 - Registre des clés publiques de tous les établissements : table `signing_key`, voir [`schema.md`](schema.md).
 - Export chiffré des KEK : `KekArchive`.
 - Révocation : crypto ne connaît que la rotation par kid. La révocation d'une clé de signature est décidée par le

@@ -35,6 +35,13 @@ import tn.medimagetrust.api.emission.ReceptionService;
 import tn.medimagetrust.api.images.ImageService;
 import tn.medimagetrust.api.images.RoniDecision;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
+import tn.medimagetrust.api.journal.JournalSearch;
+import tn.medimagetrust.api.journal.JournalService;
+import tn.medimagetrust.api.keys.KeyRegistryService;
+import tn.medimagetrust.api.keys.RevocationReason;
+import tn.medimagetrust.api.policy.PolicyService;
+import tn.medimagetrust.api.policy.TenantParameter;
+import tn.medimagetrust.audit.VerificationReport;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditSink;
@@ -58,6 +65,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -90,7 +98,7 @@ class AccessMatrixTest {
     private record Operation(String id, String method, String path, Set<String> roles, boolean reauth,
                              boolean isPublic) {
         String uri() {
-            return "http://localhost" + path.replaceAll("\\{[^}]+}", "11111111-2222-4333-8444-555555555555");
+            return "http://localhost" + path.replace("{kid}", "1002").replace("{cle}", "emission_degradee").replaceAll("\\{[^}]+}", "11111111-2222-4333-8444-555555555555");
         }
     }
 
@@ -115,7 +123,7 @@ class AccessMatrixTest {
         providers.register(new RecentAuthenticationFilter(new CurrentResource(), () -> Optional.of(sink), clock));
         providers.register(new WebApplicationExceptionMapper());
         for (Object resource : List.of(new HealthResource(), new WhoAmIResource(), images(), emissions(), receptions(),
-                checks(), new MatrixStubs())) {
+                checks(), new AlertResource(journal()), new JournalResource(journal()), parameters(), keys())) {
             dispatcher.getRegistry().addSingletonResource(resource);
         }
     }
@@ -221,7 +229,7 @@ class AccessMatrixTest {
         dispatcher = MockDispatcherFactory.createDispatcher();
         dispatcher.getProviderFactory().register(new FakeAuthentication());
         dispatcher.getProviderFactory().register(new AccessMatrixFilter(Optional::empty, Clock.systemUTC()));
-        dispatcher.getRegistry().addSingletonResource(new MatrixStubs());
+        dispatcher.getRegistry().addSingletonResource(images());
         assertEquals(404, call("GET", "http://localhost/images", Roles.SERVICE).status());
     }
 
@@ -244,7 +252,8 @@ class AccessMatrixTest {
     @DisplayName("Démarrage refusé : opération absente, rôles différents, ré-authentification absente ou différente")
     void startupValidation() {
         for (Class<?> type : List.of(HealthResource.class, WhoAmIResource.class, ImageResource.class,
-                EmissionResource.class, ReceptionResource.class, CopyCheckResource.class, MatrixStubs.class)) {
+                EmissionResource.class, ReceptionResource.class, CopyCheckResource.class, AlertResource.class,
+                JournalResource.class, ParameterResource.class, KeyResource.class)) {
             for (Method m : type.getDeclaredMethods()) {
                 if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && !m.isSynthetic()) {
                     AccessMatrix.validate(type, m);
@@ -411,6 +420,63 @@ class AccessMatrixTest {
         }, new ProcessingQueue(Runnable::run), sink, Clock.systemUTC());
     }
 
+    private static JournalService journal() {
+        return new JournalService() {
+            @Override
+            public Entries entries(UUID tenant, JournalSearch search) {
+                return new Entries(List.of(), OptionalLong.empty());
+            }
+
+            @Override
+            public Alerts alerts(UUID tenant, JournalSearch search) {
+                return new Alerts(List.of(), OptionalLong.empty());
+            }
+
+            @Override
+            public VerificationReport verifyOnDemand(UUID tenant, String actor) {
+                return new VerificationReport(true, 1, 0, List.of());
+            }
+        };
+    }
+
+    private static ParameterResource parameters() {
+        return new ParameterResource(new PolicyService() {
+            @Override
+            public Map<TenantParameter, Boolean> values(MedImagePrincipal who) {
+                return Map.of();
+            }
+
+            @Override
+            public boolean set(MedImagePrincipal who, TenantParameter parameter, boolean value) {
+                return value;
+            }
+        });
+    }
+
+    private static KeyResource keys() {
+        return new KeyResource(new KeyRegistryService() {
+            @Override
+            public Registry list(MedImagePrincipal who) {
+                return new Registry("Site", List.of());
+            }
+
+            @Override
+            public boolean known(MedImagePrincipal who, int kid) {
+                return true;
+            }
+
+            @Override
+            public int create(MedImagePrincipal who, Optional<Integer> replaces) {
+                return 1003;
+            }
+
+            @Override
+            public boolean revoke(MedImagePrincipal who, int kid, RevocationReason reason) {
+                return true;
+            }
+        });
+    }
+
     /** Opérations servies par api : celles du contrat, plus whoami. */
     private static List<Operation> operations() throws IOException {
         List<Operation> out = new ArrayList<>(contract());
@@ -441,10 +507,10 @@ class AccessMatrixTest {
         return out;
     }
 
-    /** Réponse d'une opération admise : 201 pour un import, 202 pour une émission, 204 pour une opération factice. */
+    /** Réponse d'une opération admise : 201 pour un import ou une nouvelle clé, 202 pour un traitement, sinon 200. */
     private static boolean admitted(Operation o, int status) {
-        return status == 204 || status == switch (o.id()) {
-            case "importerImage" -> 201;
+        return status == switch (o.id()) {
+            case "importerImage", "creerCle", "renouvelerCle" -> 201;
             case "emettreClinique", "exporterRecherche", "verifier", "analyser" -> 202;
             default -> 200;
         };
@@ -463,6 +529,12 @@ class AccessMatrixTest {
                         .header("Repr-Digest", ImageCalls.digest(file));
             } else if (uri.endsWith("/decision-roni")) {
                 request.content("{\"decision\":\"refuser\",\"motif\":\"autre\"}".getBytes(StandardCharsets.UTF_8))
+                        .header("Content-Type", "application/json");
+            } else if (uri.endsWith("/revocation")) {
+                request.content("{\"motif\":\"autre\"}".getBytes(StandardCharsets.UTF_8))
+                        .header("Content-Type", "application/json");
+            } else if (method.equals("PUT") && uri.contains("/admin/parametres/")) {
+                request.content("{\"valeur\":\"oui\"}".getBytes(StandardCharsets.UTF_8))
                         .header("Content-Type", "application/json");
             } else if (uri.endsWith("/exports-recherche")) {
                 String id = UUID.randomUUID().toString();

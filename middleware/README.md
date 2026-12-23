@@ -344,7 +344,7 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 - [`api/docs/stego.md`](api/docs/stego.md) : format 2 du jeton S (aucun octet en clair), indistinguabilité, extraction en échec fermé, écart avec le dossier v2.6.
 - [`api/docs/fingerprint.md`](api/docs/fingerprint.md) : code de Tardos v2.4 sur `FBlockChannel`, simulation SEC-D04.
 - [`api/docs/watermark.md`](api/docs/watermark.md) : charge W de 208 octets, cohérence avec embedding, écarts.
-- [`api/docs/audit.md`](api/docs/audit.md) : journal chaîné, ancrage, infrastructure à fournir.
+- [`api/docs/audit.md`](api/docs/audit.md) : journal chaîné, ancrage quotidien, contrôles quotidiens, alertes.
 - [`iam/docs/iam.md`](iam/docs/iam.md) : fournisseur d'identité (points d'accès, mots de passe, TOTP, ralentissement, jetons, clés Elytron, base, tests, limites).
 
 ## Comment crypto et fingerprint travaillent ensemble

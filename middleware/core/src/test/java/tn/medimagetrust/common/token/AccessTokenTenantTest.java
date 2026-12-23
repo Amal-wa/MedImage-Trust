@@ -111,11 +111,46 @@ class AccessTokenTenantTest {
                     }
 
                     @Override
-                    public boolean isSessionClosed(String tid, String sub, java.time.Instant authTime) {
+                    public boolean isSessionClosed(String tid, String sub, java.time.Instant authTime,
+                                                   Integer rolesVersion) {
                         throw new IllegalStateException("base injoignable");
                     }
                 }, Clock.fixed(TestTokens.NOW, ZoneOffset.UTC));
         assertThrows(InvalidTokenException.class, () -> down.verify(first), "échec fermé");
+    }
+
+    @Test
+    @DisplayName("Rôles changés depuis l'émission : refus immédiat, même si le rôle retiré revient ; version absente ou future : refus ; "
+            + "autre compte et autre tenant : sans effet")
+    void rolesChanged() {
+        TestTokens.Claims a = TestTokens.claims();
+        String token = tokens.sign(a);
+        assertEquals(1, verifier.verify(token).rolesVersion());
+        revocations.setRolesVersion(UUID.fromString(OTHER), a.sub, 2);
+        revocations.setRolesVersion(TestTokens.TENANT_ID, "u-autre", 2);
+        verifier.verify(token);
+        revocations.setRolesVersion(TestTokens.TENANT_ID, a.sub, 2);
+        assertRejected(token);
+        a.rolesVersion = 2;
+        assertEquals(2, verifier.verify(tokens.sign(a)).rolesVersion());
+        revocations.setRolesVersion(TestTokens.TENANT_ID, a.sub, 3); // rôle rendu : la version ne revient jamais
+        assertRejected(token);
+        for (Integer bad : new Integer[] {null, 1, 2, 4, Integer.MAX_VALUE}) {
+            a.rolesVersion = bad;
+            assertRejected(tokens.sign(a));
+        }
+    }
+
+    @Test
+    @DisplayName("roles_version d'un autre type, nulle, négative, à virgule ou trop grande : jeton refusé")
+    void rolesVersionMalformed() {
+        String good = new String(TestTokens.claims().build().toJson(), java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(1, verifier.verify(tokens.sign(good.getBytes(java.nio.charset.StandardCharsets.UTF_8))).rolesVersion());
+        for (String bad : java.util.List.of("\"1\"", "0", "-1", "1.5", "2147483648", "4294967297", "true", "null", "[1]")) {
+            String json = good.replace("\"roles_version\":1", "\"roles_version\":" + bad);
+            org.junit.jupiter.api.Assertions.assertNotEquals(good, json);
+            assertRejected(tokens.sign(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
     }
 
     @Test

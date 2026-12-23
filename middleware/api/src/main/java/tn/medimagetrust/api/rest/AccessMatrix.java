@@ -101,7 +101,7 @@ public final class AccessMatrix {
             critical("modifierParametre", "PUT", "/admin/parametres/{cle}", ADMINISTRATEUR),
 
             rule("listerCles", "GET", "/cles", RESPONSABLE_SECURITE),
-            critical("enregistrerCle", "POST", "/cles", RESPONSABLE_SECURITE),
+            critical("creerCle", "POST", "/cles", RESPONSABLE_SECURITE),
             critical("renouvelerCle", "POST", "/cles/{kid}/renouvellement", RESPONSABLE_SECURITE),
             critical("revoquerCle", "POST", "/cles/{kid}/revocation", RESPONSABLE_SECURITE));
 
@@ -136,7 +136,7 @@ public final class AccessMatrix {
         if (!declaredRoles(resourceClass, method).equals(rule.roles())) {
             throw new IllegalStateException("Rôles différents de la matrice des droits : " + where);
         }
-        Optional<RequireRecentAuth> recent = SecurityAnnotations.recentAuth(resourceClass, method);
+        Optional<RequireRecentAuth> recent = SecurityAnnotations.recentAuthRule(resourceClass, method);
         if (recent.isPresent() != rule.reauth()
                 || recent.isPresent() && recent.get().maxAgeSeconds() != REAUTH_SECONDS) {
             throw new IllegalStateException("Ré-authentification différente de la matrice des droits : " + where);

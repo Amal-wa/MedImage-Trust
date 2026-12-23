@@ -545,7 +545,7 @@ class EndToEndTest {
         Instant now = f.clock.instant();
         AccessTokenClaims fresh = new AccessTokenClaims(c.iss(), c.sub(), c.tid(), c.aud(), now, now,
                 now.plus(Duration.ofMinutes(5)), "jti-" + UUID.randomUUID().toString().substring(0, 18), c.roles(),
-                c.authTime(), c.amr(), c.fph(), c.etab());
+                c.authTime(), c.amr(), c.fph(), c.etab(), null, c.rolesVersion());
         return PasetoV4Public.sign(fresh.toJson(), new Footer(Paserk.k4Pid(kp.getPublic())).toBytes(),
                 AccessTokenVerifier.IMPLICIT_ASSERTION, kp.getPrivate());
     }

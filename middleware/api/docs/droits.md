@@ -33,12 +33,26 @@ R : ré-authentification de moins de 5 minutes. Rôle `service` : 404 partout, s
 | Clés ; enregistrement, renouvellement, révocation (R) | responsable_securite |
 
 En plus du rôle, l'export de recherche et l'extraction du lien exigent une habilitation nominative (table
-`capability`, commande `capability` de `scripts/prod/api-admin.sh`). `/admin/comptes` sera servi par iam (phase 4a).
+`capability`, commande `capability` de `scripts/prod/api-admin.sh`). `/admin/comptes` est servi par iam (`middleware/iam/docs/iam.md`).
+
+Le jeton est aussi comparé à l'état du compte à chaque requête : compte désactivé ou rôles changés, **401** tout de suite (version des
+rôles, V13).
+
+## Paramètres, clés, journal
+
+| Opération | Règles |
+|---|---|
+| `PUT /admin/parametres/{cle}` | liste fermée : `emission_degradee`, `deuxieme_personne`, `texte_incruste`, `refus_copies_non_marquees` ; valeur `oui` ou `non` ; alerte A5 écrite dans la même transaction |
+| `POST /cles`, `POST /cles/{kid}/renouvellement` | **aucun corps** : la clé est tirée sur le serveur, jamais reçue. 409 si le kid actif n'est pas celui attendu, 429 après 5 nouvelles clés en 24 h |
+| `POST /cles/{kid}/revocation` | motif d'une liste fermée ; date écrite par la base, jamais par le client ; définitive |
+| `GET /journal`, `GET /alertes` | curseur : numéro d'entrée, analysé avant toute lecture ; absent, première page ; mal formé, 400 |
+| `POST /journal/verification` | une seule à la fois, sinon 503 et `Retry-After` |
 
 ## Tests
 
 `AccessMatrixTest` lit le contrat de la PWA (`frontend/openapi/medimage.yaml`) et parcourt **chaque rôle × chaque
-endpoint** : 31 opérations, 6 rôles, sans jeton, rôle inconnu, authentification ancienne, audit en panne. Les
-endpoints pas encore écrits sont représentés par des classes factices de test (`MatrixStubs`), remplacées phase par
-phase. Phase 2 : les six opérations des images. Phase 3a : destinataires, émissions et réception (`EmissionResource`,
+endpoint** : 31 opérations, 6 rôles, sans jeton, rôle inconnu, authentification ancienne, audit en panne. Il utilise les
+vraies ressources depuis la phase 4b ; les classes factices (`MatrixStubs`) n'existent plus. Phase 2 : les six opérations des images. Phase 3a : destinataires, émissions et réception (`EmissionResource`,
 `ReceptionResource`). Phase 3b : protocoles, export de recherche, vérification, extraction, analyse (`CopyCheckResource`).
+Phase 4b : `JournalResource`, `AlertResource`, `ParameterResource`, `KeyResource` ; tests `OversightResourceTest` et
+`OversightPostgresTest`.

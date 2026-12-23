@@ -1,7 +1,7 @@
 # Schéma des données métier d'api
 
-Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql` et
-`V10__api_unmarked_copies_analysis.sql`. Tests SQL : `db/test/003` à `005`.
+Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql`,
+`V10__api_unmarked_copies_analysis.sql` et `V14__api_admin_keys_audit.sql`. Tests SQL : `db/test/003` à `006`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
@@ -18,9 +18,10 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | Table | Contenu | Écrite par |
 |---|---|---|
 | `tenant_issuer` | numéro d'émetteur de W, libellé | outil |
-| `tenant_policy` | émission dégradée autorisée, texte incrusté autorisé sans marque, copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout | outil |
-| `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil |
-| `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil |
+| `tenant_policy` | émission dégradée autorisée, texte incrusté autorisé sans marque, copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout | outil, `tenant_policy_set` |
+| `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil, `kek_activate` |
+| `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil, `kek_activate`, `signing_key_revoke` |
+| `kek_reservation` | numéro de clé réservé avant la création de la clé ; limite de 5 par 24 heures | `kek_reserve` |
 | `image` | image importée : empreinte, dimensions, état, fichier chiffré et son kid, masque RONI proposé | api |
 | `roni_decision` | une décision par image, liée à l'empreinte du masque ; absence de texte incrusté attestée | api |
 | `recipient`, `protocol`, `capability` | annuaire, protocoles, habilitations | outil |
@@ -38,6 +39,23 @@ Une image ne devient `marquable` qu'après une décision « valider » du **mêm
 Le kid est sur 16 bits et unique sur la plateforme : la séquence `kek_kid_seq` ne redonne jamais un numéro. W ne porte
 que le kid : la fonction `signing_key_lookup(kid)` rend la clé publique, quel que soit l'établissement, et rien d'autre.
 Aucun droit de lecture directe sur les clés d'un autre établissement.
+
+## Paramètres et clés demandés par la PWA (V14)
+
+`api_app` n'a **aucun droit d'écriture** sur `tenant_policy`, `kek_key` ni `signing_key`. Quatre fonctions `SECURITY DEFINER`, propriétaire
+`api_owner`, `search_path` fixé, toutes limitées au tenant de la session. Chacune écrit son événement d'audit dans la même transaction.
+
+| Fonction | Effet |
+|---|---|
+| `tenant_policy_set(réglage, valeur, …)` | un réglage d'une liste fermée ; alerte A5 ; valeur inchangée : rien |
+| `kek_reserve(kid remplacé, …)` | réserve un numéro, sous verrou, si le kid actif est bien celui attendu |
+| `kek_activate(kid, clés publiques, …)` | active un kid réservé depuis moins de 10 minutes et retire l'ancien |
+| `signing_key_revoke(kid, motif, …)` | révocation datée par la base, définitive |
+
+Création d'une clé, en trois temps : réserver, écrire la KEK dans le magasin, activer. Un arrêt au milieu laisse au pire une KEK inutilisée
+dans le magasin : jamais un kid actif sans KEK.
+
+`audit_chain_tenants()` rend la liste des chaînes pour les contrôles quotidiens : des identifiants, rien d'autre.
 
 ## Dépôt chez un autre établissement
 
@@ -71,7 +89,7 @@ aucun événement d'audit avant elle dans la même transaction.
 
 ## Tests
 
-- SQL (`003` à `005`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
+- SQL (`003` à `006`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
   donnée de l'autre tenant lisible par la fonction.
 - Java, groupe `postgres` (`ApiPostgresTest`) : entités conformes au schéma, isolation, tenant forgé refusé, huit
   écrivains sur une chaîne, dépôts croisés simultanés. `DatabaseRolesTest` : aucune table sans `ENABLE` + `FORCE`.

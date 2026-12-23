@@ -17,6 +17,8 @@
 #   tools.sh research <tenant émetteur> <tenant du laboratoire> <identifiant du chercheur> <identifiant du clinicien>
 #       par ApiAdmin : relation d'échange de recherche, laboratoire de l'annuaire, protocole qui autorise le jeton,
 #       habilitations du clinicien (export de recherche, extraction du lien) ;
+#   tools.sh journal
+#       par ApiAdmin, après les scénarios : toutes les chaînes d'audit et tous les ancrages sont vérifiés ;
 #   tools.sh secrets
 #       JSON des comptes (tenant, identifiant, mot de passe, secret TOTP, codes de secours) sur la sortie standard,
 #       pour run.sh, qui l'écrit hors du dépôt (600). Rien de tout cela n'est commité ni journalisé.
@@ -54,7 +56,7 @@ api_admin() {
     cp_="$(classpath api)"
     elytron="$(elytron_classpath "${MIT_BASE}/wildfly")"
     command="stty -echo; ${JAVA_HOME}/bin/java"
-    command+=" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dmedimage.api.credential-store.path=${MIT_API_DIR}/kek-store.cs -cp '${cp_}:${elytron}' tn.medimagetrust.api.cli.ApiAdmin"
+    command+=" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dmedimage.api.credential-store.path=${MIT_API_DIR}/kek-store.cs -Dmedimage.data.path=${MIT_DATA_DIR} -cp '${cp_}:${elytron}' tn.medimagetrust.api.cli.ApiAdmin"
     for arg in "$@"; do
         [[ "$arg" =~ ^[A-Za-z0-9._:,/\ -]+$ ]] || die "argument refusé : $arg"
         command+=" '${arg}'"
@@ -140,6 +142,10 @@ case "${1:-}" in
         done
         log "OK : laboratoire, protocole et habilitations (ApiAdmin)"
         ;;
+    journal)
+        api_admin "" journal-verify
+        log "OK : chaînes d'audit et ancrages vérifiés par l'outil du serveur (ApiAdmin)"
+        ;;
     secrets)
         first=1
         printf '{'
@@ -158,6 +164,6 @@ case "${1:-}" in
         printf '}\n'
         ;;
     *)
-        die "usage : $0 <migrate|account|keys|exchange|research|secrets>"
+        die "usage : $0 <migrate|account|keys|exchange|research|journal|secrets>"
         ;;
 esac

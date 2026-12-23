@@ -30,6 +30,7 @@ class ApiAdminTest {
     void valid() {
         assertEquals(List.of(), problems("issuer", "--tenant", TENANT, "--label", "Établissement 1"));
         assertEquals(List.of(), problems("key-export", "--file", "x.kek"));
+        assertEquals(List.of(), problems("journal-verify"));
         assertEquals(List.of(), problems("second-person", "--tenant", TENANT, "--active", "on"));
         assertEquals(List.of(), problems("burned-in", "--tenant", TENANT, "--active", "on"));
         assertEquals(List.of(), problems("unmarked-copies", "--tenant", TENANT, "--accept", "off"));
@@ -43,6 +44,7 @@ class ApiAdminTest {
         assertFalse(ApiAdmin.problems(new String[0]).isEmpty());
         assertFalse(problems("effacer", "--tenant", TENANT).isEmpty());
         assertFalse(problems("key-new").isEmpty());
+        assertFalse(problems("journal-verify", "--tenant", TENANT).isEmpty(), "toujours toutes les chaînes");
         assertFalse(problems("key-new", "--tenant").isEmpty());
         assertFalse(problems("key-new", "--tenant", new UUID(0, 0).toString()).isEmpty(), "tenant plateforme");
         assertFalse(problems("key-new", "--tenant", TENANT.toUpperCase(java.util.Locale.ROOT) + "x").isEmpty());

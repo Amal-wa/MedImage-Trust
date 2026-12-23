@@ -18,11 +18,11 @@ base que son kid appartient à l'établissement : le kid d'un autre est refusé 
 KEK absente : **503** « service non configuré », sans `Retry-After`, avec un événement d'audit et une alerte. La réponse ne
 dit pas ce qui manque ; le journal le dit (`kek_active`, `kek_magasin`, `kek_destinataire`, `emetteur`).
 
-Une KEK n'est jamais remplacée ni supprimée. Rotation : `api-admin.sh key-new` crée un kid ; l'ancien ne sert plus qu'à
-lire et à vérifier.
+Une KEK n'est jamais remplacée ni supprimée. Rotation : `api-admin.sh key-new` ou l'écran Clés crée un kid ; l'ancien ne
+sert plus qu'à lire et à vérifier. **Un nouvel export hors ligne est à faire après chaque nouvelle clé.**
 
 Le magasin est créé vide par `prepare-api.sh` (`KekStoreInit`), avec un mot de passe tiré au hasard et aussitôt masqué.
-Seul `api-admin.sh` y écrit. La ressource Elytron est en lecture seule (`modifiable=false`) : ne jamais ajouter d'alias
+`api-admin.sh` et api y écrivent (`KekStore.add`, fichier remplacé d'un coup) : l'écran Clés crée une KEK, sans jamais la montrer. La ressource Elytron est en lecture seule (`modifiable=false`) : ne jamais ajouter d'alias
 par `jboss-cli`, la KEK n'aurait ni ligne en base ni trace d'audit.
 
 **Le masquage n'est pas une protection.** Il est réversible : le sel et le nombre de tours sont écrits à côté. Il évite
@@ -53,10 +53,11 @@ le banc `e2e-iam`, qui restaure dans un magasin vide.
 - Fichier temporaire, synchronisation, renommage : un fichier visible est complet.
 - Fichier d'abord, ligne en base ensuite ; si la base refuse, le fichier est supprimé.
 
+Chaque jour, api relit tous les originaux et les compare à leur empreinte ([`audit.md`](audit.md)).
+
 Les fichiers temporaires de plus d'une heure sont supprimés au démarrage d'api.
 
-Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne : sans danger, à relever par le contrôle quotidien
-(phase 4b). Aucune suppression ni durée de conservation en v1 : écart noté dans `docs/revue-coherence.md`, section 16.
+Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne : sans danger, et jamais relevé en v1. Aucune suppression ni durée de conservation en v1 : écart noté dans `docs/revue-coherence.md`, section 16.
 
 ## Mémoire et file
 

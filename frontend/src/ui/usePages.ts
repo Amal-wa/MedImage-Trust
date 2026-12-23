@@ -13,12 +13,14 @@ export interface Pages<T> {
 
 /**
  * Liste lue page par page avec le curseur du serveur. Une page en échec garde les lignes déjà lues ; `more` la redemande.
- * `path` et `rowsOf` doivent rester les mêmes d'un rendu à l'autre.
+ * `path`, `rowsOf` et `filters` (paramètres déjà encodés) doivent rester les mêmes d'un rendu à l'autre : pour un autre
+ * filtre, donner une autre `key` au composant.
  */
 export function usePages<P extends { suivant?: string }, T extends { id: string }>(
   path: string,
   rowsOf: (page: P) => T[],
   host: 'api' | 'iam' = 'api',
+  filters = '',
 ): Pages<T> {
   const [rows, setRows] = useState<T[]>([])
   const [next, setNext] = useState<string | undefined>(undefined)
@@ -29,7 +31,9 @@ export function usePages<P extends { suivant?: string }, T extends { id: string 
   useEffect(() => {
     let live = true
     const { cursor } = wanted
-    apiJson<P>(cursor === undefined ? path : `${path}?curseur=${encodeURIComponent(cursor)}`, { host }).then(
+    const query = new URLSearchParams(filters)
+    if (cursor !== undefined) query.set('curseur', cursor)
+    apiJson<P>(query.size === 0 ? path : `${path}?${query.toString()}`, { host }).then(
       (page) => {
         if (!live) return
         const read = rowsOf(page)
@@ -46,7 +50,7 @@ export function usePages<P extends { suivant?: string }, T extends { id: string 
     return () => {
       live = false
     }
-  }, [path, rowsOf, wanted, host])
+  }, [path, rowsOf, wanted, host, filters])
 
   const more = useCallback(() => {
     setLoading(true)

@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class InMemoryIamStore implements IamStore {
 
+    /** Lectures de la liste des comptes. */
+    public int listReads;
     private final Map<UUID, TenantInfo> tenants = new LinkedHashMap<>();
     private final Map<UUID, Account> accounts = new LinkedHashMap<>();
     private final AtomicInteger codesIssued = new AtomicInteger();
@@ -93,12 +95,13 @@ public final class InMemoryIamStore implements IamStore {
     private Account with(Account a, String phc, byte[] secret, boolean confirmed, byte[] pending, long step,
                          ThrottlePolicy.State throttle) {
         return new Account(a.tenant(), a.id(), a.login(), phc, secret, confirmed, pending, step, a.roles(), a.etab(), throttle,
-                a.disabled(), a.sessionsFrom());
+                a.disabled(), a.sessionsFrom(), a.rolesVersion());
     }
 
     private static Account access(Account a, List<String> roles, boolean disabled, Instant sessionsFrom) {
         return new Account(a.tenant(), a.id(), a.login(), a.passwordPhc(), a.totpSecretEnc(), a.totpConfirmed(),
-                a.totpPendingEnc(), a.totpLastStep(), roles, a.etab(), a.throttle(), disabled, sessionsFrom);
+                a.totpPendingEnc(), a.totpLastStep(), roles, a.etab(), a.throttle(), disabled, sessionsFrom,
+                a.rolesVersion() + (a.roles().equals(roles) ? 0 : 1)); // comme le déclencheur de V13
     }
 
     private void closeActivations(UUID account) {
@@ -107,6 +110,7 @@ public final class InMemoryIamStore implements IamStore {
 
     @Override
     public synchronized List<Account> listAccounts(UUID tenant, String after, int limit) {
+        listReads++;
         return accounts.values().stream().filter(a -> a.tenant().equals(tenant) && !a.roles().contains("service")
                         && a.login().compareTo(after) > 0)
                 .sorted(java.util.Comparator.comparing(Account::login)).limit(limit).toList();

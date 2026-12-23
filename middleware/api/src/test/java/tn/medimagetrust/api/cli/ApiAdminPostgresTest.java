@@ -364,6 +364,40 @@ class ApiAdminPostgresTest {
     }
 
     @Test
+    @DisplayName("journal-verify : toutes les chaînes, résultat inscrit ; une chaîne modifiée suffit à un refus")
+    void journalVerify() throws Exception {
+        KekStore store = store("store.cs");
+        UUID tenant = ready(store, "journal-1");
+        Path data = Files.createDirectory(dir.resolve("data"));
+        if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("rwx------"));
+        }
+        String before = System.getProperty(EncryptedFileStore.ROOT_PROPERTY);
+        System.setProperty(EncryptedFileStore.ROOT_PROPERTY, data.toString());
+        try {
+            Run r = ok(store, "journal-verify");
+            assertTrue(r.text().contains(tenant + " : intègre"), r.text());
+            assertTrue(r.text().contains(new UUID(0, 0) + " : intègre"), "plateforme comprise");
+            assertTrue(trail(tenant).getLast().startsWith("CHAIN_VERIFIED chain:"));
+            try (Connection c = db.admin(); PreparedStatement ps = c.prepareStatement("SET session_replication_role = replica; "
+                    + "UPDATE audit_log SET actor = 'u-faux' WHERE tenant_id = ? AND seq = 1")) {
+                ps.setObject(1, tenant);
+                ps.executeUpdate();
+            }
+            Run bad = run(store, List.of(), "journal-verify");
+            assertEquals(ApiAdmin.REFUSED, bad.code());
+            assertTrue(bad.text().contains(tenant + " : ANOMALIE") && bad.text().contains("HASH_MISMATCH, entrée 1"), bad.text());
+            assertFalse(bad.text().contains("u-faux"));
+        } finally {
+            if (before == null) {
+                System.clearProperty(EncryptedFileStore.ROOT_PROPERTY);
+            } else {
+                System.setProperty(EncryptedFileStore.ROOT_PROPERTY, before);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("Compte de base d'api à la place du compte d'administration : refus, magasin inchangé")
     void wrongDatabaseAccount() throws Exception {
         KekStore store = store("f.p12");

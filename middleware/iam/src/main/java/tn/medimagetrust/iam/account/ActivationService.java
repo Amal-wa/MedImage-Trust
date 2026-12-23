@@ -198,7 +198,7 @@ public final class ActivationService {
                 return new Result.PasswordRefused(refusal);
             }
         } else {
-            RefusalReason reason = currentPassword(v, password, now);
+            RefusalReason reason = checkCurrentPassword(v, password, now);
             if (reason != null) {
                 return refused(claim, v, reason, now);
             }
@@ -243,7 +243,7 @@ public final class ActivationService {
         UUID tenant = TenantIds.parse(claim.tenant()).filter(t -> !TenantIds.PLATFORM.equals(t))
                 .flatMap(store::findTenant).filter(IamStore.TenantInfo::active).map(IamStore.TenantInfo::id)
                 .orElse(TenantIds.PLATFORM); // aucun compte dans la plateforme : même chemin qu'un compte inconnu
-        String login = AccountService.validLogin(claim.login()) ? claim.login() : "";
+        String login = AccountService.wellFormedLogin(claim.login()) ? claim.login() : "";
         Account account = store.findAccountByLogin(tenant, login).filter(a -> a.tenant().equals(tenant)).orElse(null);
         Activation activation = store.openActivations(tenant,
                 List.of(account == null ? UUID.randomUUID() : account.id())).stream().findFirst().orElse(null);
@@ -290,7 +290,7 @@ public final class ActivationService {
     }
 
     /** Mot de passe actuel, avec les compteurs du compte (les mêmes qu'à la connexion) ; null s'il est juste. */
-    private RefusalReason currentPassword(Verified v, String password, Instant now) {
+    private RefusalReason checkCurrentPassword(Verified v, String password, Instant now) {
         byte[] input = PasswordPolicy.hashInput(password);
         if (input == null) {
             return RefusalReason.BAD_LENGTH;

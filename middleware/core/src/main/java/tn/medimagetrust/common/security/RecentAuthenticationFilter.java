@@ -67,7 +67,7 @@ public class RecentAuthenticationFilter implements ContainerRequestFilter {
     public void filter(ContainerRequestContext request) {
         ResourceInfo info = resource.get();
         Optional<RequireRecentAuth> rule = info == null ? Optional.empty()
-                : SecurityAnnotations.recentAuth(info.getResourceClass(), info.getResourceMethod());
+                : SecurityAnnotations.recentAuthRule(info.getResourceClass(), info.getResourceMethod());
         if (rule.isEmpty()) {
             return;
         }

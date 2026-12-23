@@ -70,14 +70,14 @@ public class RepositoryTokenRevocationList implements TokenRevocationList, UsedT
     }
 
     @Override
-    public boolean isSessionClosed(UUID tenant, String subject, Instant authTime) {
-        if (tenant == null || subject == null || authTime == null) {
+    public boolean isSessionClosed(UUID tenant, String subject, Instant authTime, Integer rolesVersion) {
+        if (tenant == null || subject == null || authTime == null || rolesVersion == null) {
             return true;
         }
         try {
             UUID account = UUID.fromString(subject);
             return sessions().inTransaction(tenant,
-                    s -> !new RevokedTokenRepository_(s).sessionOpen(tenant, account, authTime));
+                    s -> !new RevokedTokenRepository_(s).sessionOpen(tenant, account, authTime, rolesVersion));
         } catch (RuntimeException e) {
             SafeLog.error("État du compte illisible : jeton refusé (échec fermé)");
             return true;

@@ -1,5 +1,6 @@
 package tn.medimagetrust.api.cli;
 
+import tn.medimagetrust.api.data.AuditRepository_;
 import tn.medimagetrust.api.data.DirectoryRepository;
 import tn.medimagetrust.api.data.DirectoryRepository_;
 import tn.medimagetrust.api.data.KekKeyRow;
@@ -10,20 +11,22 @@ import tn.medimagetrust.api.data.ProtocolRow;
 import tn.medimagetrust.api.data.RecipientRow;
 import tn.medimagetrust.api.data.SigningKeyRow;
 import tn.medimagetrust.api.data.TenantIssuerRow;
+import tn.medimagetrust.api.journal.AnchorVolumes;
+import tn.medimagetrust.api.journal.JournalService;
 import tn.medimagetrust.api.keys.KekStore;
+import tn.medimagetrust.api.keys.NewKek;
+import tn.medimagetrust.api.storage.EncryptedFileStore;
 import tn.medimagetrust.audit.AlertEngine;
 import tn.medimagetrust.audit.AuditEvent;
 import tn.medimagetrust.audit.AuditException;
 import tn.medimagetrust.audit.AuditLog;
 import tn.medimagetrust.audit.EventType;
 import tn.medimagetrust.audit.Result;
+import tn.medimagetrust.audit.VerificationReport;
 import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.tenant.TenantIds;
-import tn.medimagetrust.crypto.AesGcm;
-import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.crypto.Ed25519;
 import tn.medimagetrust.crypto.KekArchive;
-import tn.medimagetrust.crypto.KeyProvider;
 
 import javax.crypto.SecretKey;
 import java.io.IOException;
@@ -53,6 +56,15 @@ final class ApiAdminService {
 
         Refusal(String message) {
             super(message);
+        }
+    }
+
+    /** Journal en anomalie : chaque résultat est inscrit, rien d'autre n'est changé. */
+    static final class JournalAnomaly extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        JournalAnomaly(int chains) {
+            super("Journal : " + chains + " chaîne(s) à examiner. Copier la base et les ancrages avant toute réparation.");
         }
     }
 
@@ -125,6 +137,7 @@ final class ApiAdminService {
                 out.println("Protocole modifié.");
             }
             case CAPABILITY -> capability(o);
+            case JOURNAL_VERIFY -> verifyJournals();
         }
     }
 
@@ -210,6 +223,31 @@ final class ApiAdminService {
         out.println(o.on("--active") ? "Habilitation donnée." : "Habilitation retirée.");
     }
 
+    // ------------------------------------------------------------------------------------------- journal
+
+    /** Une ligne par chaîne. Une chaîne rompue, un ancrage faux ou un volume illisible : refus à la fin. */
+    private void verifyJournals() {
+        JournalService journal = new JournalService(sessions, store,
+                new AnchorVolumes(new EncryptedFileStore(), System::getProperty), clock);
+        int bad = 0;
+        for (UUID tenant : sessions.inTransaction(TenantIds.PLATFORM, s -> new AuditRepository_(s).allTenants())) {
+            try {
+                VerificationReport report = journal.verify(tenant, actor());
+                out.println(tenant + " : " + (report.ok() ? "intègre" : "ANOMALIE") + ", " + report.entriesChecked()
+                        + " entrées, " + report.anchorsChecked() + " ancrages");
+                report.problems().stream().limit(20).forEach(p -> out.println("  " + p.kind()
+                        + (p.seq() < 0 ? "" : ", entrée " + p.seq()) + " : " + p.detail()));
+                bad += report.ok() ? 0 : 1;
+            } catch (RuntimeException e) {
+                out.println(tenant + " : VÉRIFICATION IMPOSSIBLE (" + e.getClass().getSimpleName() + ")");
+                bad++;
+            }
+        }
+        if (bad > 0) {
+            throw new JournalAnomaly(bad);
+        }
+    }
+
     // ------------------------------------------------------------------------------------------- KEK
 
     /**
@@ -222,10 +260,8 @@ final class ApiAdminService {
         }
         int kid = sessions.inTransaction(tenant, s -> new KeyRepository_(s).nextKid());
         audit(tenant, EventType.KEY_REGISTRY_CHANGE, "kek_new:" + kid);
-        SecretKey kek = AesGcm.generateKey();
-        store.add(Map.of(kid, kek));
-        byte[] signature = Ed25519.rawPublicKey(crypto(Map.of(kid, kek)).publicKey(kid));
-        byte[] log = Ed25519.rawPublicKey(crypto(Map.of(kid, kek)).logKeyPair(kid).getPublic());
+        NewKek created = NewKek.generate(kid);
+        store.add(Map.of(kid, created.kek()));
         Instant now = clock.instant();
         Optional<Integer> previous = sessions.inTransaction(tenant, s -> {
             KeyRepository keys = new KeyRepository_(s);
@@ -238,8 +274,8 @@ final class ApiAdminService {
             row.kid = kid;
             row.status = "active";
             keys.insert(row);
-            keys.insert(publicKey(kid, "signature_w", signature, now));
-            keys.insert(publicKey(kid, "ancrage_journal", log, now));
+            keys.insert(publicKey(kid, "signature_w", created.signature(), now));
+            keys.insert(publicKey(kid, "ancrage_journal", created.anchor(), now));
             return old;
         });
         out.println("KEK créée : kid " + kid + " actif."
@@ -329,23 +365,9 @@ final class ApiAdminService {
         if (kek == null) {
             return false;
         }
-        byte[] derived = Ed25519.rawPublicKey(crypto(Map.of(kid, kek)).publicKey(kid));
+        byte[] derived = Ed25519.rawPublicKey(NewKek.crypto(kid, kek).publicKey(kid));
         return sessions.inTransaction(TenantIds.PLATFORM, s -> new KeyRepository_(s).lookup(kid))
                 .filter(row -> Arrays.equals(row.publicKey(), derived)).isPresent();
-    }
-
-    private static CryptoService crypto(Map<Integer, SecretKey> keks) {
-        return new CryptoService(new KeyProvider() {
-            @Override
-            public int activeKid() {
-                return keks.keySet().iterator().next();
-            }
-
-            @Override
-            public SecretKey kek(int kid) {
-                return keks.get(kid);
-            }
-        });
     }
 
     private static SigningKeyRow publicKey(int kid, String usage, byte[] raw, Instant from) {
@@ -391,13 +413,16 @@ final class ApiAdminService {
         });
     }
 
+    private static String actor() {
+        String user = System.getProperty("user.name", "");
+        return SAFE_USER.matcher(user).matches() ? "cli:" + user : "cli";
+    }
+
     /** Écrit d'abord : un refus de la chaîne arrête tout. Les alertes (A5) sont inscrites dans la même chaîne. */
     private void audit(UUID tenant, EventType type, String resource) {
-        String user = System.getProperty("user.name", "");
-        String actor = SAFE_USER.matcher(user).matches() ? "cli:" + user : "cli";
         try {
             new AuditLog(new PostgresAuditStore(sessions, tenant), new AlertEngine(), alert -> { })
-                    .append(new AuditEvent(clock.instant(), type, actor, resource, Result.SUCCESS, "none"));
+                    .append(new AuditEvent(clock.instant(), type, actor(), resource, Result.SUCCESS, "none"));
         } catch (AuditException e) {
             throw new Refusal("Audit impossible");
         }

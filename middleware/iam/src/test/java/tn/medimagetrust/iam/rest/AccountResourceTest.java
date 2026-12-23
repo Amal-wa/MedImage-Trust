@@ -10,6 +10,7 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.iam.account.AccountService;
+import tn.medimagetrust.iam.account.PageRequest;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.testsupport.IamFixture;
@@ -446,6 +447,25 @@ class AccountResourceTest {
     }
 
     @Test
+    @DisplayName("Curseur absent : première page ; valide : la suite, même si le compte n'existe pas ; piégé : 400, sans lire la liste")
+    void cursor() {
+        String first = api.get(PATH).body();
+        assertTrue(first.contains("admin-h1") && first.contains("alice-h1"));
+        String next = api.get(PATH + "?curseur=admin-h1").body();
+        assertTrue(next.contains("alice-h1") && !next.contains("admin-h1"));
+        assertEquals(next, api.get(PATH + "?curseur=ai-inconnu").body(), "une place, pas un droit");
+        assertEquals(0, api.get(PATH + "?curseur=zzz").json().getJsonArray("comptes").size());
+        int reads = f.store.listReads;
+        assertTrue(reads > 0);
+        for (String bad : List.of("", "%20", "ab", "ALICE-H1", "alice-h1%20", "alice-h1%0A", "alice-h1%00", "-alice", "a%25",
+                "a__%27%20OR%20%271%27=%271", "alice-h1%27--", "..%2F..%2Fetc", "%C3%A9lodie", "%EF%BC%A1bc", "x".repeat(65),
+                "x".repeat(5000))) {
+            assertEquals(400, api.get(PATH + "?curseur=" + bad).status(), bad.length() > 70 ? "trop long" : bad);
+        }
+        assertEquals(reads, f.store.listReads, "liste jamais lue avec un curseur refusé");
+    }
+
+    @Test
     @DisplayName("Liste : par identifiant, par pages, sans doublon ni oubli ; page mal formée : 400")
     void pages() {
         for (int i = 0; i < 5; i++) {
@@ -466,9 +486,11 @@ class AccountResourceTest {
         assertEquals(200, api.get(PATH + "?taille=100").status());
         // Le service borne lui aussi, avant tout calcul : aucun dépassement, quel que soit l'appelant.
         AccountService accounts = f.components.services().orElseThrow().accounts();
-        for (int size : new int[] {Integer.MIN_VALUE, -1, 0, AccountService.MAX_PAGE + 1, Integer.MAX_VALUE}) {
-            assertThrows(IllegalArgumentException.class, () -> accounts.list(f.tenant, admin.id(), "", size), "" + size);
+        for (int size : new int[] {Integer.MIN_VALUE, -1, 0, PageRequest.MAX_SIZE + 1, Integer.MAX_VALUE}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> accounts.list(f.tenant, admin.id(), new PageRequest(PageRequest.START, size)), "" + size);
         }
-        assertEquals(7, accounts.list(f.tenant, admin.id(), "", AccountService.MAX_PAGE).orElseThrow().accounts().size());
+        assertEquals(7, accounts.list(f.tenant, admin.id(), new PageRequest(PageRequest.START, PageRequest.MAX_SIZE))
+                .orElseThrow().accounts().size());
     }
 }

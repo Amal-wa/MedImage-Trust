@@ -39,6 +39,7 @@ const TITRE = {
   'Analyse de copie': 'Analyse d’une copie suspecte',
   Alertes: 'Alertes',
   Journal: 'Journal d’audit',
+  Clés: 'Registre des clés publiques',
   Administration: 'Administration',
 } as const
 

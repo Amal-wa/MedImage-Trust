@@ -27,9 +27,10 @@ public interface TokenRevocationList {
      *
      * @param subject  {@code sub} du jeton
      * @param authTime instant de l'authentification dont le jeton est issu
-     * @return vrai si la session est fermée, si le compte est inconnu ou si l'état du compte n'est pas lisible
+     * @param rolesVersion version des rôles portée par le jeton ({@code roles_version}) ; null : jeton refusé
+     * @return vrai si la session est fermée, si les rôles du compte ont changé depuis l'émission du jeton, si le compte est inconnu ou si l'état du compte n'est pas lisible
      */
-    boolean isSessionClosed(UUID tenant, String subject, Instant authTime);
+    boolean isSessionClosed(UUID tenant, String subject, Instant authTime, Integer rolesVersion);
 
     /** Cette liste, vue par un vérificateur de jetons : lue dans le tenant du jeton. */
     default AccessTokenVerifier.Revocations forVerifier() {
@@ -40,8 +41,8 @@ public interface TokenRevocationList {
             }
 
             @Override
-            public boolean isSessionClosed(String tid, String sub, Instant authTime) {
-                return TokenRevocationList.this.isSessionClosed(UUID.fromString(tid), sub, authTime);
+            public boolean isSessionClosed(String tid, String sub, Instant authTime, Integer rolesVersion) {
+                return TokenRevocationList.this.isSessionClosed(UUID.fromString(tid), sub, authTime, rolesVersion);
             }
         };
     }

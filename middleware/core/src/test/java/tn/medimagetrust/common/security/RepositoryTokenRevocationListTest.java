@@ -68,11 +68,12 @@ class RepositoryTokenRevocationListTest {
                 RepositoryTokenRevocationListTest::broken);
         String account = java.util.UUID.randomUUID().toString();
         for (RepositoryTokenRevocationList list : java.util.List.of(down, new RepositoryTokenRevocationList())) {
-            assertTrue(list.isSessionClosed(TENANT, account, Instant.now()));
-            assertTrue(list.isSessionClosed(null, account, Instant.now()));
-            assertTrue(list.isSessionClosed(TENANT, account, null));
+            assertTrue(list.isSessionClosed(TENANT, account, Instant.now(), 1));
+            assertTrue(list.isSessionClosed(null, account, Instant.now(), 1));
+            assertTrue(list.isSessionClosed(TENANT, account, null, 1));
+            assertTrue(list.isSessionClosed(TENANT, account, Instant.now(), null));
             for (String subject : new String[] {null, "", "u-7f3a9c", "1-1-1-1-1", account + " "}) {
-                assertTrue(list.isSessionClosed(TENANT, subject, Instant.now()), String.valueOf(subject));
+                assertTrue(list.isSessionClosed(TENANT, subject, Instant.now(), 1), String.valueOf(subject));
             }
         }
     }

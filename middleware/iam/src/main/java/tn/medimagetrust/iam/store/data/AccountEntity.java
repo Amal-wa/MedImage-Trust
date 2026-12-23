@@ -79,6 +79,10 @@ public class AccountEntity {
     @Column(name = "sessions_from")
     Instant sessionsFrom;
 
+    /** Version des rôles : lue seulement, écrite par le déclencheur de V13__iam_roles_version.sql. */
+    @Column(name = "roles_version", nullable = false, insertable = false, updatable = false)
+    int rolesVersion;
+
     /** Pour Jakarta Persistence. */
     protected AccountEntity() {
     }

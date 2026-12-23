@@ -61,10 +61,11 @@ public final class TestTokens {
         public String fph = null;
         public String etab = "H1";
         public String fam = null;
+        public Integer rolesVersion = 1;
 
         public AccessTokenClaims build() {
             return new AccessTokenClaims(iss, sub, tid, aud, iat, nbf, exp, jti, roles, authTime, amr, fph, etab,
-                    fam);
+                    fam, rolesVersion);
         }
     }
 

@@ -638,20 +638,20 @@ class PostgresRepositoriesTest {
         UUID id = newAccount("v12-sessions");
         String sub = id.toString();
         Instant opened = now().minusSeconds(60);
-        assertFalse(reader.isSessionClosed(tenantA, sub, opened));
-        assertTrue(reader.isSessionClosed(tenantB, sub, opened), "autre tenant");
-        assertTrue(reader.isSessionClosed(tenantA, UUID.randomUUID().toString(), opened), "compte inconnu");
-        assertTrue(reader.isSessionClosed(tenantA, "pas-un-uuid", opened));
+        assertFalse(reader.isSessionClosed(tenantA, sub, opened, 1));
+        assertTrue(reader.isSessionClosed(tenantB, sub, opened, 1), "autre tenant");
+        assertTrue(reader.isSessionClosed(tenantA, UUID.randomUUID().toString(), opened, 1), "compte inconnu");
+        assertTrue(reader.isSessionClosed(tenantA, "pas-un-uuid", opened, 1));
 
         Account a = iam.findAccount(tenantA, id).orElseThrow();
         Instant closing = now();
         assertTrue(iam.updateAccess(a, a.roles(), true, closing));
-        assertTrue(reader.isSessionClosed(tenantA, sub, opened), "désactivé");
-        assertTrue(reader.isSessionClosed(tenantA, sub, closing.plusSeconds(1)), "désactivé, quelle que soit la session");
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "désactivé");
+        assertTrue(reader.isSessionClosed(tenantA, sub, closing.plusSeconds(1), 1), "désactivé, quelle que soit la session");
         a = iam.findAccount(tenantA, id).orElseThrow();
         assertTrue(iam.updateAccess(a, a.roles(), false, now()));
-        assertTrue(reader.isSessionClosed(tenantA, sub, opened), "réactivé : ancienne session fermée");
-        assertFalse(reader.isSessionClosed(tenantA, sub, closing), "réactivé : nouvelle session");
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "réactivé : ancienne session fermée");
+        assertFalse(reader.isSessionClosed(tenantA, sub, closing, 1), "réactivé : nouvelle session");
         for (String column : List.of("login", "roles", "etab", "password_phc", "totp_secret_enc")) {
             java.sql.SQLException e = assertThrows(java.sql.SQLException.class, () -> {
                 try (Connection c = db.admin(); java.sql.Statement st = c.createStatement()) {
@@ -663,7 +663,34 @@ class PostgresRepositoriesTest {
         }
         assertTrue(new RepositoryTokenRevocationList(() -> {
             throw new IllegalStateException("base injoignable");
-        }).isSessionClosed(tenantA, sub, closing), "échec fermé");
+        }).isSessionClosed(tenantA, sub, closing, 1), "échec fermé");
+    }
+
+    @Test
+    @DisplayName("Version des rôles (V13) : +1 à chaque changement, jamais choisie par l'appelant ; api refuse aussitôt un jeton de "
+            + "l'ancienne version, même si le rôle retiré revient")
+    void rolesVersion() throws Exception {
+        RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
+        UUID id = newAccount("v13-roles");
+        String sub = id.toString();
+        Instant opened = now().minusSeconds(60);
+        Account a = iam.findAccount(tenantA, id).orElseThrow();
+        assertEquals(1, a.rolesVersion());
+        assertFalse(reader.isSessionClosed(tenantA, sub, opened, 1));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, null), "version absente");
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 2), "version jamais émise");
+
+        assertTrue(iam.updateAccess(a, List.of("chercheur"), false, now()));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "ancien jeton");
+        assertFalse(reader.isSessionClosed(tenantA, sub, opened, 2), "même session, nouveaux rôles");
+        a = iam.findAccount(tenantA, id).orElseThrow();
+        assertEquals(2, a.rolesVersion());
+        assertTrue(iam.updateAccess(a, List.of("clinicien"), false, now()));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "rôle rendu : l'ancien jeton reste refusé");
+        a = iam.findAccount(tenantA, id).orElseThrow();
+        assertEquals(3, a.rolesVersion());
+        assertTrue(iam.updateAccess(a, a.roles(), false, now()));
+        assertEquals(3, iam.findAccount(tenantA, id).orElseThrow().rolesVersion(), "mêmes rôles : version gardée");
     }
 
     @Test

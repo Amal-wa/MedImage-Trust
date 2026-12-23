@@ -160,6 +160,19 @@ describe('CU09 comptes, sur l’hôte iam', () => {
     expect(screen.queryByRole('button', { name: 'Afficher plus de comptes' })).toBeNull()
   })
 
+  it('réglage de l’établissement : oui ou non, envoyé tel quel et relu', async () => {
+    await loginAs('admin')
+    const seen = recordRequests()
+    renderAt('/administration')
+    const choix = await screen.findByLabelText(/Exiger que la RONI soit validée par une autre personne/)
+    expect(within(choix).getAllByRole('option').map((o) => o.textContent)).toEqual(['Oui', 'Non'])
+    expect(choix).toHaveValue('non')
+    await userEvent.selectOptions(choix, 'oui')
+    await userEvent.click(within(choix.closest('form')!).getByRole('button', { name: 'Enregistrer' }))
+    await waitFor(() => expect(seen.filter((s) => s.method === 'PUT').map((s) => new URL(s.url).pathname)).toEqual(['/api/admin/parametres/deuxieme_personne']))
+    expect(await screen.findByLabelText(/Exiger que la RONI/)).toHaveValue('oui')
+  })
+
   it('simulateur : tout autre rôle reçoit 404', async () => {
     await loginAs('securite')
     expect(iam.admin('GET', '/admin/comptes', new URLSearchParams(), null, '').status).toBe(401)

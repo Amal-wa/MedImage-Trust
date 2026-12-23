@@ -86,8 +86,7 @@ test.describe.serial('Recherche, vérification, extraction et analyse contre le 
 
   test('P4 : vérification et analyse par le responsable sécurité', async ({ page, context }) => {
     test.setTimeout(120_000)
-    const a = account('e2e-securite')
-    await submit(page, { login: 'e2e-securite', totp: totp(a.totpSecret, currentStep()) })
+    await submit(page, { login: 'e2e-securite', recovery: account('e2e-securite').recoveryCodes[0]! })
     await expectSession(page)
     await nav(page, 'Vérification')
     await verifier(page, copie)

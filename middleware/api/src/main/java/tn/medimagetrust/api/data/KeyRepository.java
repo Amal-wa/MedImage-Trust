@@ -52,6 +52,36 @@ public interface KeyRepository {
     @Query("update SigningKey set validTo = :end where kid = :kid and validTo is null and revokedAt is null")
     int endValidity(int kid, Instant end);
 
+    /** Résultat de {@code kek_reserve} : {@code ok}, {@code non_declare}, {@code conflit} ou {@code limite}. */
+    record Reservation(String outcome, Integer kid) {
+    }
+
+    /**
+     * Réserve un kid pour api ; l'événement d'audit est écrit avec la réservation.
+     *
+     * @param replaces kid actif à remplacer ; {@code null} : aucun kid ne doit être actif
+     */
+    default Reservation reserve(Integer replaces, String actor, String corr) {
+        return session().createNativeQuery("SELECT outcome, reserved_kid FROM kek_reserve(cast(:replaces as integer), "
+                        + ":actor, :corr)", Reservation.class)
+                .setParameter("replaces", replaces, Integer.class).setParameter("actor", actor).setParameter("corr", corr)
+                .addScalar("outcome", String.class).addScalar("reserved_kid", Integer.class).getSingleResult();
+    }
+
+    /** Active un kid réservé, dont la KEK est déjà dans le magasin ; faux si la situation a changé. */
+    default boolean activate(int kid, byte[] signature, byte[] anchor, String actor, String corr) {
+        return session().createNativeQuery("SELECT kek_activate(:kid, :signature, :anchor, :actor, :corr)", Boolean.class)
+                .setParameter("kid", kid).setParameter("signature", signature).setParameter("anchor", anchor)
+                .setParameter("actor", actor).setParameter("corr", corr).getSingleResult();
+    }
+
+    /** Révoque un kid : {@code ok}, {@code absente} ou {@code deja_revoquee}. Date posée par la base. */
+    default String revoke(int kid, String reason, String actor, String corr) {
+        return session().createNativeQuery("SELECT signing_key_revoke(:kid, :reason, :actor, :corr)", String.class)
+                .setParameter("kid", kid).setParameter("reason", reason)
+                .setParameter("actor", actor).setParameter("corr", corr).getSingleResult();
+    }
+
     default int nextIssuerId() {
         return nextValue("tenant_issuer_seq");
     }

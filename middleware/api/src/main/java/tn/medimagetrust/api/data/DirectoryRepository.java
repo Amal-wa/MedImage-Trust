@@ -12,7 +12,8 @@ import java.util.UUID;
 
 /**
  * Données de référence du tenant de la session : politique, annuaire, protocoles, habilitations, relations d'échange.
- * Lues par api ; écrites seulement par l'outil en ligne de commande (la base refuse l'écriture au compte d'api).
+ * Lues par api ; écrites par l'outil en ligne de commande. Seule la politique change aussi depuis api, par
+ * {@code tenant_policy_set} : la base refuse toute écriture directe au compte d'api.
  */
 @Repository(dataStore = ApiPersistence.UNIT)
 public interface DirectoryRepository {
@@ -91,6 +92,13 @@ public interface DirectoryRepository {
                         + "reject_unmarked_copies) VALUES (:tenant, false, :rejected) ON CONFLICT (tenant_id) DO UPDATE "
                         + "SET reject_unmarked_copies = excluded.reject_unmarked_copies, updated_at = now()")
                 .setParameter("tenant", tenant).setParameter("rejected", rejected).executeUpdate();
+    }
+
+    /** Change un réglage pour api, avec son événement d'audit et l'alerte A5 ; faux si la valeur était déjà celle-là. */
+    default boolean setPolicy(String column, boolean value, String actor, String corr) {
+        return session().createNativeQuery("SELECT tenant_policy_set(:column, :value, :actor, :corr)", Boolean.class)
+                .setParameter("column", column).setParameter("value", value)
+                .setParameter("actor", actor).setParameter("corr", corr).getSingleResult();
     }
 
     default void saveCapability(UUID tenant, UUID subject, String capability, boolean active) {

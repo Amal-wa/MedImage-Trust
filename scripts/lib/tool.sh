@@ -15,7 +15,7 @@
 # Le code de sortie de l'outil est rendu tel quel (0 fait, 2 usage, 3 refus : rien n'est changé).
 module_tool_run() {
     local module="$1" class="$2" release props war cli_lib dir keystore jdbc_version pg_jdbc_jar url db_user
-    local password_file info status store elytron=""
+    local password_file info status store data="" copy="" elytron=""
     shift 2
     case "$module" in
         iam | api) ;;
@@ -69,9 +69,13 @@ module_tool_run() {
             store="-Dmedimage.iam.keystore.path=${keystore}"
         else
             store="-Dmedimage.api.credential-store.path=${dir}/kek-store.cs"
+            data="-Dmedimage.data.path=${MIT_DATA_DIR}"
+            # Copie des ancrages sur un autre disque : même emplacement que WildFly, lu dans sa configuration.
+            copy="$(sed -n 's|.*<property name="medimage.anchors.copy.path" value="\([^"]*\)".*|\1|p' \
+                "${MIT_BASE}/wildfly/standalone/configuration/standalone.xml")"
         fi
         # Tas borné : sans cela, la JVM prendrait jusqu'au quart de la VM, à côté de WildFly et de PostgreSQL.
-        exec java -Xmx512m "$store" \
+        exec java -Xmx512m "$store" ${data:+"$data"} ${copy:+"-Dmedimage.anchors.copy.path=${copy}"} \
             -cp "${MODULE_TOOL_WORK}/WEB-INF/classes:${MODULE_TOOL_WORK}/WEB-INF/lib/*:${cli_lib}/*:${pg_jdbc_jar}${elytron:+:${elytron}}" \
             "tn.medimagetrust.${module}.cli.${class}" "$@" --jdbc-url "$url" --db-user "$db_user" \
             --db-password-file "$password_file"

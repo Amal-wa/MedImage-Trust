@@ -32,7 +32,7 @@ class AccessTokenFamilyTest {
     private String withFamily(String fam) {
         AccessTokenClaims c = TestTokens.claims().build();
         return tokens.sign(new AccessTokenClaims(c.iss(), c.sub(), c.tid(), c.aud(), c.iat(), c.nbf(), c.exp(), c.jti(),
-                c.roles(), c.authTime(), c.amr(), c.fph(), c.etab(), fam).toJson());
+                c.roles(), c.authTime(), c.amr(), c.fph(), c.etab(), fam, c.rolesVersion()).toJson());
     }
 
     @Test

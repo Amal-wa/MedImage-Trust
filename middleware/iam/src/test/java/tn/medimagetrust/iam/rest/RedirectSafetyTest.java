@@ -136,7 +136,7 @@ class RedirectSafetyTest {
         params.put("code", "v4.local.abc-DEF_123");
         params.put("state", "etat~de.test_0123-456789");
         params.put("iss", IamFixture.ISSUER);
-        Response r = HttpSupport.authorizeRedirect(IamFixture.REDIRECT, params, null);
+        Response r = HttpSupport.redirectToClient(IamFixture.REDIRECT, params, null);
         assertEquals(303, r.getStatus());
         String location = r.getHeaderString("Location");
         assertTrue(location.startsWith(IamFixture.REDIRECT + "?"), location);
@@ -166,12 +166,12 @@ class RedirectSafetyTest {
         cases.put("iss en http", Map.of("iss", "http://iam.medimage.test"));
         cases.put("valeur nulle", java.util.Collections.singletonMap("state", null));
         cases.forEach((label, params) -> assertThrows(IllegalArgumentException.class,
-                () -> HttpSupport.authorizeRedirect(IamFixture.REDIRECT, params, null), label));
+                () -> HttpSupport.redirectToClient(IamFixture.REDIRECT, params, null), label));
     }
 
     @Test
     @DisplayName("Registre des clients : recherche par client_id ; la redirect_uri rendue est l'instance de la "
-            + "configuration, jamais la chaîne reçue ; validState ne rend qu'un state bien formé")
+            + "configuration, jamais la chaîne reçue ; parseState ne rend qu'un state bien formé")
     void registryReturnsConfiguredInstance() {
         tn.medimagetrust.iam.oauth.OAuthSettings settings = f.components.services().orElseThrow().settings();
         String received = new String(IamFixture.REDIRECT.toCharArray()); // même texte, autre objet (comme la requête)
@@ -187,9 +187,9 @@ class RedirectSafetyTest {
                 .registeredRedirect(IamFixture.REDIRECT + "#x").isEmpty());
         for (String bad : new String[] {null, "", "court", HOSTILE, "etat-de-test-0123&code=x",
             "etat-de-test-0123\nx"}) {
-            assertTrue(tn.medimagetrust.iam.oauth.OAuthService.validState(bad).isEmpty(), String.valueOf(bad));
+            assertTrue(tn.medimagetrust.iam.oauth.OAuthService.parseState(bad).isEmpty(), String.valueOf(bad));
         }
-        assertEquals(STATE, tn.medimagetrust.iam.oauth.OAuthService.validState(STATE).orElseThrow());
+        assertEquals(STATE, tn.medimagetrust.iam.oauth.OAuthService.parseState(STATE).orElseThrow());
     }
 
     @Test
@@ -199,11 +199,11 @@ class RedirectSafetyTest {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("error", "temporarily_unavailable");
         params.put("iss", IamFixture.ISSUER);
-        Response r = HttpSupport.authorizeRedirect("https://www.medimage.test/retour?app=pwa", params,
+        Response r = HttpSupport.redirectToClient("https://www.medimage.test/retour?app=pwa", params,
                 Duration.ofMillis(60_001));
         assertEquals(List.of("app", "error", "iss"), paramNames(r));
         assertEquals("61", r.getHeaderString("Retry-After"));
-        assertThrows(IllegalArgumentException.class, () -> HttpSupport.authorizeRedirect(IamFixture.REDIRECT,
+        assertThrows(IllegalArgumentException.class, () -> HttpSupport.redirectToClient(IamFixture.REDIRECT,
                 Map.of("next", "https://evil.example"), null));
     }
 }

@@ -864,31 +864,34 @@ EOF
     compgen -G "${BACKUP_DIR}/${DB_NAME}-*.dump" > /dev/null || die "aucune sauvegarde dans ${BACKUP_DIR}"
 }
 
-# Copie des fichiers chiffrés, lancée par la réussite de la sauvegarde de la base (OnSuccess) : tout fichier cité par la
+# Copie des fichiers chiffrés et des ancrages du journal, lancée par la réussite de la sauvegarde de la base (OnSuccess) : tout fichier cité par la
 # base sauvegardée est donc copié après elle. Un fichier ne change jamais et n'est jamais supprimé : seuls les nouveaux
 # sont copiés. Les KEK ne sont pas copiées ici (export chiffré, gardé hors du serveur : api-admin.sh key-export).
 setup_files_backup() {
     install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$FILES_BACKUP_DIR"
     cat > "$FILES_BACKUP_SCRIPT" <<EOF
 #!/usr/bin/env bash
-# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : copie des nouveaux fichiers chiffrés d'api, lancée par
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : copie des nouveaux fichiers chiffrés et ancrages, lancée par
 # ${FILES_BACKUP_UNIT}.service en ${DEPLOY_USER}. Copie dans un fichier temporaire, comparée puis renommée.
 set -euo pipefail
 umask 077
-src="${MIT_DATA_DIR}/files"
-dst="${FILES_BACKUP_DIR}"
-[[ -d "\$src" ]] || { echo "aucun fichier chiffré à copier"; exit 0; }
-count=0
-cd "\$src"
-while IFS= read -r -d '' f; do
-    [[ -e "\${dst}/\${f}" ]] && continue
-    mkdir -p "\${dst}/\$(dirname "\$f")"
-    cp -p -- "\$f" "\${dst}/\${f}.part"
-    cmp -s -- "\$f" "\${dst}/\${f}.part"
-    mv -f -- "\${dst}/\${f}.part" "\${dst}/\${f}"
-    count=\$(( count + 1 ))
-done < <(find . -type f ! -name '*.part' -print0)
-echo "fichiers chiffrés copiés : \${count}"
+copy_new() {
+    local src="\$1" dst="\$2" label="\$3" f count=0
+    [[ -d "\$src" ]] || { echo "\${label} : rien à copier"; return 0; }
+    cd "\$src"
+    while IFS= read -r -d '' f; do
+        [[ -e "\${dst}/\${f}" ]] && continue
+        mkdir -p "\${dst}/\$(dirname "\$f")"
+        cp -p -- "\$f" "\${dst}/\${f}.part"
+        cmp -s -- "\$f" "\${dst}/\${f}.part"
+        mv -f -- "\${dst}/\${f}.part" "\${dst}/\${f}"
+        count=\$(( count + 1 ))
+    done < <(find . -type f ! -name '*.part' -print0)
+    echo "\${label} : \${count} copiés"
+}
+copy_new "${MIT_DATA_DIR}/files" "${FILES_BACKUP_DIR}" "fichiers chiffrés"
+copy_new "${MIT_DATA_DIR}/anchors" "${FILES_BACKUP_DIR}/anchors" "ancrages du journal"
+copy_new "${MIT_DATA_DIR}/anchors-copy" "${FILES_BACKUP_DIR}/anchors-copy" "copie des ancrages"
 EOF
     chmod 755 "$FILES_BACKUP_SCRIPT"
     cat > "/etc/systemd/system/${FILES_BACKUP_UNIT}.service" <<EOF

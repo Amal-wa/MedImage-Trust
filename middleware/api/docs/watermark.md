@@ -78,11 +78,8 @@ signée par un kid révoqué si sa date d'inscription au **registre d'émission*
 signataire, précède `revokedAt`, et si l'empreinte de W est celle du registre. La date lue dans W ne compte jamais. Voir
 [`controle-copies.md`](controle-copies.md).
 
-Prévu en phase 4b (table `signing_key`, voir [`schema.md`](schema.md)) :
-
-- émettre `KEY_REGISTRY_CHANGE` (déjà dans `EventType` et dans le `CHECK` SQL) à chaque écriture du registre des clés
-  (ajout, rotation, révocation, CU17). L'outil `ApiAdmin` (`key-new`, `key-restore`) l'émet déjà ; la révocation et
-  l'enregistrement d'une clé par la PWA arrivent en phase 4b. Lecture du registre : `PostgresKeyRegistry`.
+Registre des clés (CU17, table `signing_key`, [`schema.md`](schema.md)) : chaque ajout, rotation ou révocation inscrit
+`KEY_REGISTRY_CHANGE`, par l'outil `ApiAdmin` comme par la PWA (`KeyRegistryService`). Lecture : `PostgresKeyRegistry`.
 
 Émetteur différent de celui de la clé : le dossier (§8.4, V4) ne prévoit que « inconnu, expiré ou révoqué ». Un
 émetteur qui ne possède pas ce kid n'est ni une expiration ni une révocation : la paire (kid, émetteur) est absente du

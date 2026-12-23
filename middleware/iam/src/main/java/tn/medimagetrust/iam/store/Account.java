@@ -25,17 +25,19 @@ import java.util.UUID;
  * @param throttle       compteurs de ralentissement
  * @param disabled       vrai si un administrateur a désactivé le compte : plus aucune connexion ni jeton
  * @param sessionsFrom   une session authentifiée avant cet instant n'est plus prolongée, ou null (aucune limite)
+ * @param rolesVersion   version des rôles (1 à la création, +1 à chaque changement, écrite par la base seulement) : portée
+ *                       par les jetons d'accès, un jeton d'une autre version est refusé
  */
 public record Account(UUID tenant, UUID id, String login, String passwordPhc, byte[] totpSecretEnc,
                       boolean totpConfirmed, byte[] totpPendingEnc, long totpLastStep, List<String> roles, String etab,
-                      ThrottlePolicy.State throttle, boolean disabled, Instant sessionsFrom) {
+                      ThrottlePolicy.State throttle, boolean disabled, Instant sessionsFrom, int rolesVersion) {
 
-    /** Compte actif (non désactivé), sans limite de session. */
+    /** Compte actif (non désactivé), sans limite de session, première version de ses rôles. */
     public Account(UUID tenant, UUID id, String login, String passwordPhc, byte[] totpSecretEnc, boolean totpConfirmed,
                    byte[] totpPendingEnc, long totpLastStep, List<String> roles, String etab,
                    ThrottlePolicy.State throttle) {
         this(tenant, id, login, passwordPhc, totpSecretEnc, totpConfirmed, totpPendingEnc, totpLastStep, roles, etab,
-                throttle, false, null);
+                throttle, false, null, 1);
     }
 
     public Account {
@@ -89,7 +91,7 @@ public record Account(UUID tenant, UUID id, String login, String passwordPhc, by
                 && totpConfirmed == a.totpConfirmed && Arrays.equals(totpPendingEnc, a.totpPendingEnc)
                 && totpLastStep == a.totpLastStep && roles.equals(a.roles) && etab.equals(a.etab)
                 && throttle.equals(a.throttle) && disabled == a.disabled
-                && Objects.equals(sessionsFrom, a.sessionsFrom);
+                && Objects.equals(sessionsFrom, a.sessionsFrom) && rolesVersion == a.rolesVersion;
     }
 
     @Override

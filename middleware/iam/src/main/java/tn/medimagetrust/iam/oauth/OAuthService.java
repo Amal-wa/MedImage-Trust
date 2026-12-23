@@ -214,7 +214,7 @@ public final class OAuthService {
         boolean pkceOk = "code".equals(r.responseType()) & Pkce.S256.equals(r.codeChallengeMethod())
                 & Pkce.isChallenge(r.codeChallenge());
         // Seule source du state renvoyé dans une redirection : la valeur validée, jamais r.state() directement.
-        Optional<String> state = validState(r.state());
+        Optional<String> state = parseState(r.state());
         boolean stateOk = state.isPresent();
         // Client et redirect_uri enregistrés : un refus peut être renvoyé au client par redirection.
         boolean redirectable = clientOk & redirect.isPresent();
@@ -278,7 +278,7 @@ public final class OAuthService {
      * {@code state} reçu, rendu seulement s'il a la forme permise ({@code [A-Za-z0-9._~-]{16,128}} : caractères non
      * réservés d'une URL, aucun séparateur) ; vide sinon. C'est la seule source du {@code state} renvoyé.
      */
-    public static Optional<String> validState(String received) {
+    public static Optional<String> parseState(String received) {
         if (received != null && STATE.matcher(received).matches()) {
             return Optional.of(received);
         }

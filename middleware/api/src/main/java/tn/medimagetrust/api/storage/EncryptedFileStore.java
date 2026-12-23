@@ -241,6 +241,30 @@ public class EncryptedFileStore {
         return deleted;
     }
 
+    /**
+     * Répertoire {@code name} de la racine des données, à côté des fichiers chiffrés, créé au besoin (700).
+     *
+     * @param name nom fixé par le code
+     * @throws IllegalStateException racine ou répertoire refusé
+     */
+    public Path directory(String name) {
+        return ownerOnly(files().resolveSibling(name));
+    }
+
+    /** Répertoire privé, créé au besoin ; lien symbolique, ou droits ouverts au groupe ou aux autres : refus. */
+    public static Path ownerOnly(Path directory) {
+        try {
+            createDirectory(directory);
+            if (Files.isSymbolicLink(directory)) {
+                throw new IllegalStateException("Répertoire de données refusé : lien symbolique");
+            }
+            requireOwnerOnly(directory);
+            return directory;
+        } catch (IOException e) {
+            throw new IllegalStateException("Répertoire de données absent ou inaccessible");
+        }
+    }
+
     /** Racine vérifiée une fois par processus, à la première utilisation. */
     private Path files() {
         Path f = files;

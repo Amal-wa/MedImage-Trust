@@ -81,7 +81,7 @@ final class HttpSupport {
      * qui l'encode. Nom inconnu ou valeur hors forme : refus (exception), aucune redirection. Sans cache ni référent ;
      * {@code Retry-After} (secondes, arrondi au-dessus) pour le ralentissement par adresse.
      */
-    static Response authorizeRedirect(String registeredRedirectUri, Map<String, String> params, Duration retryAfter) {
+    static Response redirectToClient(String registeredRedirectUri, Map<String, String> params, Duration retryAfter) {
         UriBuilder location = UriBuilder.fromUri(registeredRedirectUri);
         Map<String, String> checked = new LinkedHashMap<>();
         for (Map.Entry<String, String> param : params.entrySet()) {

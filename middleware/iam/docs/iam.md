@@ -84,8 +84,8 @@ Construction des redirections (succès et refus) : le client est cherché par `c
 (`OAuthSettings.client`) ; la `redirect_uri` reçue n'est comparée qu'à l'égalité exacte (caractère pour caractère :
 casse, port, fragment, chemin, encodage) avec les adresses enregistrées de ce client ; ensuite seule l'adresse
 **enregistrée** sert (l'instance de la configuration, jamais la chaîne reçue). Le `state` renvoyé n'est jamais la valeur
-brute : seulement la valeur rendue par `OAuthService.validState` (forme `[A-Za-z0-9._~-]{16,128}`, caractères non
-réservés d'une URL). Une seule fonction, `HttpSupport.authorizeRedirect`, construit le `Location` : elle part
+brute : seulement la valeur rendue par `OAuthService.parseState` (forme `[A-Za-z0-9._~-]{16,128}`, caractères non
+réservés d'une URL). Une seule fonction, `HttpSupport.redirectToClient`, construit le `Location` : elle part
 de cette valeur et ajoute `code`, `error`, `state` et `iss` par `UriBuilder.queryParam` (gabarit fixe par nom, valeurs
 passées par `buildFromMap`, donc encodées en entier : `&`, `=`, `#`, retour à la ligne, accolades) ; aucun autre nom de
 paramètre n'est accepté, aucune concaténation de chaînes ; chaque valeur est de plus contrôlée contre la forme de son
@@ -199,9 +199,37 @@ Limites :
   passe oublié. Le titulaire le verrait (son code est refusé), et l'événement est au journal. L'alerte « même origine » ne voit pas
   une activation faite depuis un autre réseau et un autre navigateur. Elle se lève aussi, à tort, si tout l'établissement sort par
   une seule adresse : le responsable sécurité vérifie auprès de la personne.
-- L'écran qui montre les alertes au responsable sécurité arrive en phase 4b. D'ici là : chaîne d'audit et journal du serveur.
-- Un rôle retiré reste dans un jeton d'accès déjà émis, 5 minutes au plus. Pour un effet immédiat : désactiver, puis réactiver.
 - Un pas TOTP ne sert qu'une fois, même après un changement de secret : attendre le code suivant (30 s au plus).
+
+#### Remettre un code d'activation
+
+Un code vaut 24 heures et une seule fois. Pour un compte neuf ou un mot de passe oublié, **le code suffit pour prendre le compte** :
+c'est la remise qui le protège.
+
+| # | Qui | Quoi |
+|---|---|---|
+| 1 | administrateur | Vérifier l'identité **avant** de créer le code : en personne avec une pièce ou un badge ; à défaut, rappeler la personne au numéro de l'annuaire de l'établissement, jamais au numéro donné dans la demande. |
+| 2 | administrateur | Créer le code quand la personne est là, ou va l'être. Un code qui attend est un code exposé. |
+| 3 | administrateur | Remettre le code en main propre. À défaut, le dicter pendant le rappel de l'étape 1. Ni message électronique, ni SMS, ni messagerie, ni papier laissé sur un bureau, ni capture d'écran. |
+| 4 | administrateur | Ne jamais donner l'identifiant et le code par la même voie. Le nom de l'établissement et l'identifiant peuvent être envoyés avant. |
+| 5 | titulaire | Activer soi-même, sur **son** poste, à l'adresse `https://www.<domaine>/activation` tapée à la main. L'administrateur ne saisit rien, ne prête pas son poste et ne regarde pas l'écran. |
+| 6 | titulaire | Choisir son mot de passe, enregistrer le second facteur, ranger les codes de secours dans un gestionnaire de mots de passe. Ne les donner à personne, administrateur compris. |
+| 7 | administrateur | Vérifier dans la liste que le compte est « actif ». Détruire toute note du code. |
+
+Cas particuliers :
+
+| Cas | Conduite |
+|---|---|
+| Code perdu, expiré ou lu par un tiers | « Nouveau code » : l'ancien ne sert plus. Reprendre à l'étape 1. |
+| Le titulaire voit « Activation refusée » avec un code neuf | Le code a pu servir à quelqu'un d'autre. Si le compte est « actif » : le désactiver, prévenir le responsable sécurité, puis « Mot de passe oublié » après son accord. |
+| La personne ne reconnaît pas la demande | Ne rien remettre. Ne pas créer de code. Prévenir le responsable sécurité : tentative de prise de compte. |
+| Alerte « même origine » (`SAME_ORIGIN_ACTIVATION`) | Le responsable sécurité, et non l'administrateur, joint la personne et lui demande si elle a activé son compte. Non : désactiver le compte. Oui, sur un réseau commun : fausse alerte. |
+| Compte d'un administrateur | Un autre administrateur remet le code. S'il n'y en a pas : outils du serveur (`docs/mise-en-production.md`). |
+| Personne qui part | Désactiver le compte : le code encore ouvert ne sert plus, les sessions se ferment. |
+
+Contrôle : chaque code laisse une entrée au journal (`.new`, `.cod`, `.mfa`, `.pwd`), chaque activation aussi (`.act`). Le responsable
+sécurité les lit dans l'écran « Audit ». Cette procédure est une règle d'organisation : la plateforme ne peut pas prouver que la remise a été
+faite en main propre.
 
 ### Comptes désactivés
 
@@ -213,8 +241,14 @@ ni à `/reauth` ; un échange de code ou un rafraîchissement est refusé et la 
 inscrire une à une. Le compte porte donc l'instant à partir duquel ses sessions valent (`sessions_from`), et chaque vérification de
 jeton, dans api comme dans iam, lit `disabled` et `sessions_from` (contrôle 9 d'`AccessTokenVerifier`). Un jeton dont
 l'authentification (`auth_time`) est antérieure est refusé dès la requête suivante, quelle que soit sa famille, même après une
-réactivation. Base injoignable : refus. Le rôle `revocation_reader` ne lit que quatre colonnes de `account` (V12). Avant V12, un
-jeton restait valable jusqu'à son expiration, 5 minutes au plus.
+réactivation. Base injoignable : refus. Le rôle `revocation_reader` ne lit que cinq colonnes de `account` (V12 et V13), jamais les rôles.
+
+**Version des rôles.** Le compte porte un numéro, `account.roles_version` : 1 à la création, plus 1 à chaque changement de rôles. Un
+déclencheur de la base l'écrit (V13) : aucune voie ne change les rôles sans changer le numéro, et personne ne le choisit. Le jeton
+d'accès porte le numéro du moment de son émission (revendication `roles_version`). Le même contrôle 9 le compare à la base : rôle retiré ou
+ajouté, le jeton est refusé dès la requête suivante, dans api comme dans iam. Le numéro ne revient jamais : un rôle rendu ne ranime
+pas un ancien jeton. La session n'est pas fermée : le rafraîchissement suivant donne un jeton aux nouveaux rôles ; la PWA,
+elle, revient à la connexion au premier refus ; recharger la page suffit. Jeton sans numéro : refusé.
 
 **Cookie représenté après une désactivation.** Un jeton de rafraîchissement n'est inscrit comme utilisé que s'il est échangé. Refusé
 pour un autre motif, il révoque sa famille, et son retour est noté `ACCOUNT_DISABLED`, `SESSION_CLOSED` ou `FAMILY_REVOKED`.
@@ -322,7 +356,7 @@ injoignable : la connexion est refusée (échec fermé).
 
 - Accès : PASETO `v4.public`, clé courante, pied `{"kid": paserkId}`, `iss`, `sub` (uuid du compte), `tid` (tenant
   du compte, UUID), `aud`
-  (`medimage-api` et `medimage-iam`), `iat`, `nbf`, `exp ≤ iat + 5 min`, `jti` de 128 bits, `roles`, `auth_time`,
+  (`medimage-api` et `medimage-iam`), `iat`, `nbf`, `exp ≤ iat + 5 min`, `jti` de 128 bits, `roles`, `roles_version`, `auth_time`,
   `amr` (`pwd`, `otp`, `mfa` ; code de secours : `pwd`, `mfa`), `fph`, `etab`, `fam` (famille : la connexion qui
   l'a émis). `AccessTokenVerifier` (core, donc api aussi) refuse un jeton dont le `jti` **ou** la famille `fam` est
   dans la liste de révocation.
@@ -516,7 +550,8 @@ Une seule base, `medimage`, pour api et iam : les tables d'iam portent des clés
 `iam/db/migration/V6__iam_account_admin.sql` (colonne `account.disabled`, droits de `iam_admin` pour désactiver un
 compte et renouveler son second facteur), puis `iam/db/migration/V11__iam_account_api.sql` (comptes à activer, codes
 d'activation, droits de `iam_account_manager` ; V7 à V10 sont à api) et `iam/db/migration/V12__iam_sessions_password_reset.sql`
-(refus immédiat, mot de passe oublié, origine d'un code). V11 échoue, sans rien changer, si un compte cumule
+(refus immédiat, mot de passe oublié, origine d'un code), puis `iam/db/migration/V13__iam_roles_version.sql` (version des rôles ;
+V14 est à api). V11 échoue, sans rien changer, si un compte cumule
 `administrateur` et un autre rôle : retirer ce cumul avant.
 Configuration commune : `middleware/db/flyway.conf` ; règles (migrations immuables, retour arrière) :
 `docs/mise-en-production.md`, section « Base de données ».

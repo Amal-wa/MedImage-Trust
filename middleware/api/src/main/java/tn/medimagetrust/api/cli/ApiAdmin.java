@@ -24,7 +24,8 @@ import java.util.regex.Pattern;
 
 /**
  * Administration des données de référence et des KEK d'api, en ligne de commande, sur le serveur
- * ({@code scripts/prod/api-admin.sh}). WildFly ne peut pas faire ces écritures : son compte de base n'en a pas le droit.
+ * ({@code scripts/prod/api-admin.sh}). WildFly ne peut pas faire ces écritures : son compte de base n'en a pas le droit,
+ * sauf par les fonctions étroites de V14 (politique, rotation et révocation d'une clé).
  *
  * <p>Mêmes règles que les outils d'iam : terminal interactif exigé, événement d'audit écrit d'abord dans la chaîne de
  * l'établissement (audit impossible : rien n'est changé), aucun secret en argument ni dans un message. Codes de
@@ -40,7 +41,8 @@ public final class ApiAdmin {
     private static final Pattern LABEL = Pattern.compile("[^\\p{Cntrl}]{1,128}");
     private static final Pattern LOGIN = Pattern.compile("[a-z0-9._-]{3,64}");
 
-    /** Commandes : mot, options attendues, aide. Toutes prennent --tenant, sauf l'export et la restauration. */
+    /** Commandes : mot, options attendues, aide. Toutes prennent --tenant, sauf l'export, la restauration et la
+     * vérification du journal. */
     enum Command {
         ISSUER("issuer", "Déclare l'établissement comme émetteur (numéro de 4 octets porté par W).",
                 "--tenant", "--label"),
@@ -66,7 +68,9 @@ public final class ApiAdmin {
                 "--tenant", "--laboratory", "--label", "--token"),
         PROTOCOL_SET("protocol-set", "Active ou retire un protocole.", "--tenant", "--id", "--active"),
         CAPABILITY("capability", "Donne ou retire une habilitation : export_recherche ou extraction_lien.",
-                "--tenant", "--login", "--capability", "--active");
+                "--tenant", "--login", "--capability", "--active"),
+        JOURNAL_VERIFY("journal-verify", "Vérifie la chaîne d'audit et les ancrages de tous les établissements et de la "
+                + "plateforme. Chaque résultat est inscrit au journal.");
 
         final String word;
         final String help;
@@ -195,6 +199,9 @@ public final class ApiAdmin {
             } finally {
                 Arrays.fill(password, '\0');
             }
+        } catch (ApiAdminService.JournalAnomaly e) {
+            out.println(e.getMessage());
+            return REFUSED;
         } catch (ApiAdminService.Refusal | IllegalStateException e) {
             // Messages fixes de l'outil et du magasin : ni secret, ni valeur saisie.
             out.println(e.getMessage() + ". Rien n'est changé.");

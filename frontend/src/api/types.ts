@@ -154,7 +154,20 @@ export interface Analyse {
   sha256?: string
 }
 
-export type RegleAlerte = 'A1' | 'A2' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7'
+export type RegleAlerte =
+  | 'A1'
+  | 'A1B'
+  | 'A2'
+  | 'A3'
+  | 'A4'
+  | 'A5'
+  | 'A6'
+  | 'A7'
+  | 'ANCHOR_FAILURE'
+  | 'VERIFICATION_STALE'
+  | 'DEGRADED_EMISSION'
+  | 'SAME_ORIGIN_ACTIVATION'
+  | 'SERVICE_NOT_CONFIGURED'
 
 export interface Alerte {
   id: string
@@ -162,6 +175,7 @@ export interface Alerte {
   horodatage: string
   gravite: 'haute' | 'moyenne' | 'basse'
   acteur?: string
+  detail?: string
   correlationId?: string
 }
 
@@ -175,10 +189,19 @@ export interface EvenementAudit {
   correlationId?: string
 }
 
-export interface Page<T> {
+/** Page du journal ou des alertes, la plus récente d'abord ; `suivant` : numéro d'entrée. */
+export interface PageJournal<T> {
   elements: T[]
-  page: number
-  total: number
+  suivant?: string
+}
+
+/** Résultat d'une vérification du journal ; `anomalies` : les 20 premières. */
+export interface VerificationChaine {
+  valide: boolean
+  verifieeLe: string
+  entrees: number
+  ancrages: number
+  anomalies: { nature: string; entree?: string }[]
 }
 
 export interface Compte {
@@ -205,29 +228,23 @@ export interface CompteEtCode {
 }
 
 export interface Parametre {
-  cle: string
-  valeur: string
-  description?: string
+  cle: 'emission_degradee' | 'deuxieme_personne' | 'texte_incruste' | 'refus_copies_non_marquees'
+  valeur: 'oui' | 'non'
+  description: string
 }
 
 export type UsageCle = 'signature_w' | 'ancrage_journal'
 
-export interface ClePublique {
-  kid: string
-  etablissement: string
-  usage: UsageCle
-  clePublique: string
-  valideDu: string
-  valideAu?: string
-  statut: 'active' | 'expiree' | 'revoquee' | 'remplacee'
-  revoqueeLe?: string
-}
+export type MotifRevocation = 'compromission' | 'perte_de_controle' | 'erreur_enregistrement' | 'autre'
 
-export interface NouvelleCle {
-  kid: string
+export interface ClePublique {
+  kid: number
   etablissement: string
   usage: UsageCle
   clePublique: string
   valideDu: string
   valideAu?: string
+  statut: 'active' | 'remplacee' | 'revoquee'
+  revoqueeLe?: string
+  motif?: MotifRevocation
 }

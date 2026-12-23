@@ -616,7 +616,7 @@ paths:
     get:
       tags: [audit]
       operationId: listerAlertes
-      summary: Alertes A1 à A7 (SEC07), lecture seule
+      summary: Alertes (SEC07), lues dans la chaîne d'audit, lecture seule, la plus récente d'abord
       x-roles: [responsable_securite]
       parameters:
         - name: regle
@@ -624,7 +624,8 @@ paths:
           schema: { $ref: '#/components/schemas/RegleAlerte' }
         - $ref: '#/components/parameters/Depuis'
         - $ref: '#/components/parameters/Jusqua'
-        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/CurseurJournal'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
           description: page d'alertes
@@ -632,13 +633,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [elements, page, total]
+                required: [elements]
                 properties:
                   elements:
                     type: array
                     items: { $ref: '#/components/schemas/Alerte' }
-                  page: { type: integer, minimum: 0 }
-                  total: { type: integer, minimum: 0 }
+                  suivant: { $ref: '#/components/schemas/NumeroEntree' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -651,10 +652,16 @@ paths:
       parameters:
         - name: type
           in: query
+          description: type exact ; un type inconnu est refusé (400)
           schema: { type: string, pattern: '^[A-Z_]{1,40}$' }
+        - name: correlation
+          in: query
+          description: identifiant de corrélation exact, pour retrouver ce qui a déclenché une alerte
+          schema: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
         - $ref: '#/components/parameters/Depuis'
         - $ref: '#/components/parameters/Jusqua'
-        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/CurseurJournal'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
           description: page d'événements
@@ -662,13 +669,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [elements, page, total]
+                required: [elements]
                 properties:
                   elements:
                     type: array
                     items: { $ref: '#/components/schemas/EvenementAudit' }
-                  page: { type: integer, minimum: 0 }
-                  total: { type: integer, minimum: 0 }
+                  suivant: { $ref: '#/components/schemas/NumeroEntree' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -676,7 +683,7 @@ paths:
     post:
       tags: [audit]
       operationId: verifierChaine
-      summary: Vérification de la chaîne du journal à la demande (SEC09) ; ne modifie aucune entrée
+      summary: Vérification de la chaîne et de ses ancrages à la demande (SEC09) ; ne modifie aucune entrée, ajoute son résultat
       x-roles: [responsable_securite]
       responses:
         '200':
@@ -685,13 +692,25 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [valide, verifieeLe]
+                required: [valide, verifieeLe, entrees, ancrages, anomalies]
                 properties:
                   valide: { type: boolean }
                   verifieeLe: { type: string, format: date-time }
+                  entrees: { type: integer, minimum: 0, description: entrées relues }
+                  ancrages: { type: integer, minimum: 0, description: ancrages contrôlés }
+                  anomalies:
+                    type: array
+                    maxItems: 20
+                    description: premières anomalies ; leur nombre total est inscrit au journal
+                    items:
+                      type: object
+                      required: [nature]
+                      properties:
+                        nature: { type: string, pattern: '^[A-Z_]{1,40}$' }
+                        entree: { $ref: '#/components/schemas/NumeroEntree' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
-        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes:
     servers:
@@ -1018,10 +1037,11 @@ paths:
       - name: cle
         in: path
         required: true
-        schema: { type: string, pattern: '^[a-z0-9._-]{1,64}$' }
+        schema: { $ref: '#/components/schemas/CleParametre' }
     put:
       tags: [administration]
       operationId: modifierParametre
+      summary: Politique de l'établissement ; chaque changement est journalisé et lève l'alerte A5
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -1031,8 +1051,9 @@ paths:
             schema:
               type: object
               required: [valeur]
+              additionalProperties: false
               properties:
-                valeur: { type: string, maxLength: 256 }
+                valeur: { $ref: '#/components/schemas/OuiNon' }
       responses:
         '200':
           description: paramètre modifié
@@ -1061,56 +1082,53 @@ paths:
         '404': { $ref: '#/components/responses/Introuvable' }
     post:
       tags: [clés]
-      operationId: enregistrerCle
-      summary: Enregistrer une clé publique d'établissement (remise hors ligne, empreinte comparée)
+      operationId: creerCle
+      summary: Première clé, ou clé suivante après la révocation de la clé active ; sans corps
+      description: |
+        Le serveur tire lui-même la clé de l'établissement et en dérive les deux clés publiques. Aucune clé n'est reçue :
+        une clé publique envoyée par un client ferait accepter les preuves d'un inconnu (SEC-K04).
       x-roles: [responsable_securite]
       x-reauth: true
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/NouvelleCle' }
       responses:
         '201':
-          description: clé enregistrée, journalisée et notifiée
+          description: clé créée et journalisée ; un nouvel export hors ligne est à faire
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ClePublique' }
-        '400': { $ref: '#/components/responses/Probleme' }
+              schema: { $ref: '#/components/schemas/NumeroCle' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /cles/{kid}/renouvellement:
     parameters: [{ $ref: '#/components/parameters/Kid' }]
     post:
       tags: [clés]
       operationId: renouvelerCle
-      summary: Nouveau kid ; l'ancien reste vérifiable mais n'est plus utilisable à l'émission (§8.6)
+      summary: Nouveau kid à la place du kid actif ; l'ancien reste vérifiable mais n'émet plus (§8.6) ; sans corps
       x-roles: [responsable_securite]
       x-reauth: true
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/NouvelleCle' }
       responses:
         '201':
-          description: nouvelle clé enregistrée
+          description: nouvelle clé créée et journalisée ; un nouvel export hors ligne est à faire
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ClePublique' }
-        '400': { $ref: '#/components/responses/Probleme' }
+              schema: { $ref: '#/components/schemas/NumeroCle' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /cles/{kid}/revocation:
     parameters: [{ $ref: '#/components/parameters/Kid' }]
     post:
       tags: [clés]
       operationId: revoquerCle
-      summary: Révocation datée (les preuves postérieures à la date sont refusées)
+      summary: Révocation immédiate et définitive des deux clés du kid ; la date est celle du serveur
+      description: |
+        Clé active révoquée : l'import et l'émission s'arrêtent (503) jusqu'à la création d'une nouvelle clé.
       x-roles: [responsable_securite]
       x-reauth: true
       requestBody:
@@ -1119,19 +1137,20 @@ paths:
           application/json:
             schema:
               type: object
-              required: [revoqueeLe, motif]
+              required: [motif]
+              additionalProperties: false
               properties:
-                revoqueeLe: { type: string, format: date-time }
-                motif: { type: string, minLength: 3, maxLength: 500 }
+                motif: { $ref: '#/components/schemas/MotifRevocation' }
       responses:
         '200':
           description: clé révoquée
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ClePublique' }
+              schema: { $ref: '#/components/schemas/NumeroCle' }
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
 
 components:
   securitySchemes:
@@ -1172,7 +1191,7 @@ components:
       name: kid
       in: path
       required: true
-      schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+      schema: { $ref: '#/components/schemas/Kid' }
     Depuis:
       name: depuis
       in: query
@@ -1195,10 +1214,11 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Uuid' }
-    Page:
-      name: page
+    CurseurJournal:
+      name: curseur
       in: query
-      schema: { type: integer, minimum: 0, default: 0 }
+      description: valeur `suivant` de la page précédente ; absent, première page ; mal formé, 400
+      schema: { $ref: '#/components/schemas/NumeroEntree' }
   responses:
     RefusIam:
       description: |
@@ -1497,24 +1517,30 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Accuse' }
         sha256: { $ref: '#/components/schemas/Sha256Hex' }
+    NumeroEntree:
+      description: numéro d'une entrée du journal de l'établissement
+      type: string
+      pattern: '^[1-9][0-9]{0,15}$'
     RegleAlerte:
       type: string
-      enum: [A1, A2, A3, A4, A5, A6, A7]
+      enum: [A1, A1B, A2, A3, A4, A5, A6, A7, ANCHOR_FAILURE, VERIFICATION_STALE, DEGRADED_EMISSION,
+             SAME_ORIGIN_ACTIVATION, SERVICE_NOT_CONFIGURED]
     Alerte:
       type: object
       required: [id, regle, horodatage, gravite]
       properties:
-        id: { $ref: '#/components/schemas/Uuid' }
+        id: { $ref: '#/components/schemas/NumeroEntree' }
         regle: { $ref: '#/components/schemas/RegleAlerte' }
         horodatage: { type: string, format: date-time }
         gravite: { type: string, enum: [haute, moyenne, basse] }
-        acteur: { type: string, maxLength: 64, description: identifiant pseudonyme }
+        acteur: { type: string, maxLength: 64, description: compte de l'événement déclencheur ; absent s'il est inconnu }
+        detail: { type: string, maxLength: 64, description: 'précision de la règle : code ou identifiant technique' }
         correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
     EvenementAudit:
       type: object
       required: [id, horodatage, type, resultat]
       properties:
-        id: { $ref: '#/components/schemas/Uuid' }
+        id: { $ref: '#/components/schemas/NumeroEntree' }
         horodatage: { type: string, format: date-time }
         type: { type: string, pattern: '^[A-Z_]{1,40}$' }
         acteur: { type: string, maxLength: 64 }
@@ -1602,13 +1628,32 @@ components:
       required: [error]
       properties:
         error: { type: string }
+    CleParametre:
+      type: string
+      enum: [emission_degradee, deuxieme_personne, texte_incruste, refus_copies_non_marquees]
+    OuiNon:
+      type: string
+      enum: [oui, non]
     Parametre:
       type: object
-      required: [cle, valeur]
+      required: [cle, valeur, description]
       properties:
-        cle: { type: string, pattern: '^[a-z0-9._-]{1,64}$' }
-        valeur: { type: string, maxLength: 256 }
+        cle: { $ref: '#/components/schemas/CleParametre' }
+        valeur: { $ref: '#/components/schemas/OuiNon' }
         description: { type: string, maxLength: 256 }
+    Kid:
+      description: numéro de clé, unique sur la plateforme
+      type: integer
+      minimum: 1
+      maximum: 65535
+    NumeroCle:
+      type: object
+      required: [kid]
+      properties:
+        kid: { $ref: '#/components/schemas/Kid' }
+    MotifRevocation:
+      type: string
+      enum: [compromission, perte_de_controle, erreur_enregistrement, autre]
     UsageCle:
       type: string
       enum: [signature_w, ancrage_journal]
@@ -1616,22 +1661,12 @@ components:
       type: object
       required: [kid, etablissement, usage, clePublique, valideDu, statut]
       properties:
-        kid: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+        kid: { $ref: '#/components/schemas/Kid' }
         etablissement: { type: string, maxLength: 128 }
         usage: { $ref: '#/components/schemas/UsageCle' }
         clePublique: { type: string, pattern: '^[A-Za-z0-9_-]{43}$', description: clé Ed25519 brute, base64url (32 octets) }
         valideDu: { type: string, format: date-time }
         valideAu: { type: string, format: date-time }
-        statut: { type: string, enum: [active, expiree, revoquee, remplacee] }
+        statut: { type: string, enum: [active, remplacee, revoquee] }
         revoqueeLe: { type: string, format: date-time }
-    NouvelleCle:
-      type: object
-      required: [kid, etablissement, usage, clePublique, valideDu]
-      additionalProperties: false
-      properties:
-        kid: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
-        etablissement: { type: string, maxLength: 128 }
-        usage: { $ref: '#/components/schemas/UsageCle' }
-        clePublique: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
-        valideDu: { type: string, format: date-time }
-        valideAu: { type: string, format: date-time }
+        motif: { $ref: '#/components/schemas/MotifRevocation' }

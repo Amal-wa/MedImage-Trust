@@ -82,12 +82,18 @@ export const MOTIF_VERIFICATION: Record<string, string> = {
 /** Règles d'alerte de SEC07. */
 export const REGLES_ALERTE: Record<RegleAlerte, string> = {
   A1: '≥ 5 échecs de connexion en 5 min sur un compte',
+  A1B: '≥ 20 échecs de connexion en 1 h sur un compte',
   A2: '≥ 3 rejets de fichiers suspects par un utilisateur en 1 h',
   A3: '≥ 3 extractions refusées en 1 h',
   A4: '4e émission dégradée ou refus de RONI en 24 h',
   A5: 'Changement de privilège',
   A6: 'Écart de SHA-256 d’un original',
-  A7: 'Rupture de la chaîne du journal',
+  A7: 'Rupture de la chaîne du journal ou de ses ancrages',
+  ANCHOR_FAILURE: 'Ancrage quotidien du journal impossible',
+  VERIFICATION_STALE: 'Journal non vérifié depuis plus de 26 h',
+  DEGRADED_EMISSION: 'Copie non marquée émise',
+  SAME_ORIGIN_ACTIVATION: 'Compte activé depuis le poste de l’administrateur',
+  SERVICE_NOT_CONFIGURED: 'Import ou émission refusé : établissement sans clé utilisable',
 }
 
 /** Fin de l'identifiant technique : distingue deux images de même modalité et de mêmes dimensions. */

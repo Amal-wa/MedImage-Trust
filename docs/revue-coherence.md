@@ -969,7 +969,7 @@ désactivation, mot de passe oublié, alerte « même origine », QR code, unit�
 | 196 | Moyen | mot de passe oublié | Le code seul donne le compte, par construction. | Alerte ci-dessus, audit `.pwd`, texte à l'écran : vérifier l'identité, remise en main propre. | `ActivationResourceTest`, `admin.test.tsx` | Risque résiduel |
 | 197 | Info | `frontend/package.json` | Nouvelle bibliothèque : `qrcode.react` 4.2.0, ISC (contient QR Code Generator, MIT), sans dépendance. | Version exacte, verrouillée ; SVG dans la page. | `activation.test.tsx` | Accepté |
 | 198 | Faible | alerte « même adresse » | Fausse alerte si tout un établissement sort par une seule adresse ; rien si l'administrateur change de réseau et de navigateur. | L'activation n'est pas bloquée ; le responsable sécurité vérifie auprès de la personne. | — | À valider |
-| 199 | Faible | rôles | Un rôle retiré reste dans un jeton déjà émis, 5 minutes au plus. | Hors demande. Effet immédiat : désactiver, puis réactiver. | — | À valider |
+| 199 | Faible | rôles | Un rôle retiré reste dans un jeton déjà émis, 5 minutes au plus. | Version des rôles, comparée à chaque requête (section 23, constat 209). | section 23 | Corrigé |
 | 200 | Info | déploiement | Les nouveaux WAR lisent des colonnes ouvertes par V12. Sans elle, tout jeton est refusé. | Le déploiement migre avant la bascule ; ordre écrit dans `mise-en-production.md`. | banc | Documenté |
 
 ### 21.3 Vérifications
@@ -1008,3 +1008,58 @@ Avant la version des rôles et la phase 4b. Ni commit ni push. Aucune correction
 | Banc réel | succès : 25 scénarios ; pic du tas 61 % |
 | ShellCheck, actionlint, gitleaks, `check-hibernate-wildfly.sh` | 0 alerte |
 | CI GitHub (dont CodeQL), Chromium sous Linux | **non lancés** sur ces corrections |
+
+## 23. Curseur de pagination, version des rôles, remise du code et phase 4b, constats 206 à 221
+
+Livré : analyse unique de la pagination, noms revus, version des rôles (V13), procédure de remise du code d'activation, puis phase 4b :
+registre des clés, paramètres, journal, alertes, ancrage quotidien, contrôle quotidien des originaux (V14). Ni commit ni push.
+
+### 23.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Curseur toujours analysé, avant toute lecture | iam : `PageRequest` ; api : `Requests.entry` | `PageRequestTest`, `AccountResourceTest.cursor`, `OversightResourceTest`, banc |
+| Rôles changés : jeton refusé à la requête suivante | V13 (`account.roles_version`, déclencheur), `AccessTokenVerifier` | `AccessTokenTenantTest`, `ActivationResourceTest.changedRolesAreRefusedAtOnce`, `PostgresRepositoriesTest.rolesVersion`, SQL iam `006`, banc |
+| Remise du code d'activation | `middleware/iam/docs/iam.md`, « Remettre un code d'activation » | procédure, sans test |
+| CU17, F13 : clés publiques, rotation, révocation | `KeyResource`, `KeyRegistryService`, `kek_reserve`, `kek_activate`, `signing_key_revoke` | `OversightResourceTest`, `OversightPostgresTest.rotation` et `.revocation`, SQL api `006`, `keys.test.tsx`, banc |
+| CU09 : paramètres de l'établissement | `ParameterResource`, `PolicyService`, `tenant_policy_set` | `OversightPostgresTest.policy`, SQL api `006`, `admin.test.tsx`, banc |
+| CU10 : journal et alertes | `JournalResource`, `AlertResource`, `JournalSearch` | `OversightPostgresTest.reading` et `.alerts`, `readonly.test.tsx`, banc |
+| SEC09 : chaîne vérifiée, ancrée chaque jour hors de la base | `JournalService`, `AnchorVolumes`, `DailyChecks`, `journal-verify` | `OversightPostgresTest` (ancrage, chaîne modifiée ou tronquée, ancrage effacé, volume en panne), `ApiAdminPostgresTest.journalVerify`, banc |
+| SEC05 : originaux relus chaque jour | `DailyChecks.originals` | `OversightPostgresTest.originals` |
+| Constat 55 : chaîne historique du tenant par défaut | `audit_chain_genesis()` (V7) | `OversightPostgresTest.legacyChain` : vérifiée et ancrée comme les autres |
+
+### 23.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 206 | Info | `AccountService.list` | CodeQL `java/user-controlled-bypass`, encore. L'analyse montre que la « méthode sensible » était `Shown.login()`, reconnue à son nom, et que les deux conditions étaient les bornes de la **taille de page**, pas le curseur. Aucun contournement : rôle, tenant et ré-authentification sont vérifiés avant. | Curseur et taille analysés en un seul endroit (`PageRequest`), toujours, avant toute requête. Absent : première page. Mal formé : 400. | `PageRequestTest`, `AccountResourceTest.cursor` | Corrigé, à confirmer par CodeQL en CI |
+| 207 | Info | noms | Des méthodes de contrôle de forme portaient un nom de contrôle de sécurité (`validLogin`, `validRoles`, `authorizeRedirect`, `currentPassword`…). | Renommées selon leur rôle. Comportement inchangé. | tests existants | Corrigé |
+| 208 | Info | déploiement | Les jetons émis avant V13 n'ont pas de version : ils sont refusés une fois. | Échec fermé voulu ; les utilisateurs rechargent la page ou se reconnectent (`mise-en-production.md`). | `AccessTokenTenantTest` | Documenté |
+| 209 | Faible | rôles | Clôture du constat 199. La base écrit la version : aucune voie ne change les rôles sans elle, et elle ne revient jamais en arrière. | Session non fermée : le rafraîchissement donne les nouveaux rôles. | voir 23.1 | Corrigé |
+| 210 | Moyen | contrat `POST /cles` | Le contrat faisait coller une clé publique et envoyer une date de révocation. Une date fournie par le client pouvait antidater une révocation, donc choisir quelles copies restent valables. | **Contrat et PWA corrigés** : aucun corps, clé tirée sur le serveur, date de la base, motif d'une liste fermée. | `OversightResourceTest`, `keys.test.tsx`, banc | Corrigé |
+| 211 | Info | contrat journal, alertes | Pagination par numéro de page : les pages glissent quand le journal grandit. | Curseur, numéro d'entrée. | `OversightPostgresTest.reading` | Corrigé |
+| 212 | Moyen | révocation | Révoquer la clé active bloque l'import et l'émission jusqu'à une nouvelle clé. | Voulu (échec fermé). Ordre des gestes écrit. | `OversightPostgresTest.revocation` | Documenté |
+| 213 | Moyen | export des KEK | Une clé créée à l'écran n'est dans aucun export tant qu'il n'est pas refait à la main. Serveur perdu entre-temps : les fichiers de cette clé sont illisibles. | Rappel à l'écran et dans la procédure. Rien ne le vérifie. | `keys.test.tsx` | Risque résiduel |
+| 214 | Moyen | ancrages | Les deux volumes sont sur le même disque tant qu'un second n'est pas réglé, et la clé d'ancrage vient d'une KEK du même serveur. | Propriété `medimage.anchors.copy.path` ; empreinte de tête aussi dans le journal du serveur. | banc : deux volumes identiques | Risque résiduel |
+| 215 | Faible | ancrages | Une chaîne sans KEK (plateforme, laboratoire non déclaré) n'a pas de clé pour signer. | Vérifiée chaque jour, non ancrée. | `OversightPostgresTest.unanchoredChains` | À valider |
+| 216 | Faible | ancrages | Effacer un ancrage des deux volumes ne se voyait pas. | L'ancrage est inscrit au journal ; son absence lève une alerte (`ANCHOR_MISSING`). | `OversightPostgresTest.truncatedChainOrErasedAnchors` | Corrigé |
+| 217 | Faible | `scripts/lib/tool.sh` | L'outil aurait cherché la copie des ancrages au mauvais endroit si elle était sur un autre disque : fausse anomalie. | L'emplacement est lu dans la configuration de WildFly. | ShellCheck ; **non essayé sur un serveur** | Corrigé |
+| 218 | Info | `AccessMatrixTest` | Les classes factices `MatrixStubs` ne servaient qu'en attendant les endpoints. | Remplacées par les vraies ressources ; mêmes vérifications, aucun test retiré. | `AccessMatrixTest` | Fait |
+| 219 | Info | stockage | Un arrêt brutal peut laisser un fichier chiffré sans ligne en base. `stockage.md` prévoyait de le relever ici. | Non fait : sans danger, il occupe seulement du disque. | — | À valider |
+| 220 | Faible | `GET /alertes` | Qualifier une alerte (CU10) n'est toujours pas prévu : lecture seule. | Écart E7 du frontend, inchangé. | — | À valider |
+| 221 | Info | consignes | Aucune consigne détaillée pour la version des rôles ni pour la remise du code n'était disponible. | Choix faits selon le constat 199 et le constat 196 ; à relire. | — | À valider |
+
+### 23.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 270, api 713 (1 sauté, même raison), iam 282 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 85, iam 44, 0 sauté |
+| SQL, `flyway-empty-db.sh`, `db-window-test.sh`, migrations immuables | succès : api 205 et iam 176 contrôles ; 14 migrations, V1 à V12 inchangées |
+| `frontend/` : `lint`, deux builds, Vitest, Playwright (`CI=true`, un seul worker, `PW_CHANNEL=msedge`) | succès : 194 et 19 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 30 scénarios (25 avant) ; pic du tas 61 % ; ancrages identiques sur les deux volumes ; `journal-verify` sans anomalie |
+| ShellCheck, actionlint, gitleaks, `check-hibernate-wildfly.sh` | 0 alerte |
+| CI GitHub (dont CodeQL), Chromium sous Linux, serveur de production | **non lancés** |
+
+Au premier passage, deux scénarios nouveaux du banc ont échoué par leur propre faute : code de secours avant la première connexion (refus
+voulu), puis une attente contraire au retour à la connexion après un refus. Scénarios corrigés ; application inchangée.

@@ -9,7 +9,7 @@
 #   keys    : clés symétrique et HMAC du magasin d'iam (migrate_iam_keys, base déjà migrée) ;
 #   start   : démarrage, puis toute la configuration jboss-cli (configure_wildfly dev) ;
 #   check-load : après les scénarios (envois de taille maximale) : pic du tas sous 75 % du maximum, mémoire de
-#             WildFly, aucune mémoire épuisée ;
+#             WildFly, aucune mémoire épuisée ; ancrages quotidiens du journal présents sur les deux volumes ;
 #   check-api : KEK vues par Elytron, tas explicite, répertoire de données (après tools.sh keys) ;
 #   publish : WAR d'api et d'iam, PWA (frontend/dist), liste des établissements (entrée standard), réglages web,
 #             rechargement.
@@ -83,6 +83,10 @@ case "${1:-}" in
         cat > "${site}/etablissements.json"
         chmod 644 "${site}/etablissements.json"
         apply_web_config "$HOME_WF" dev
+        # Contrôles quotidiens d'api dès le début des scénarios, au lieu de 10 min après le démarrage.
+        daily="/system-property=medimage.daily-checks.delay-seconds"
+        jboss_cli "$HOME_WF" --command="${daily}:read-resource" > /dev/null 2>&1 \
+            || jboss_cli "$HOME_WF" --command="${daily}:add(value=5)" > /dev/null
         reload_wildfly "$HOME_WF"
         ;;
     check-load)
@@ -107,6 +111,11 @@ case "${1:-}" in
         # Un fichier chiffré par image enregistrée, aucun fichier temporaire restant.
         [[ -z "$(find "$MIT_DATA_DIR" -type f -name '*.part' -print -quit)" ]] || die "fichier temporaire restant"
         log "OK : charge d'images sans mémoire épuisée"
+        # Ancrages du journal écrits par la tâche de WildFly : un par établissement avec clé, identiques sur les deux volumes.
+        anchors="$(find "${MIT_DATA_DIR}/anchors" -type f -name 'anchor-*.bin' | wc -l)"
+        ((anchors >= 2)) || die "ancrages du journal : ${anchors} trouvés, 2 attendus au moins"
+        diff -r "${MIT_DATA_DIR}/anchors" "${MIT_DATA_DIR}/anchors-copy" > /dev/null || die "ancrages différents entre les deux volumes"
+        log "OK : ${anchors} ancrages du journal, identiques sur les deux volumes"
         ;;
     *)
         die "usage : $0 <prepare|keys|start|check-api|publish|check-load>"

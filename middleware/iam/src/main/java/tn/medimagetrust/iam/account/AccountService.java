@@ -49,9 +49,6 @@ public final class AccountService {
     private static final Map<String, String> ROLE_CODES = roleCodes();
 
     private static final Pattern LOGIN = Pattern.compile("[a-z0-9][a-z0-9._-]{2,63}");
-    /** Nombre maximal de comptes par page. */
-    public static final int MAX_PAGE = 100;
-
     /** Même règle que la contrainte SQL de {@code account.etab}. */
     private static final Pattern UNIT = Pattern.compile("[A-Za-z0-9._:-]{1,32}");
 
@@ -154,23 +151,18 @@ public final class AccountService {
         return java.util.Collections.unmodifiableMap(out);
     }
 
-    /** Vrai si {@code login} a la forme d'un identifiant de connexion. */
-    public static boolean validLogin(String login) {
+    /** Vrai si {@code login} a la forme d'un identifiant de connexion : la forme seulement, aucun compte n'est cherché. */
+    public static boolean wellFormedLogin(String login) {
         return login != null && LOGIN.matcher(login).matches();
     }
 
-    /** Vrai si {@code cursor} est absent (null) ou a la forme de l'identifiant qui termine une page. */
-    public static boolean validCursor(String cursor) {
-        return cursor == null || LOGIN.matcher(cursor).matches();
-    }
-
     /** Vrai si {@code etab} a la forme d'une unité. */
-    public static boolean validUnit(String etab) {
+    public static boolean wellFormedUnit(String etab) {
         return etab != null && UNIT.matcher(etab).matches();
     }
 
     /** Vrai si la liste contient au moins un rôle, tous attribuables et sans doublon. */
-    public static boolean validRoles(List<String> roles) {
+    public static boolean assignableRoles(List<String> roles) {
         return roles != null && !roles.isEmpty() && ROLE_CODES.keySet().containsAll(roles)
                 && Set.copyOf(roles).size() == roles.size();
     }
@@ -180,26 +172,19 @@ public final class AccountService {
         return !roles.contains(Roles.ADMINISTRATEUR) || roles.size() == 1;
     }
 
-    /**
-     * Page de comptes par identifiant ; vide si l'appelant n'est plus administrateur.
-     *
-     * @param size 1 à {@link #MAX_PAGE}
-     */
-    public Optional<Page> list(UUID tenant, UUID admin, String after, int size) {
+    /** Page de comptes par identifiant ; vide si l'appelant n'est plus administrateur. */
+    public Optional<Page> list(UUID tenant, UUID admin, PageRequest page) {
         if (administrator(tenant, admin).isEmpty()) {
             return Optional.empty();
         }
-        if (size < 1 || size > MAX_PAGE) {
-            throw new IllegalArgumentException("Taille de page invalide");
-        }
-        List<Account> rows = store.listAccounts(tenant, after, Math.addExact(size, 1)); // un de plus : y a-t-il une suite ?
-        List<Account> shown = rows.subList(0, Math.min(size, rows.size()));
+        List<Account> rows = store.listAccounts(tenant, page.after(), page.readLimit());
+        List<Account> shown = rows.subList(0, Math.min(page.size(), rows.size()));
         Map<UUID, Instant> codes = new LinkedHashMap<>();
         for (Activation a : store.openActivations(tenant, shown.stream().map(Account::id).toList())) {
             codes.put(a.account(), a.expiresAt());
         }
         return Optional.of(new Page(shown.stream().map(a -> view(a, codes.get(a.id()))).toList(),
-                rows.size() > size ? shown.getLast().login() : null));
+                rows.size() > shown.size() ? shown.getLast().login() : null));
     }
 
     /**
@@ -214,7 +199,8 @@ public final class AccountService {
         if (administrator.isEmpty()) {
             return Optional.empty();
         }
-        if (!validLogin(login) || !validRoles(roles) || etab != null && !validUnit(etab)) {
+        String unit = etab == null ? administrator.get().etab() : etab;
+        if (!wellFormedLogin(login) || !assignableRoles(roles) || !wellFormedUnit(unit)) {
             throw new IllegalArgumentException("Compte invalide");
         }
         if (!compatible(roles)) {
@@ -224,7 +210,6 @@ public final class AccountService {
             throw new RefusedException(Refusal.LOGIN_TAKEN);
         }
         List<String> ordered = ordered(roles);
-        String unit = etab == null ? administrator.get().etab() : etab;
         UUID id = UUID.randomUUID();
         String code = ActivationCode.generate(random);
         Activation activation = activation(id, Activation.Purpose.CREATION, code, admin, clientIp);
@@ -241,7 +226,8 @@ public final class AccountService {
 
     /**
      * Change les rôles ou l'état d'un compte. Compte désactivé : plus aucune connexion ; toutes ses sessions sont fermées, et un
-     * jeton d'accès déjà émis est refusé dès la requête suivante, par api comme par iam.
+     * jeton d'accès déjà émis est refusé dès la requête suivante, par api comme par iam. Rôles changés : le jeton déjà émis
+     * est refusé de même (version des rôles) ; le rafraîchissement suivant donne un jeton aux nouveaux rôles.
      *
      * @param roles  nouveaux rôles, ou null (inchangés)
      * @param active nouvel état, ou null (inchangé)
@@ -255,7 +241,7 @@ public final class AccountService {
         if (admin.equals(id)) {
             throw new RefusedException(Refusal.OWN_ACCOUNT);
         }
-        if (roles != null && !validRoles(roles)) {
+        if (roles != null && !assignableRoles(roles)) {
             throw new IllegalArgumentException("Rôles invalides");
         }
         Account account = found.get();

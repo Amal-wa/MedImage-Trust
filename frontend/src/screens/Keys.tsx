@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { apiJson, apiPath } from '../api/client'
-import type { ClePublique, NouvelleCle, UsageCle } from '../api/types'
+import type { ClePublique, MotifRevocation, UsageCle } from '../api/types'
 import { base64UrlToBytes } from '../auth/claims'
 import { withRecentAuth } from '../auth/reauth'
 import { ErrorNotice } from '../ui/ErrorNotice'
@@ -11,9 +11,15 @@ import { useApi } from '../ui/useApi'
 const USAGES: Record<UsageCle, string> = { signature_w: 'Signature de la preuve W', ancrage_journal: 'Ancrage du journal' }
 const STATUTS: Record<ClePublique['statut'], string> = {
   active: 'active',
-  expiree: 'expirée',
   revoquee: 'révoquée',
   remplacee: 'remplacée',
+}
+
+const MOTIFS: Record<MotifRevocation, string> = {
+  compromission: 'clé peut-être connue d’un tiers',
+  perte_de_controle: 'perte de contrôle du serveur ou de l’export',
+  erreur_enregistrement: 'erreur d’enregistrement',
+  autre: 'autre motif',
 }
 
 /** Empreinte SHA-256 d'une clé publique Ed25519 (32 octets en base64url), groupée par 4, pour comparaison hors ligne. */
@@ -40,221 +46,191 @@ function Fingerprint({ value }: { value: string }) {
 }
 
 /**
- * CU17 : registre des clés publiques, géré par le seul responsable sécurité (SEC-K05). La PWA ne manipule que des
- * clés publiques : aucune clé privée ni secrète n'est reçue ni affichée (SEC-K04). Actions critiques (SEC02).
+ * CU17 : registre des clés publiques, géré par le seul responsable sécurité (SEC-K05). Le serveur tire lui-même chaque
+ * clé : la PWA n'en envoie aucune et n'affiche que des clés publiques (SEC-K04). Actions critiques (SEC02).
  */
 export function Keys() {
   const { state, reload } = useApi<ClePublique[]>('/cles')
+  const [created, setCreated] = useState<number | null>(null)
+  const onCreated = (kid: number) => {
+    setCreated(kid)
+    reload()
+  }
   return (
     <section aria-labelledby="cles">
       <h1 id="cles">Registre des clés publiques</h1>
+      {created !== null && (
+        <Notice kind="avertissement" title={`Clé ${created} créée et active`}>
+          Demandez maintenant à l’administrateur du serveur un nouvel export hors ligne des clés. Sans cet export, la perte du
+          serveur rendrait illisibles les images importées avec cette clé.
+        </Notice>
+      )}
       {state.status === 'loading' && <Notice kind="operation">Chargement…</Notice>}
       {state.status === 'error' && <ErrorNotice error={state.error} />}
       {state.status === 'ok' && (
-        <table>
-          <caption>Clés publiques des établissements</caption>
-          <thead>
-            <tr>
-              <th scope="col">kid</th>
-              <th scope="col">Établissement</th>
-              <th scope="col">Usage</th>
-              <th scope="col">Validité</th>
-              <th scope="col">Statut</th>
-              <th scope="col">Empreinte SHA-256</th>
-              <th scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {state.data.map((k) => (
-              <tr key={k.kid}>
-                <td>
-                  <code>{k.kid}</code>
-                </td>
-                <td>{k.etablissement}</td>
-                <td>{USAGES[k.usage] ?? k.usage}</td>
-                <td>
-                  du {formatDate(k.valideDu)}
-                  {k.valideAu ? ` au ${formatDate(k.valideAu)}` : ''}
-                </td>
-                <td>
-                  {STATUTS[k.statut] ?? k.statut}
-                  {k.revoqueeLe ? ` le ${formatDate(k.revoqueeLe)}` : ''}
-                </td>
-                <td>
-                  <Fingerprint value={k.clePublique} />
-                </td>
-                <td>{k.statut === 'active' && <KeyActions cle={k} onDone={reload} />}</td>
+        <>
+          {!state.data.some((k) => k.statut === 'active') && (
+            <Notice kind="avertissement" title="Aucune clé active">
+              <p>L’import et l’émission sont arrêtés jusqu’à la création d’une clé.</p>
+              <NewKey onCreated={onCreated} />
+            </Notice>
+          )}
+          <table>
+            <caption>Clés publiques de l’établissement</caption>
+            <thead>
+              <tr>
+                <th scope="col">kid</th>
+                <th scope="col">Établissement</th>
+                <th scope="col">Usage</th>
+                <th scope="col">Validité</th>
+                <th scope="col">Statut</th>
+                <th scope="col">Empreinte SHA-256</th>
+                <th scope="col">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {state.data.map((k) => (
+                <tr key={`${k.kid}-${k.usage}`}>
+                  <td>
+                    <code>{k.kid}</code>
+                  </td>
+                  <td>{k.etablissement}</td>
+                  <td>{USAGES[k.usage] ?? k.usage}</td>
+                  <td>
+                    du {formatDate(k.valideDu)}
+                    {k.valideAu ? ` au ${formatDate(k.valideAu)}` : ''}
+                  </td>
+                  <td>
+                    {STATUTS[k.statut] ?? k.statut}
+                    {k.revoqueeLe ? ` le ${formatDate(k.revoqueeLe)}` : ''}
+                    {k.motif ? ` (${MOTIFS[k.motif] ?? k.motif})` : ''}
+                  </td>
+                  <td>
+                    <Fingerprint value={k.clePublique} />
+                  </td>
+                  <td>
+                    {k.usage === 'signature_w' && k.statut !== 'revoquee' && (
+                      <KeyActions cle={k} onCreated={onCreated} onRevoked={reload} />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="hint">Un kid porte deux clés. Le renouvellement et la révocation valent toujours pour les deux.</p>
+        </>
       )}
-      <KeyForm title="Enregistrer une clé publique" onDone={reload} />
     </section>
   )
 }
 
-function KeyActions({ cle, onDone }: { cle: ClePublique; onDone: () => void }) {
-  const id = useId()
-  const [mode, setMode] = useState<'none' | 'renew' | 'revoke'>('none')
-  const [date, setDate] = useState('')
-  const [motif, setMotif] = useState('')
+function NewKey({ onCreated }: { onCreated: (kid: number) => void }) {
   const [error, setError] = useState<unknown>(null)
-  const [problem, setProblem] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
 
-  async function revoke(e: FormEvent) {
-    e.preventDefault()
-    const t = Date.parse(date)
-    if (Number.isNaN(t) || motif.trim().length < 3) return setProblem('Date et motif (3 caractères au moins) requis.')
-    setProblem(null)
+  async function create() {
+    setError(null)
+    setSending(true)
     try {
-      await withRecentAuth(() =>
-        apiJson(apiPath`/cles/${cle.kid}/revocation`, {
-          method: 'POST',
-          json: { revoqueeLe: new Date(t).toISOString(), motif: motif.trim() },
-        }),
-      )
-      setMode('none')
-      onDone()
+      onCreated((await withRecentAuth(() => apiJson<{ kid: number }>('/cles', { method: 'POST' }))).kid)
     } catch (err) {
       setError(err)
+    } finally {
+      setSending(false)
     }
   }
 
-  if (mode === 'renew') {
-    return <KeyForm title={`Renouveler ${cle.kid}`} renewOf={cle} onDone={() => { setMode('none'); onDone() }} />
-  }
-  if (mode === 'revoke') {
-    return (
-      <form onSubmit={revoke} noValidate>
-        <div className="field">
-          <label htmlFor={`${id}-d`}>Date de révocation</label>
-          <input id={`${id}-d`} type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} />
-        </div>
-        <div className="field">
-          <label htmlFor={`${id}-m`}>Motif</label>
-          <input id={`${id}-m`} value={motif} maxLength={500} onChange={(e) => setMotif(e.target.value)} />
-        </div>
-        {problem && <Notice kind="erreur">{problem}</Notice>}
-        {error !== null && <ErrorNotice error={error} />}
-        <button type="submit" className="danger">
-          Révoquer
-        </button>{' '}
-        <button type="button" className="secondary" onClick={() => setMode('none')}>
-          Annuler
-        </button>
-      </form>
-    )
-  }
   return (
     <>
-      <button type="button" className="secondary" onClick={() => setMode('renew')}>
-        Renouveler
-      </button>{' '}
-      <button type="button" className="danger" onClick={() => setMode('revoke')}>
-        Révoquer
+      <button type="button" disabled={sending} onClick={create}>
+        Créer une clé
       </button>
+      {error !== null && <ErrorNotice error={error} />}
     </>
   )
 }
 
-function KeyForm(props: { title: string; renewOf?: ClePublique; onDone: () => void }) {
+function KeyActions(props: { cle: ClePublique; onCreated: (kid: number) => void; onRevoked: () => void }) {
+  const { cle, onCreated, onRevoked } = props
   const id = useId()
-  const [kid, setKid] = useState('')
-  const [etablissement, setEtablissement] = useState(props.renewOf?.etablissement ?? '')
-  const [usage, setUsage] = useState<UsageCle>(props.renewOf?.usage ?? 'signature_w')
-  const [cle, setCle] = useState('')
-  const [valideDu, setValideDu] = useState('')
-  const [compared, setCompared] = useState(false)
+  const [mode, setMode] = useState<'none' | 'renew' | 'revoke'>('none')
+  const [motif, setMotif] = useState<MotifRevocation | ''>('')
   const [problem, setProblem] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
-  const [done, setDone] = useState(false)
+  const [sending, setSending] = useState(false)
 
-  async function onSubmit(e: FormEvent) {
+  async function send(e: FormEvent) {
     e.preventDefault()
-    setDone(false)
-    const t = Date.parse(valideDu)
-    if (!/^[A-Za-z0-9._:-]{1,64}$/.test(kid)) return setProblem('kid invalide.')
-    if (!etablissement.trim()) return setProblem('Établissement requis.')
-    if ((await keyFingerprint(cle.trim())) === null) return setProblem('Clé publique Ed25519 invalide (32 octets en base64url).')
-    if (Number.isNaN(t)) return setProblem('Date de début de validité requise.')
-    if (!compared) return setProblem('Confirmez la comparaison de l’empreinte avec celle remise hors ligne.')
+    if (mode === 'revoke' && !motif) return setProblem('Choisissez un motif.')
     setProblem(null)
     setError(null)
-    const body: NouvelleCle = {
-      kid,
-      etablissement: etablissement.trim(),
-      usage,
-      clePublique: cle.trim(),
-      valideDu: new Date(t).toISOString(),
-    }
-    const path = props.renewOf ? apiPath`/cles/${props.renewOf.kid}/renouvellement` : '/cles'
+    setSending(true)
     try {
-      await withRecentAuth(() => apiJson(path, { method: 'POST', json: body }))
-      setDone(true)
-      setKid('')
-      setCle('')
-      setCompared(false)
-      props.onDone()
+      if (mode === 'renew') {
+        const path = apiPath`/cles/${String(cle.kid)}/renouvellement`
+        const { kid } = await withRecentAuth(() => apiJson<{ kid: number }>(path, { method: 'POST' }))
+        setMode('none')
+        onCreated(kid)
+      } else {
+        const path = apiPath`/cles/${String(cle.kid)}/revocation`
+        await withRecentAuth(() => apiJson<{ kid: number }>(path, { method: 'POST', json: { motif } }))
+        setMode('none')
+        onRevoked()
+      }
     } catch (err) {
       setError(err)
+    } finally {
+      setSending(false)
     }
   }
 
-  return (
-    <form onSubmit={onSubmit} noValidate aria-labelledby={`${id}-t`}>
-      <h2 id={`${id}-t`}>{props.title}</h2>
-      <div className="field">
-        <label htmlFor={`${id}-kid`}>{props.renewOf ? 'Nouveau kid' : 'kid'}</label>
-        <input id={`${id}-kid`} value={kid} onChange={(e) => setKid(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-etab`}>Établissement</label>
-        <input
-          id={`${id}-etab`}
-          value={etablissement}
-          disabled={!!props.renewOf}
-          onChange={(e) => setEtablissement(e.target.value)}
-        />
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-usage`}>Usage</label>
-        <select
-          id={`${id}-usage`}
-          value={usage}
-          disabled={!!props.renewOf}
-          onChange={(e) => setUsage(e.target.value as UsageCle)}
-        >
-          {(Object.keys(USAGES) as UsageCle[]).map((u) => (
-            <option key={u} value={u}>
-              {USAGES[u]}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-cle`}>Clé publique Ed25519 (base64url)</label>
-        <input id={`${id}-cle`} value={cle} spellCheck={false} onChange={(e) => setCle(e.target.value)} />
-        {cle.trim() && (
-          <p className="hint">
-            Empreinte SHA-256 : <Fingerprint value={cle.trim()} />
-          </p>
+  if (mode === 'none') {
+    return (
+      <>
+        {cle.statut === 'active' && (
+          <>
+            <button type="button" className="secondary" onClick={() => setMode('renew')}>
+              Renouveler
+            </button>{' '}
+          </>
         )}
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-du`}>Valide à partir du</label>
-        <input id={`${id}-du`} type="datetime-local" value={valideDu} onChange={(e) => setValideDu(e.target.value)} />
-      </div>
-      <label>
-        <input type="checkbox" checked={compared} onChange={(e) => setCompared(e.target.checked)} /> J’ai comparé
-        l’empreinte avec celle remise hors ligne par l’établissement.
-      </label>
+        <button type="button" className="danger" onClick={() => setMode('revoke')}>
+          Révoquer
+        </button>
+      </>
+    )
+  }
+  return (
+    <form onSubmit={send} noValidate>
+      {mode === 'renew' ? (
+        <p>Une nouvelle clé remplacera la clé {cle.kid}. Les copies déjà émises restent vérifiables.</p>
+      ) : (
+        <>
+          <p>
+            Révocation immédiate et définitive de la clé {cle.kid}.
+            {cle.statut === 'active' && ' L’import et l’émission s’arrêteront jusqu’à la création d’une nouvelle clé.'}
+          </p>
+          <div className="field">
+            <label htmlFor={`${id}-m`}>Motif</label>
+            <select id={`${id}-m`} value={motif} onChange={(e) => setMotif(e.target.value as MotifRevocation | '')}>
+              <option value="">Choisir…</option>
+              {(Object.keys(MOTIFS) as MotifRevocation[]).map((m) => (
+                <option key={m} value={m}>
+                  {MOTIFS[m]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </>
+      )}
       {problem && <Notice kind="erreur">{problem}</Notice>}
       {error !== null && <ErrorNotice error={error} />}
-      {done && <Notice kind="resultat">Clé enregistrée. La modification est journalisée et notifiée.</Notice>}
-      <div className="actions">
-        <button type="submit">{props.renewOf ? 'Renouveler' : 'Enregistrer'}</button>
-      </div>
+      <button type="submit" className={mode === 'revoke' ? 'danger' : undefined} disabled={sending}>
+        {mode === 'renew' ? 'Confirmer le renouvellement' : 'Confirmer la révocation'}
+      </button>{' '}
+      <button type="button" className="secondary" disabled={sending} onClick={() => setMode('none')}>
+        Annuler
+      </button>
     </form>
   )
 }

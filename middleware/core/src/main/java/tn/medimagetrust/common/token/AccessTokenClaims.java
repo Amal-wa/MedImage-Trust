@@ -41,6 +41,8 @@ import java.util.regex.Pattern;
  * @param etab     établissement (attribut ABAC ; null si absent)
  * @param fam      famille de jetons d'iam (connexion) à laquelle appartient le jeton : un jeton dont la famille est
  *                 inscrite dans la liste de révocation est refusé ({@link AccessTokenVerifier}) ; null si absent
+ * @param rolesVersion version des rôles du compte au moment de l'émission ({@code roles_version}) : rôles changés depuis,
+ *                 jeton refusé ; null si absente (jeton émis avant cette revendication : refusé par la liste de production)
  */
 public record AccessTokenClaims(
         String iss,
@@ -56,7 +58,8 @@ public record AccessTokenClaims(
         List<String> amr,
         String fph,
         String etab,
-        String fam) {
+        String fam,
+        Integer rolesVersion) {
 
     /** Taille maximale d'un message de jeton lu. */
     static final int MAX_BYTES = 4096;
@@ -76,19 +79,22 @@ public record AccessTokenClaims(
         if (fam != null && !FAMILY.matcher(fam).matches()) {
             throw new IllegalArgumentException("fam invalide");
         }
+        if (rolesVersion != null && rolesVersion < 1) {
+            throw new IllegalArgumentException("roles_version invalide");
+        }
         aud = aud == null ? List.of() : List.copyOf(aud);
         roles = roles == null ? List.of() : List.copyOf(roles);
         amr = amr == null ? List.of() : List.copyOf(amr);
     }
 
     /**
-     * Revendications sans famille ({@code fam} absent) : jeton d'accès signé hors d'une connexion d'iam (tests,
+     * Revendications sans famille ni version des rôles : jeton d'accès signé hors d'une connexion d'iam (tests,
      * outils). Le {@code tid} reste exigé.
      */
     public AccessTokenClaims(String iss, String sub, String tid, List<String> aud, Instant iat, Instant nbf,
                              Instant exp, String jti, List<String> roles, Instant authTime, List<String> amr,
                              String fph, String etab) {
-        this(iss, sub, tid, aud, iat, nbf, exp, jti, roles, authTime, amr, fph, etab, null);
+        this(iss, sub, tid, aud, iat, nbf, exp, jti, roles, authTime, amr, fph, etab, null, null);
     }
 
     /**
@@ -113,7 +119,8 @@ public record AccessTokenClaims(
                 StrictJson.stringList(o, "amr"),
                 StrictJson.optionalString(o, "fph"),
                 StrictJson.optionalString(o, "etab"),
-                StrictJson.optionalString(o, "fam"));
+                StrictJson.optionalString(o, "fam"),
+                StrictJson.optionalPositiveInt(o, "roles_version"));
     }
 
     /** Message JSON compact (émission par iam, tests). Les dates sont tronquées à la seconde. */
@@ -142,6 +149,9 @@ public record AccessTokenClaims(
         }
         if (fam != null) {
             b.add("fam", fam);
+        }
+        if (rolesVersion != null) {
+            b.add("roles_version", rolesVersion);
         }
         return b.build().toString().getBytes(StandardCharsets.UTF_8);
     }

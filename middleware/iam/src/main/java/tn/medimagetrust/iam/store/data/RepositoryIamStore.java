@@ -334,6 +334,6 @@ public final class RepositoryIamStore implements IamStore {
         return new Account(e.tenantId, e.id, e.login, e.passwordPhc, e.totpSecretEnc, e.totpConfirmed, e.totpPendingEnc,
                 e.totpLastStep, List.of(e.roles), e.etab,
                 new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil), e.disabled,
-                e.sessionsFrom);
+                e.sessionsFrom, e.rolesVersion);
     }
 }

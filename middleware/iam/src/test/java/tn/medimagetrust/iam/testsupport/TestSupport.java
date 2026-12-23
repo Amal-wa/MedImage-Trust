@@ -93,11 +93,12 @@ public final class TestSupport {
         /** Comptes dont l'état ferme les sessions, comme la table {@code account} lue par {@code revocation_reader}. */
         public volatile IamStore accounts;
 
-        /** Même règle que la requête SQL : compte inconnu ou désactivé, ou session authentifiée avant la fermeture. */
+        /** Même règle que la requête SQL : compte inconnu ou désactivé, rôles changés, ou session authentifiée avant la fermeture. */
         @Override
-        public boolean isSessionClosed(UUID tenant, String subject, Instant authTime) {
+        public boolean isSessionClosed(UUID tenant, String subject, Instant authTime, Integer rolesVersion) {
             try {
                 return accounts.findAccount(tenant, UUID.fromString(subject)).map(a -> a.disabled()
+                        || rolesVersion == null || rolesVersion != a.rolesVersion()
                         || a.sessionsFrom() != null && authTime.isBefore(a.sessionsFrom())).orElse(true);
             } catch (RuntimeException e) {
                 return true;

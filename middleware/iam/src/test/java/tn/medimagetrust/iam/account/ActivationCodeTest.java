@@ -50,8 +50,8 @@ class ActivationCodeTest {
             if (!r.equals(Roles.ADMINISTRATEUR)) {
                 assertFalse(AccountService.compatible(List.of(r, Roles.ADMINISTRATEUR)), r);
             }
-            assertEquals(!r.equals(Roles.SERVICE), AccountService.validRoles(List.of(r)), r);
+            assertEquals(!r.equals(Roles.SERVICE), AccountService.assignableRoles(List.of(r)), r);
         }
-        assertFalse(AccountService.validRoles(List.of()));
+        assertFalse(AccountService.assignableRoles(List.of()));
     }
 }

@@ -5,7 +5,7 @@
 #   up   : PostgreSQL 18, WildFly 42 configuré par les fonctions réelles de scripts/lib/common.sh (dev), migrations
 #          Flyway (db-migrate), comptes de test créés par l'outil réel CreateAccount, api, iam et PWA déployés ;
 #   test : scénarios Playwright du projet « iam réel » (frontend/playwright.iam.config.ts : comptes, connexion, images, émission), puis
-#          contrôle du tas après la charge d'images ;
+#          contrôle du tas après la charge d'images, des ancrages et des chaînes d'audit ;
 #   down : arrêt et suppression des conteneurs et des volumes (secrets compris) ;
 #   all  : up, test, down (down même en cas d'échec).
 # Prérequis : Docker (compose), JDK et Maven déjà passés (middleware/*/target : WAR d'api et d'iam, cli-lib d'iam,
@@ -114,6 +114,7 @@ run_tests() {
     fi
     (cd "${MIT_REPO}/frontend" && NODE_EXTRA_CA_CERTS="$certificate" npx playwright test -c playwright.iam.config.ts)
     in_wildfly check-load
+    in_tools journal
 }
 
 down() {

@@ -28,4 +28,5 @@ done <<'TESTS'
 8 003_api_business
 9 004_api_policy_deposit
 10 005_api_unmarked_copies_analysis
+14 006_api_admin_keys_audit
 TESTS
