@@ -45,6 +45,11 @@ public enum AuditEventType {
     TOKEN_REFUSED,
     /** Administration d'un compte par les outils d'iam (désactivation, réactivation, nouveau second facteur). */
     ACCOUNT_ADMIN,
+    /**
+     * Alerte pour le responsable sécurité : compte activé depuis la même adresse ({@code <compte>.ip}) ou avec une session
+     * ({@code <compte>.ses}) de l'administrateur qui a émis le code.
+     */
+    SAME_ORIGIN_ACTIVATION,
     /** Fichier gardé par la plateforme, illisible ou différent de son empreinte (alerte A6). */
     INTEGRITY_FAILURE,
     /** Établissement sans KEK ou sans clé de signature utilisable : service non configuré (alerte). */

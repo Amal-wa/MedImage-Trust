@@ -57,6 +57,8 @@ final class AccountApi {
     /** Origine de l'appel à l'activation ; null : absente. */
     String origin = IamFixture.ORIGIN;
     String clientIp = "198.51.100.7";
+    /** Cookie de rafraîchissement joint à l'appel ; null : aucun. */
+    String refreshCookie;
 
     AccountApi(IamFixture f) {
         this.f = f;
@@ -102,6 +104,9 @@ final class AccountApi {
             }
             if (origin != null) {
                 request.header("Origin", origin);
+            }
+            if (refreshCookie != null) {
+                request.header("Cookie", "__Host-mit-refresh=" + refreshCookie);
             }
             dispatcher.getDefaultContextObjects().put(HttpServletRequest.class, TestSupport.connection(clientIp));
             MockHttpResponse response = new MockHttpResponse();

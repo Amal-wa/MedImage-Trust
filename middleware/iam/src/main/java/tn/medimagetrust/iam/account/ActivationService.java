@@ -5,10 +5,12 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.mfa.RecoveryCodes;
 import tn.medimagetrust.iam.mfa.Totp;
 import tn.medimagetrust.iam.mfa.TotpSecretCipher;
+import tn.medimagetrust.iam.oauth.GrantTokens;
 import tn.medimagetrust.iam.oauth.RefusalLog;
 import tn.medimagetrust.iam.oauth.RefusalReason;
 import tn.medimagetrust.iam.password.PasswordHasher;
@@ -40,13 +42,17 @@ import java.util.function.Supplier;
  *       facteur posés, 10 codes de secours rendus une fois.</li>
  * </ol>
  *
- * <p><b>Compte neuf</b> : le titulaire choisit son mot de passe (politique complète). <b>Second facteur réinitialisé</b> : son
- * mot de passe actuel est exigé, avec les mêmes compteurs qu'une connexion. L'administrateur, qui connaît le code, ne peut
- * donc pas prendre un compte déjà activé.</p>
+ * <p><b>Compte neuf ou mot de passe oublié</b> : le titulaire choisit son mot de passe (politique complète). <b>Second
+ * facteur réinitialisé</b> : son mot de passe actuel est exigé, avec les mêmes compteurs qu'une connexion. Ce code seul ne
+ * donne donc pas le compte.</p>
  *
  * <p><b>Aucune énumération.</b> Établissement ou identifiant inconnu, aucun code ouvert, code faux, échu ou déjà utilisé,
  * compte désactivé : même refus, un seul Argon2id. Les échecs comptent pour l'adresse et pour la paire « établissement,
  * identifiant ». La raison précise n'est écrite que côté serveur ({@link RefusalLog}).</p>
+ *
+ * <p><b>Alerte.</b> L'administrateur connaît le code. Un compte activé depuis son adresse (pseudonymes comparés) ou depuis un
+ * navigateur qui porte une de ses sessions lève une alerte pour le responsable sécurité
+ * ({@code SAME_ORIGIN_ACTIVATION}). L'activation n'est pas bloquée : un poste ou une adresse de sortie peut être partagé.</p>
  *
  * <p>Une réponse propre au mot de passe ou au code TOTP n'est donnée qu'après un code d'activation juste.</p>
  */
@@ -93,9 +99,15 @@ public final class ActivationService {
         }
     }
 
-    /** Saisie du titulaire. */
-    public record Claim(String tenant, String login, String code, String clientIp) {
-        /** Jamais le code. */
+    /**
+     * Saisie du titulaire.
+     *
+     * @param clientIp     adresse de l'appel
+     * @param refreshToken cookie de session joint à l'appel, ou null ; sert seulement à reconnaître le navigateur de
+     *                     l'administrateur, ne donne aucun droit
+     */
+    public record Claim(String tenant, String login, String code, String clientIp, String refreshToken) {
+        /** Jamais le code ni le cookie. */
         @Override
         public String toString() {
             return "Claim";
@@ -113,6 +125,7 @@ public final class ActivationService {
     private final IamStore store;
     private final PasswordHasher hasher;
     private final TotpSecretCipher cipher;
+    private final GrantTokens grants;
     private final ThrottleStore throttle;
     private final RefusalLog refusals;
     private final Supplier<Optional<AuditSink>> audit;
@@ -122,11 +135,13 @@ public final class ActivationService {
     /** Liste des mots de passe courants : chargée à la première activation, jamais au déploiement. */
     private volatile PasswordPolicy policy;
 
-    public ActivationService(IamStore store, PasswordHasher hasher, TotpSecretCipher cipher, ThrottleStore throttle,
-                             Supplier<Optional<AuditSink>> audit, Clock clock, SecureRandom random, String issuer) {
+    public ActivationService(IamStore store, PasswordHasher hasher, TotpSecretCipher cipher, GrantTokens grants,
+                             ThrottleStore throttle, Supplier<Optional<AuditSink>> audit, Clock clock,
+                             SecureRandom random, String issuer) {
         this.store = Objects.requireNonNull(store, "store");
         this.hasher = Objects.requireNonNull(hasher, "hasher");
         this.cipher = Objects.requireNonNull(cipher, "cipher");
+        this.grants = Objects.requireNonNull(grants, "grants");
         this.throttle = Objects.requireNonNull(throttle, "throttle");
         this.refusals = new RefusalLog(throttle, audit, clock);
         this.audit = Objects.requireNonNull(audit, "audit");
@@ -151,7 +166,7 @@ public final class ActivationService {
         try {
             store.setPendingTotp(v.tenant(), v.account().id(), cipher.seal(v.account().id(), secret));
             return new Result.Started(Totp.otpauthUri(issuer, v.account().login(), secret),
-                    v.activation().purpose() == Activation.Purpose.CREATION);
+                    v.activation().purpose().newPassword());
         } finally {
             Arrays.fill(secret, (byte) 0);
         }
@@ -176,7 +191,8 @@ public final class ActivationService {
             return refused(claim, v, RefusalReason.ACCOUNT_PENDING, now); // première étape jamais faite
         }
         String phc = null;
-        if (v.activation().purpose() == Activation.Purpose.CREATION) {
+        boolean newPassword = v.activation().purpose().newPassword();
+        if (newPassword) {
             PasswordPolicy.Refusal refusal = policy().check(password);
             if (refusal != null) {
                 return new Result.PasswordRefused(refusal);
@@ -191,13 +207,14 @@ public final class ActivationService {
         if (step.isEmpty()) {
             return new Result.TotpRefused();
         }
-        if (v.activation().purpose() == Activation.Purpose.CREATION) {
+        if (newPassword) {
             phc = hash(PasswordPolicy.hashInput(CharBuffer.wrap(password)));
         }
         List<String> codes = RecoveryCodes.generate(random);
         List<String> phcs = codes.stream().map(c -> hasher.hash(RecoveryCodes.hashInput(c))).toList();
         if (!Audit.record(audit.get(), AuditEvent.of(v.tenant(), AuditEventType.ACCOUNT_ADMIN, account.id().toString(),
-                account.id() + ".act", AuditOutcome.SUCCESS, "account_activated", clock))) {
+                account.id() + ".act", AuditOutcome.SUCCESS, "account_activated", clock))
+                || !sameOriginReported(v, claim)) {
             return new Result.Unavailable();
         }
         if (!store.completeActivation(v.tenant(), v.activation(), pending, step.getAsLong(), phc, phcs, now)) {
@@ -248,6 +265,28 @@ public final class ActivationService {
                 : activation == null ? RefusalReason.NO_ACTIVATION : waiting ? RefusalReason.LOCKED
                 : expired ? RefusalReason.ACTIVATION_EXPIRED : RefusalReason.BAD_ACTIVATION);
         return new Check(null, new Result.Refused());
+    }
+
+    /**
+     * Alerte si l'activation vient de l'administrateur qui a émis le code : une de ses sessions, ou son adresse.
+     *
+     * @return faux si l'alerte n'a pas pu être écrite (l'activation est alors refusée : jamais d'activation muette)
+     */
+    private boolean sameOriginReported(Verified v, Claim claim) {
+        String admin = v.activation().createdBy().toString();
+        boolean session = grants.openRefresh(claim.refreshToken())
+                .filter(t -> t.tid().equals(v.tenant().toString()) && t.sub().toString().equals(admin)).isPresent();
+        String origin = v.activation().originIp();
+        boolean address = origin != null && origin.equals(throttle.pseudonym(ThrottleStore.Scope.IP,
+                claim.clientIp()));
+        if (!session && !address) {
+            return true;
+        }
+        SafeLog.warn("Alerte de sécurité SAME_ORIGIN_ACTIVATION : compte={0} activé depuis {1} de l'administrateur {2}",
+                v.account().id(), session ? "une session" : "l'adresse", admin);
+        return Audit.record(audit.get(), AuditEvent.of(v.tenant(), AuditEventType.SAME_ORIGIN_ACTIVATION, "system",
+                v.account().id() + (session ? ".ses" : ".ip"), AuditOutcome.SUCCESS,
+                session ? "same_session" : "same_address", clock));
     }
 
     /** Mot de passe actuel, avec les compteurs du compte (les mêmes qu'à la connexion) ; null s'il est juste. */

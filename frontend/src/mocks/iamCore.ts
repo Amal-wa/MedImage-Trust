@@ -58,6 +58,7 @@ export const DEFAULT_REDIRECT_URIS: readonly string[] = [
 
 /** Formats d'iam (contrat : frontend/contract/iam-authorize.json, vérifié des deux côtés). */
 const LOGIN = /^[a-z0-9][a-z0-9._-]{2,63}$/
+const UNITE = /^[A-Za-z0-9._:-]{1,32}$/
 const TENANT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const TOTP = /^[0-9]{6}$/
 
@@ -76,7 +77,7 @@ interface MockAccount extends MockUser {
   password: string | null
   secondFactor: boolean
   disabled: boolean
-  /** Une session ouverte avant cet instant n'est plus prolongée. */
+  /** Une session ouverte avant cet instant est fermée. */
   sessionsFrom: number
   code?: { value: string; exp: number; started: boolean }
 }
@@ -301,6 +302,12 @@ export class MockIam {
     return back({ code })
   }
 
+  /** Session d'un jeton d'accès ; comme iam et api, fermée dès que le compte est désactivé ou réinitialisé. */
+  private live(bearer: string | null) {
+    const s = bearer ? this.sessions.get(bearer) : undefined
+    return s && MockIam.usable(s.user, s.authTime) ? s : undefined
+  }
+
   token(form: URLSearchParams, cookies: Record<string, string>): IamResponse {
     const grant = form.get('grant_type')
     if (form.get('client_id') !== CLIENT_ID) return oauthError(401, 'invalid_client')
@@ -330,7 +337,7 @@ export class MockIam {
   }
 
   reauth(bearer: string | null, form: URLSearchParams): IamResponse {
-    const s = bearer ? this.sessions.get(bearer) : undefined
+    const s = this.live(bearer)
     if (!s) return oauthError(401, 'access_denied')
     const secondOk = form.has('totp')
       ? form.get('totp') === DEMO_TOTP
@@ -381,16 +388,16 @@ export class MockIam {
 
   /** /admin/comptes… ; `path` sans la requête. */
   admin(method: string, path: string, query: URLSearchParams, bearer: string | null, body: string): IamResponse {
-    const s = bearer ? this.sessions.get(bearer) : undefined
+    const s = this.live(bearer)
     if (!s) return problem(401, 'about:blank', { 'WWW-Authenticate': 'Bearer' })
-    if (!s.user.roles.includes('administrateur') || s.user.disabled) return problem(404)
+    if (!s.user.roles.includes('administrateur')) return problem(404)
     if (method !== 'GET' && this.now() - s.authTime > REAUTH_MAX_AGE_MS) {
       return problem(401, 'urn:medimage:problem:reauthentication-required', {
         'WWW-Authenticate': 'Bearer error="insufficient_user_authentication", max_age=300',
       })
     }
     const own = [...this.accounts.values()].filter((a) => a.tenant === s.user.tenant)
-    const m = /^\/admin\/comptes(?:\/([0-9a-f-]{36})(\/activation|\/second-facteur)?)?$/.exec(path)
+    const m = /^\/admin\/comptes(?:\/([0-9a-f-]{36})(\/activation|\/second-facteur|\/mot-de-passe)?)?$/.exec(path)
     if (!m) return problem(404)
     const [, id, action] = m
     if (id === undefined) {
@@ -407,7 +414,9 @@ export class MockIam {
       const o = parseObject(body)
       const roles = MockIam.rolesOf(o?.roles)
       const login = o?.identifiant
+      const etab = o?.etab === undefined ? s.user.etab : o.etab
       if (typeof login !== 'string' || !LOGIN.test(login) || !roles) return problem(400)
+      if (typeof etab !== 'string' || !UNITE.test(etab)) return problem(400)
       if (roles.includes('administrateur') && roles.length > 1) {
         return problem(409, 'urn:medimage:problem:role-combination-forbidden')
       }
@@ -415,7 +424,7 @@ export class MockIam {
       if (this.accounts.has(key)) return problem(409, 'urn:medimage:problem:login-taken')
       const newId = crypto.randomUUID()
       const a: MockAccount = {
-        id: newId, sub: newId, login, roles, tenant: s.user.tenant, etab: s.user.etab,
+        id: newId, sub: newId, login, roles, tenant: s.user.tenant, etab,
         password: null, secondFactor: false, disabled: false, sessionsFrom: 0,
       }
       this.accounts.set(key, a)
@@ -425,10 +434,12 @@ export class MockIam {
     if (!a) return problem(404)
     if (a === s.user) return problem(409, 'urn:medimage:problem:own-account')
     if (action) {
-      const reset = action === '/second-facteur'
       const activated = a.password !== null && a.secondFactor
-      if (a.disabled || activated !== reset) return problem(409)
-      if (reset) {
+      const forgotten = action === '/mot-de-passe'
+      const allowed = forgotten ? a.password !== null : activated === (action === '/second-facteur')
+      if (a.disabled || !allowed) return problem(409)
+      if (forgotten) a.password = null
+      if (action !== '/activation') {
         a.secondFactor = false
         a.sessionsFrom = this.now()
       }
@@ -496,7 +507,7 @@ export class MockIam {
 
   /** Jeton connu et non révoqué (utilisé par les mocks d'API pour simuler un 401 après déconnexion). */
   isLive(bearer: string): boolean {
-    return this.sessions.has(bearer)
+    return this.live(bearer) !== undefined
   }
 
   private issue(user: MockAccount, authTime: number): IamResponse {

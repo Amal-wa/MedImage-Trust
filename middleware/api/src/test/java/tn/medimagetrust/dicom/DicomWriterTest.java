@@ -182,6 +182,77 @@ class DicomWriterTest {
         assertSamePixels(rt.marked().result().image(), rt.copy().image());
     }
 
+    /** Fichier d'entrée dans la syntaxe donnée ; une syntaxe acceptée sans fichier de test fait échouer le test. */
+    private static DicomFixture inSyntax(String syntax, PixelImage img) throws Exception {
+        DicomFixture explicit = DicomFixture.of(img, 16, 0);
+        return switch (syntax) {
+            case DicomFixture.EXPLICIT_LE -> explicit;
+            case DicomFixture.IMPLICIT_LE -> {
+                DicomFixture implicit = DicomFixture.of(img, 16, 0);
+                implicit.transferSyntax = DicomFixture.IMPLICIT_LE;
+                implicit.elements.clear();
+                DicomReaderTest.reencode(explicit, implicit);
+                yield implicit;
+            }
+            default -> throw new AssertionError("syntaxe acceptée sans aller-retour : " + syntax);
+        };
+    }
+
+    /** UID {@code 2.25.<entier>} de {@code digits} chiffres (39 au plus, comme un UUID). */
+    private static String uidOf(int digits) {
+        return DicomWriter.UUID_ROOT + "3".repeat(digits);
+    }
+
+    @Test
+    void everyWrittenCopyIsReadableForEverySyntaxAndUidLength() throws Exception {
+        PixelImage img = phantom(12, 200, 40, 2000, 200);
+        for (String syntax : DicomReader.ACCEPTED_TRANSFER_SYNTAXES) {
+            DicomImage original = DicomReaderTest.read(inSyntax(syntax, img).bytes());
+            assertEquals(syntax, original.transferSyntaxUid());
+            EmbeddingResult marked = DicomMarking.mark(original.image(), SEED).result();
+            for (int digits = 1; digits <= 39; digits++) {
+                String uid = uidOf(digits);
+                DicomWriter writer = new DicomWriter(() -> uid);
+                ByteArrayOutputStream plain = new ByteArrayOutputStream();
+                ByteArrayOutputStream copy = new ByteArrayOutputStream();
+                ByteArrayOutputStream research = new ByteArrayOutputStream();
+                byte[] pseudonym = java.util.Arrays.copyOf(new byte[] {(byte) digits}, 16);
+                assertEquals(uid, writer.writeUnmarkedCopy(original, plain));
+                assertEquals(uid, writer.writeCopy(original, marked, copy));
+                assertEquals(uid, writer.writeResearchCopy(original, marked, u -> pseudonym, research));
+                assertReadable(plain.toByteArray(), uid, original.image());
+                assertReadable(copy.toByteArray(), uid, marked.image());
+                assertReadable(research.toByteArray(), uid, marked.image());
+            }
+        }
+    }
+
+    private static void assertReadable(byte[] file, String uid, PixelImage pixels) throws Exception {
+        DicomImage read = DicomReaderTest.read(file);
+        assertEquals(UID.ExplicitVRLittleEndian, read.transferSyntaxUid());
+        assertEquals(uid, read.sopInstanceUid());
+        assertSamePixels(pixels, read.image());
+    }
+
+    /**
+     * Un UID remplacé comme du texte par un UID d'une autre longueur donne un fichier mal formé (longueurs des éléments fausses),
+     * que la lecture refuse ; la réécriture DICOM donne un fichier lisible.
+     */
+    @Test
+    void textualUidReplacementBreaksTheFileButRewritingDoesNot() throws Exception {
+        DicomImage original = DicomReaderTest.read(DicomFixture.of(phantom(12, 200, 40, 2000, 200), 16, 0).bytes());
+        for (int[] digits : new int[][] {{39, 37}, {37, 39}, {38, 36}}) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            new DicomWriter(() -> uidOf(digits[0])).writeUnmarkedCopy(original, out);
+            byte[] file = out.toByteArray();
+            byte[] text = new String(file, StandardCharsets.ISO_8859_1).replace(uidOf(digits[0]), uidOf(digits[1]))
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            DicomRejectedException e = assertThrows(DicomRejectedException.class, () -> DicomReaderTest.read(text));
+            assertEquals(DicomRejectedException.Reason.UNSUPPORTED_TRANSFER_SYNTAX, e.reason());
+            assertReadable(DicomPipelineSupport.sousIdentifiant(file, uidOf(digits[1])), uidOf(digits[1]), original.image());
+        }
+    }
+
     @Test
     void nonMarkableOriginalIsRefused() throws Exception {
         DicomFixture f = DicomFixture.of(phantom(12, 200, 40, 2000, 200), 16, 0);

@@ -1,4 +1,6 @@
-import { useId, useState, type FormEvent } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, Navigate } from 'react-router'
 import {
   canonicalActivationCode, commencerActivation, terminerActivation, type Claim, type MotifMotDePasse, type Refus,
@@ -49,13 +51,27 @@ interface Enrolement {
 
 /**
  * CU09 : activation d'un compte par son titulaire, avec le code à usage unique remis par l'administrateur. Compte neuf : le
- * titulaire choisit son mot de passe ; second facteur réinitialisé : il saisit son mot de passe actuel. Rien n'est stocké :
- * quitter la page efface le secret et les codes de secours.
+ * titulaire choisit son mot de passe ; mot de passe oublié : de même ; second facteur réinitialisé : il saisit son mot de passe
+ * actuel. Rien n'est stocké : quitter la page efface la saisie, le secret, son QR code et les codes de secours.
  */
 export function Activation() {
   const session = useSession()
   const [enrolement, setEnrolement] = useState<Enrolement | null>(null)
   const [codes, setCodes] = useState<string[] | null>(null)
+  const [visite, setVisite] = useState(0)
+
+  // Page quittée : vidée avant que le navigateur ne la garde pour le bouton « Précédent ». `visite` recrée les formulaires vides.
+  useEffect(() => {
+    const vider = () =>
+      flushSync(() => {
+        setEnrolement(null)
+        setCodes(null)
+        setVisite((n) => n + 1)
+      })
+    window.addEventListener('pagehide', vider)
+    return () => window.removeEventListener('pagehide', vider)
+  }, [])
+
   if (session) return <Navigate to="/" replace />
   return (
     <main id="contenu" className="login">
@@ -72,7 +88,7 @@ export function Activation() {
           onRestart={() => setEnrolement(null)}
         />
       ) : (
-        <Debut onStarted={setEnrolement} />
+        <Debut key={visite} onStarted={setEnrolement} />
       )}
       {!codes && (
         <p>
@@ -185,9 +201,19 @@ function Fin(props: { enrolement: Enrolement; onDone: (codes: string[]) => void;
       {refus && <RefusNotice refus={refus} />}
       <h2>1. Application d’authentification</h2>
       <p>
-        Dans votre application, ajoutez un compte avec cette clé (type TOTP, 6 chiffres, 30 secondes). Elle n’est montrée
-        qu’ici.
+        Dans votre application, ajoutez un compte en scannant ce QR code. Il n’est montré qu’ici : ne le photographiez pas, ne
+        l’envoyez à personne.
       </p>
+      {/* Dessiné dans la page (SVG) : la clé n'est envoyée à aucun service. */}
+      <QRCodeSVG
+        value={otpauthUri}
+        size={200}
+        level="M"
+        marginSize={4}
+        title="QR code à scanner avec l’application d’authentification"
+        data-testid="qr-totp"
+      />
+      <p>Sans appareil photo, saisissez cette clé (type TOTP, 6 chiffres, 30 secondes) :</p>
       <p>
         <code data-testid="secret-totp">{secret.match(/.{1,4}/g)?.join(' ')}</code>
       </p>

@@ -7,6 +7,7 @@ import jakarta.json.JsonArrayBuilder;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonValue;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
@@ -67,7 +68,8 @@ public class AccountResource {
     /** Opération sur les comptes : vide si le compte est introuvable. */
     @FunctionalInterface
     private interface Operation {
-        Optional<Response> run(AccountService accounts, UUID tenant, UUID admin) throws AccountService.RefusedException;
+        Optional<Response> run(AccountService accounts, UUID tenant, UUID admin, String clientIp)
+                throws AccountService.RefusedException;
     }
 
     /** Page de comptes : {@code curseur} (identifiant du dernier compte lu) et {@code taille} (1 à 100, 50 par défaut). */
@@ -76,7 +78,7 @@ public class AccountResource {
     @RolesAllowed(Roles.ADMINISTRATEUR)
     public Response listerComptes(@Context SecurityContext security, @QueryParam("curseur") String cursor,
                                   @QueryParam("taille") String size) {
-        return run(security, (accounts, tenant, admin) -> {
+        return run(security, null, (accounts, tenant, admin, clientIp) -> {
             if (cursor != null && !AccountService.validLogin(cursor) || size != null && !SIZE.matcher(size).matches()) {
                 throw new IllegalArgumentException("Page invalide");
             }
@@ -93,16 +95,18 @@ public class AccountResource {
         });
     }
 
-    /** {@code {"identifiant":"…","roles":["…"]}} : compte à activer, et son code. */
+    /** {@code {"identifiant":"…","roles":["…"],"etab":"…"}} : compte à activer, et son code. {@code etab} : facultatif. */
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed(Roles.ADMINISTRATEUR)
     @RequireRecentAuth
-    public Response creerCompte(@Context SecurityContext security, InputStream body) {
-        return run(security, (accounts, tenant, admin) -> {
-            JsonObject o = Bodies.json(body, MAX_BODY, Set.of("identifiant", "roles"));
-            return accounts.create(tenant, admin, StrictJson.string(o, "identifiant"), StrictJson.stringList(o, "roles"))
+    public Response creerCompte(@Context SecurityContext security, @Context HttpServletRequest request,
+                                InputStream body) {
+        return run(security, request, (accounts, tenant, admin, clientIp) -> {
+            JsonObject o = Bodies.json(body, MAX_BODY, Set.of("identifiant", "roles", "etab"));
+            return accounts.create(tenant, admin, StrictJson.string(o, "identifiant"), StrictJson.stringList(o, "roles"),
+                            o.containsKey("etab") ? StrictJson.string(o, "etab") : null, clientIp)
                     .map(issued -> ok(201, json(issued)));
         });
     }
@@ -116,7 +120,7 @@ public class AccountResource {
     @RequireRecentAuth
     public Response modifierCompte(@Context SecurityContext security, @PathParam("compteId") String accountId,
                                    InputStream body) {
-        return on(security, accountId, (accounts, tenant, admin, id) -> {
+        return on(security, null, accountId, (accounts, tenant, admin, id, clientIp) -> {
             JsonObject o = Bodies.json(body, MAX_BODY, Set.of("roles", "actif"));
             if (o.isEmpty()) {
                 throw new IllegalArgumentException("Aucun changement demandé");
@@ -137,9 +141,10 @@ public class AccountResource {
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed(Roles.ADMINISTRATEUR)
     @RequireRecentAuth
-    public Response renouvelerCode(@Context SecurityContext security, @PathParam("compteId") String accountId) {
-        return on(security, accountId, (accounts, tenant, admin, id) ->
-                accounts.renewCode(tenant, admin, id).map(issued -> ok(200, json(issued))));
+    public Response renouvelerCode(@Context SecurityContext security, @Context HttpServletRequest request,
+                                   @PathParam("compteId") String accountId) {
+        return on(security, request, accountId, (accounts, tenant, admin, id, clientIp) ->
+                accounts.renewCode(tenant, admin, id, clientIp).map(issued -> ok(200, json(issued))));
     }
 
     /** Second facteur réinitialisé, et code d'activation. */
@@ -148,27 +153,41 @@ public class AccountResource {
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed(Roles.ADMINISTRATEUR)
     @RequireRecentAuth
-    public Response reinitialiserSecondFacteur(@Context SecurityContext security,
+    public Response reinitialiserSecondFacteur(@Context SecurityContext security, @Context HttpServletRequest request,
                                                @PathParam("compteId") String accountId) {
-        return on(security, accountId, (accounts, tenant, admin, id) ->
-                accounts.resetSecondFactor(tenant, admin, id).map(issued -> ok(200, json(issued))));
+        return on(security, request, accountId, (accounts, tenant, admin, id, clientIp) ->
+                accounts.resetSecondFactor(tenant, admin, id, clientIp).map(issued -> ok(200, json(issued))));
+    }
+
+    /** Mot de passe oublié : même compte, mot de passe et second facteur à choisir de nouveau, et code d'activation. */
+    @POST
+    @Path("/{compteId}/mot-de-passe")
+    @Produces(MediaType.APPLICATION_JSON)
+    @RolesAllowed(Roles.ADMINISTRATEUR)
+    @RequireRecentAuth
+    public Response reinitialiserMotDePasse(@Context SecurityContext security, @Context HttpServletRequest request,
+                                            @PathParam("compteId") String accountId) {
+        return on(security, request, accountId, (accounts, tenant, admin, id, clientIp) ->
+                accounts.resetPassword(tenant, admin, id, clientIp).map(issued -> ok(200, json(issued))));
     }
 
     /** Opération sur un compte désigné par le chemin. */
     @FunctionalInterface
     private interface TargetOperation {
-        Optional<Response> run(AccountService accounts, UUID tenant, UUID admin, UUID id)
+        Optional<Response> run(AccountService accounts, UUID tenant, UUID admin, UUID id, String clientIp)
                 throws AccountService.RefusedException;
     }
 
-    private Response on(SecurityContext security, String accountId, TargetOperation operation) {
-        return run(security, (accounts, tenant, admin) -> {
+    private Response on(SecurityContext security, HttpServletRequest request, String accountId,
+                        TargetOperation operation) {
+        return run(security, request, (accounts, tenant, admin, clientIp) -> {
             Optional<UUID> id = Bodies.uuid(accountId);
-            return id.isEmpty() ? Optional.empty() : operation.run(accounts, tenant, admin, id.get());
+            return id.isEmpty() ? Optional.empty() : operation.run(accounts, tenant, admin, id.get(), clientIp);
         });
     }
 
-    private Response run(SecurityContext security, Operation operation) {
+    /** @param request appel, pour l'adresse de l'administrateur ; null si l'opération n'émet pas de code */
+    private Response run(SecurityContext security, HttpServletRequest request, Operation operation) {
         Optional<IamComponents.Services> services = components.services();
         if (services.isEmpty()) {
             return Problems.response(503);
@@ -181,7 +200,8 @@ public class AccountResource {
             return Problems.response(404);
         }
         try {
-            return operation.run(services.get().accounts(), principal.tid(), admin.get())
+            return operation.run(services.get().accounts(), principal.tid(), admin.get(),
+                            HttpSupport.clientIp(request, services.get().settings()))
                     .orElseGet(() -> Problems.response(404));
         } catch (AccountService.RefusedException e) {
             return Problems.builder(409, switch (e.refusal()) {

@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { getAccessToken } from '../../src/auth/tokenStore'
 import { rolesProblem } from '../../src/screens/Admin'
 import { cfg, iam, loginAs, recordRequests, renderAt, server } from './helpers'
 
@@ -93,6 +94,41 @@ describe('CU09 comptes, sur l’hôte iam', () => {
     await userEvent.click(within(tr).getByRole('button', { name: 'Enregistrer' }))
     await waitFor(async () => expect(within(await ligne('clinicien')).getByText('désactivé')).toBeInTheDocument())
     await expect(loginAs('clinicien')).rejects.toThrow('refused')
+  })
+
+  it('mot de passe oublié : confirmation, puis code ; la session ouverte est refusée tout de suite, l’ancien mot de passe aussi', async () => {
+    await loginAs('clinicien')
+    const ouverte = getAccessToken()!
+    expect(iam.isLive(ouverte)).toBe(true)
+    await loginAs('admin')
+    renderAt('/administration')
+    const tr = await ligne('clinicien')
+    const seen = recordRequests()
+    await userEvent.click(within(tr).getByRole('button', { name: 'Mot de passe oublié' }))
+    expect(within(tr).getByText(/Vérifiez l’identité de la personne/)).toBeInTheDocument()
+    expect(seen).toEqual([])
+    await userEvent.click(within(tr).getByRole('button', { name: 'Confirmer et émettre un code' }))
+    expect(within(await screen.findByTestId('code-activation')).getByText(CODE)).toBeInTheDocument()
+    await waitFor(async () => expect(within(await ligne('clinicien')).getByText('à activer')).toBeInTheDocument())
+    expect(iam.isLive(ouverte)).toBe(false)
+    await expect(loginAs('clinicien')).rejects.toThrow('refused')
+  })
+
+  it('unité : facultative, celle de l’administrateur par défaut ; format contrôlé avant tout envoi', async () => {
+    await loginAs('admin')
+    renderAt('/administration')
+    await creer('sans-unite', 'Clinicien')
+    expect(within(await ligne('sans-unite')).getByText('H1')).toBeInTheDocument()
+    const seen = recordRequests()
+    await userEvent.type(screen.getByLabelText('Unité (facultatif)'), 'Radio 2')
+    await creer('avec-unite', 'Clinicien')
+    expect(screen.getByText(/^Unité : 32 caractères au plus/)).toBeInTheDocument()
+    expect(seen.filter((s) => s.method === 'POST')).toEqual([])
+    await userEvent.clear(screen.getByLabelText('Unité (facultatif)'))
+    await userEvent.type(screen.getByLabelText('Unité (facultatif)'), 'Radio-2')
+    await userEvent.click(screen.getByRole('button', { name: 'Créer le compte' }))
+    expect(within(await ligne('avec-unite')).getByText('Radio-2')).toBeInTheDocument()
+    expect(screen.getByLabelText('Unité (facultatif)')).toHaveValue('')
   })
 
   it('authentification ancienne : ré-authentification demandée avant la création (SEC02)', async () => {

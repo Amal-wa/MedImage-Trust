@@ -192,16 +192,22 @@ public final class RepositoryIamStore implements IamStore {
     }
 
     @Override
-    public boolean issueActivation(UUID tenant, Activation activation, boolean activated) {
+    public boolean issueActivation(UUID tenant, Activation activation, Reset reset) {
         UUID id = activation.account();
         Instant now = activation.createdAt();
         return tx(tenant, r -> {
             Account current = r.lockedAccount(id).map(RepositoryIamStore::account).orElse(null);
-            if (current == null || current.disabled() || current.activated() != activated) {
+            if (current == null || current.disabled()
+                    || !(reset == Reset.PASSWORD ? current.passwordPhc() != null
+                            : current.activated() == (reset == Reset.SECOND_FACTOR))) {
                 return false;
             }
-            if (activated) {
-                r.removeSecondFactor(id);
+            if (reset != Reset.NONE) {
+                if (reset == Reset.SECOND_FACTOR) {
+                    r.removeSecondFactor(id);
+                } else if (!r.forgetPassword(id)) {
+                    return false;
+                }
                 r.invalidateRecoveryCodes(id, now);
                 r.closeSessions(id, now);
             }

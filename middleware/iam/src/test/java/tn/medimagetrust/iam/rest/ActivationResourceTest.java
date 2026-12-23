@@ -403,4 +403,263 @@ class ActivationResourceTest {
         assertTrue(mfa.enroll(f.tenant, alice.id(), before).isEmpty(), "session d'avant");
         assertNotEquals(true, mfa.confirm(f.tenant, alice.id(), before, totp(secret)).isPresent());
     }
+
+    // ------------------------------------------------------------------------------------------------- mot de passe oublié
+
+    private String forget(UUID account) {
+        AccountApi.Answer a = api.as(f.tenant, admin.id(), Roles.ADMINISTRATEUR)
+                .post("/admin/comptes/" + account + "/mot-de-passe", null);
+        assertEquals(200, a.status(), a.body());
+        return a.json().getString("codeActivation");
+    }
+
+    @Test
+    @DisplayName("Mot de passe oublié : le titulaire choisit mot de passe et second facteur ; les anciens ne valent plus rien")
+    void forgottenPassword() {
+        IamFixture.TestAccount alice = f.createAccount("alice-h1", List.of(Roles.CLINICIEN));
+        String code = forget(alice.id());
+        assertEquals("access_denied", TestSupport.authorizeError(authorize("alice-h1", alice.passwordText(),
+                f.totpNow(alice), null, verifier())), "ancien mot de passe");
+        AccountApi.Answer started = begin("alice-h1", code);
+        assertEquals("nouveau", started.json().getString("motDePasse"));
+        byte[] secret = secret(started);
+        String password = f.randomPasswordText();
+        assertEquals(200, end("alice-h1", code, password, totp(secret)).status());
+        assertEquals(400, begin("alice-h1", code).status(), "code à usage unique");
+        f.clock.advance(Duration.ofSeconds(30));
+        assertEquals("access_denied", TestSupport.authorizeError(authorize("alice-h1", alice.passwordText(), totp(secret),
+                null, verifier())), "ancien mot de passe");
+        f.clock.advance(Duration.ofSeconds(30));
+        String v = verifier();
+        Response tokens = exchange(authorize("alice-h1", password, totp(secret), null, v), v);
+        assertEquals(200, tokens.getStatus());
+        assertEquals(alice.id(), f.store.findAccountByLogin(f.tenant, "alice-h1").orElseThrow().id(), "même compte");
+    }
+
+    // ------------------------------------------------------------------------------------------------- refus immédiat
+
+    /** Session ouverte : jeton d'accès, empreinte et cookie de rafraîchissement. */
+    private record Session(String access, String fingerprint, String cookie) {
+    }
+
+    private Session session(IamFixture.TestAccount a) {
+        f.clock.advance(Duration.ofSeconds(30));
+        String v = verifier();
+        return session(exchange(authorize(a.login(), a.passwordText(), f.totpNow(a), null, v), v));
+    }
+
+    private static Session session(Response r) {
+        String cookie = refreshCookie(r);
+        Matcher m = Pattern.compile("\"access_token\":\"([^\"]+)\"").matcher(String.valueOf(r.getEntity()));
+        assertTrue(m.find());
+        return new Session(m.group(1), r.getCookies().get("__Secure-Fgp").getValue(), cookie);
+    }
+
+    /** Requête suivante vers api, avec le filtre d'authentification de core. */
+    private int whoami(Session s) {
+        IamFixture.ApiRequest r = new IamFixture.ApiRequest(s.access(), s.fingerprint());
+        f.apiFilter().filter(r.context());
+        return r.whoamiStatus();
+    }
+
+    private void switchTo(UUID account, boolean active) {
+        assertEquals(200, api.as(f.tenant, admin.id(), Roles.ADMINISTRATEUR).call("PATCH", "/admin/comptes/" + account,
+                "{\"actif\":" + active + "}").status());
+    }
+
+    @Test
+    @DisplayName("Jeton émis, compte désactivé, requête suivante refusée : toutes ses familles, sans attendre, et même après une "
+            + "réactivation ; un autre compte n'est pas touché")
+    void disabledAccountIsRefusedAtOnce() {
+        IamFixture.TestAccount alice = f.createAccount("alice-h1", List.of(Roles.CLINICIEN));
+        IamFixture.TestAccount bob = f.createAccount("bob-h1", List.of(Roles.CLINICIEN));
+        Session first = session(alice);
+        Session second = session(alice); // autre famille
+        Session other = session(bob);
+        for (Session s : List.of(first, second, other)) {
+            assertEquals(200, whoami(s));
+        }
+        var oauthService = f.components.services().orElseThrow().oauth();
+        assertTrue(oauthService.verifyIamToken(first.access()).isPresent());
+
+        switchTo(alice.id(), false); // l'horloge n'avance pas : le refus ne vient pas de l'expiration
+        assertEquals(401, whoami(first));
+        assertEquals(401, whoami(second));
+        assertTrue(oauthService.verifyIamToken(first.access()).isEmpty(), "iam refuse aussi");
+        assertEquals(200, whoami(other));
+
+        f.clock.advance(Duration.ofSeconds(1));
+        switchTo(alice.id(), true);
+        assertEquals(200, whoami(session(alice)), "nouvelle connexion après réactivation");
+        switchTo(alice.id(), false);
+        switchTo(alice.id(), true);
+        assertEquals(401, whoami(second), "ancienne session fermée");
+    }
+
+    @Test
+    @DisplayName("Second facteur ou mot de passe réinitialisé : jeton d'avant refusé dès la requête suivante")
+    void resetIsRefusedAtOnce() {
+        for (String path : List.of("/second-facteur", "/mot-de-passe")) {
+            IamFixture.TestAccount a = f.createAccount("compte" + path.replace('/', '-'), List.of(Roles.CLINICIEN));
+            Session s = session(a);
+            f.clock.advance(Duration.ofSeconds(1));
+            assertEquals(200, whoami(s));
+            assertEquals(200, api.as(f.tenant, admin.id(), Roles.ADMINISTRATEUR)
+                    .post("/admin/comptes/" + a.id() + path, null).status());
+            assertEquals(401, whoami(s), path);
+            assertEquals(400, refresh(s.cookie()).getStatus(), path);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------- cookie après désactivation
+
+    private long reuses(int start) {
+        return f.audit.events.subList(start, f.audit.events.size()).stream()
+                .filter(e -> e.reason().equals("refresh_reuse")).count();
+    }
+
+    @Test
+    @DisplayName("Compte désactivé : son cookie, présenté plusieurs fois, est refusé, sans être noté comme une réutilisation")
+    void refusedCookieIsNotATheft() {
+        IamFixture.TestAccount alice = f.createAccount("alice-h1", List.of(Roles.CLINICIEN));
+        Session s = session(alice);
+        f.clock.advance(Duration.ofSeconds(5));
+        switchTo(alice.id(), false);
+        int start = f.audit.events.size();
+        for (int i = 0; i < 3; i++) {
+            Response r = refresh(s.cookie());
+            assertEquals(400, r.getStatus());
+            assertEquals("account_disabled", lastReason());
+            assertTrue(r.getCookies().isEmpty(), "aucun cookie dans un refus");
+        }
+        switchTo(alice.id(), true);
+        assertEquals(400, refresh(s.cookie()).getStatus());
+        assertEquals("session_closed", lastReason());
+        assertEquals(0, reuses(start));
+    }
+
+    @Test
+    @DisplayName("Vrai vol : un cookie déjà échangé et rejoué reste une réutilisation, avant comme après la désactivation")
+    void realTheftIsStillDetected() {
+        IamFixture.TestAccount alice = f.createAccount("alice-h1", List.of(Roles.CLINICIEN));
+        Session s = session(alice);
+        String next = refreshCookie(refresh(s.cookie()));
+        f.clock.advance(Duration.ofSeconds(5));
+        switchTo(alice.id(), false);
+        int start = f.audit.events.size();
+        assertEquals(400, refresh(s.cookie()).getStatus());
+        assertEquals("refresh_reuse", lastReason());
+        assertTrue(reuses(start) > 0);
+        assertEquals(400, refresh(next).getStatus());
+        assertEquals("account_disabled", lastReason());
+
+        IamFixture.TestAccount bob = f.createAccount("bob-h1", List.of(Roles.CLINICIEN));
+        Session b = session(bob);
+        Session rotated = session(refresh(b.cookie()));
+        assertEquals(200, whoami(rotated));
+        assertEquals(400, refresh(b.cookie()).getStatus());
+        assertEquals("refresh_reuse", lastReason());
+        assertEquals(401, whoami(rotated), "famille révoquée");
+        assertEquals(400, refresh(rotated.cookie()).getStatus());
+        assertEquals("family_revoked", lastReason());
+        assertEquals(400, refresh(rotated.cookie()).getStatus());
+        assertEquals("family_revoked", lastReason(), "jamais échangé : pas une réutilisation");
+    }
+
+    // ------------------------------------------------------------------------------------------------- alerte : même origine
+
+    private List<String> alerts() {
+        return f.audit.events.stream().filter(e -> e.type() == AuditEventType.SAME_ORIGIN_ACTIVATION)
+                .map(AuditEvent::resource).toList();
+    }
+
+    /** Active le compte depuis cette adresse, avec ce cookie de session joint (ou null) ; rend le statut. */
+    private int activateFrom(String login, String code, String password, String address, String cookie) {
+        api.refreshCookie = null;
+        byte[] secret = secret(begin(login, code));
+        api.clientIp = address;
+        api.refreshCookie = cookie;
+        int status = api.anonymous().post(END, claim(login, code).add("motDePasse", password).add("totp", totp(secret))
+                .build().toString()).status();
+        api.refreshCookie = null;
+        return status;
+    }
+
+    @Test
+    @DisplayName("Compte activé depuis l'adresse de l'administrateur : alerte pour le responsable sécurité, adresse jamais en clair")
+    void sameAddressRaisesAnAlert() {
+        String address = "203.0.113.40";
+        api.clientIp = address;
+        JsonObject bob = newAccount("bob-h1");
+        api.clientIp = address;
+        JsonObject carol = newAccount("carol-h1");
+        String id = bob.getJsonObject("compte").getString("id");
+        try (LogCapture log = new LogCapture()) {
+            assertEquals(200, activateFrom("carol-h1", carol.getString("codeActivation"), f.randomPasswordText(),
+                    "203.0.113.41", null));
+            assertEquals(List.of(), alerts(), "autre adresse : aucune alerte");
+            assertEquals(200, activateFrom("bob-h1", bob.getString("codeActivation"), f.randomPasswordText(), address, null));
+            assertEquals(List.of(id + ".ip"), alerts());
+            assertTrue(log.lines().stream().anyMatch(l -> l.contains("SAME_ORIGIN_ACTIVATION")));
+            assertFalse(String.join("\n", log.lines()).contains(address));
+        }
+        AuditEvent alert = f.audit.events.getLast();
+        assertEquals("ALERT_RAISED", tn.medimagetrust.common.audit.AuditChainFormat.chainType(alert));
+        assertEquals("SAME_ORIGIN_ACTIVATION:" + id + ".ip",
+                tn.medimagetrust.common.audit.AuditChainFormat.chainResource(alert));
+        assertTrue(f.audit.events.stream().noneMatch(e -> String.valueOf(e).contains(address)));
+    }
+
+    @Test
+    @DisplayName("L'adresse comparée est celle du dernier code émis : code renouvelé, second facteur et mot de passe réinitialisés")
+    void addressOfTheLastCode() {
+        JsonObject bob = newAccount("bob-h1");
+        UUID id = UUID.fromString(bob.getJsonObject("compte").getString("id"));
+        String password = f.randomPasswordText();
+        api.clientIp = "203.0.113.50";
+        String code = api.as(f.tenant, admin.id(), Roles.ADMINISTRATEUR)
+                .post("/admin/comptes/" + id + "/activation", null).json().getString("codeActivation");
+        assertEquals(200, activateFrom("bob-h1", code, password, "203.0.113.50", null));
+        f.clock.advance(Duration.ofSeconds(30));
+        api.clientIp = "203.0.113.51";
+        assertEquals(200, activateFrom("bob-h1", reset(id), password, "203.0.113.51", null));
+        f.clock.advance(Duration.ofSeconds(30));
+        api.clientIp = "203.0.113.52";
+        assertEquals(200, activateFrom("bob-h1", forget(id), f.randomPasswordText(), "203.0.113.52", null));
+        assertEquals(List.of(id + ".ip", id + ".ip", id + ".ip"), alerts());
+    }
+
+    @Test
+    @DisplayName("Navigateur qui porte une session de l'administrateur : alerte, même depuis une autre adresse ; session d'un autre "
+            + "compte ou cookie illisible : aucune")
+    void sameSessionRaisesAnAlert() {
+        IamFixture.TestAccount alice = f.createAccount("alice-h1", List.of(Roles.CLINICIEN));
+        String mine = session(admin).cookie();
+        String hers = session(alice).cookie();
+        List<String> expected = new java.util.ArrayList<>();
+        int n = 0;
+        for (String cookie : new String[] {hers, "illisible", mine}) {
+            String login = "nouveau-" + n++;
+            JsonObject created = newAccount(login);
+            assertEquals(200, activateFrom(login, created.getString("codeActivation"), f.randomPasswordText(),
+                    "203.0.113.6" + n, cookie));
+            if (cookie.equals(mine)) {
+                expected.add(created.getJsonObject("compte").getString("id") + ".ses");
+            }
+            assertEquals(expected, alerts(), login);
+        }
+    }
+
+    @Test
+    @DisplayName("Alerte impossible à écrire : activation refusée (503), jamais muette")
+    void alertFirst() {
+        api.clientIp = "203.0.113.70";
+        String code = newAccount("bob-h1").getString("codeActivation");
+        f.audit.failOn = AuditEventType.SAME_ORIGIN_ACTIVATION;
+        assertEquals(503, activateFrom("bob-h1", code, f.randomPasswordText(), "203.0.113.70", null));
+        assertFalse(f.store.findAccountByLogin(f.tenant, "bob-h1").orElseThrow().activated());
+        f.audit.failOn = null;
+        assertEquals(200, activateFrom("bob-h1", code, f.randomPasswordText(), "203.0.113.70", null));
+        assertEquals(1, alerts().size());
+    }
 }

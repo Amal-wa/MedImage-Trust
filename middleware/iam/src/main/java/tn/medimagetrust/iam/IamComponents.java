@@ -165,8 +165,9 @@ public class IamComponents {
                 d.revocations(), d.used(), d.audit(), d.clock());
         MfaService mfa = new MfaService(d.store(), cipher, d.hasher(), d.audit(), d.clock(), d.random(),
                 d.settings().totpIssuer());
-        AccountService accounts = new AccountService(d.store(), d.hasher(), d.audit(), d.clock(), d.random());
-        ActivationService activation = new ActivationService(d.store(), d.hasher(), cipher, d.throttle(), d.audit(),
+        AccountService accounts = new AccountService(d.store(), d.hasher(), d.throttle(), d.audit(), d.clock(),
+                d.random());
+        ActivationService activation = new ActivationService(d.store(), d.hasher(), cipher, d.grants(), d.throttle(), d.audit(),
                 d.clock(), d.random(), d.settings().totpIssuer());
         return new Services(oauth, mfa, accounts, activation, d.keys(), d.settings());
     }

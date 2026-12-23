@@ -175,9 +175,10 @@ class NoHttpSessionTest {
         AccountResource accounts = new AccountResource(f.components);
         ActivationResource activation = new ActivationResource(f.components);
         String id = json(201, checked("AccountResource#creerCompte", accounts.creerCompte(sc,
-                stream("{\"identifiant\":\"bob-h1\",\"roles\":[\"clinicien\"]}")))).getJsonObject("compte").getString("id");
+                guarded("198.51.100.21"), stream("{\"identifiant\":\"bob-h1\",\"roles\":[\"clinicien\"]}")))).getJsonObject("compte").getString("id");
         json(200, checked("AccountResource#listerComptes", accounts.listerComptes(sc, null, null)));
-        String code = json(200, checked("AccountResource#renouvelerCode", accounts.renouvelerCode(sc, id)))
+        String code = json(200, checked("AccountResource#renouvelerCode", accounts.renouvelerCode(sc,
+                guarded("198.51.100.21"), id)))
                 .getString("codeActivation");
 
         var claim = Json.createObjectBuilder().add("tenant", f.tenant.toString()).add("identifiant", "bob-h1")
@@ -190,7 +191,10 @@ class NoHttpSessionTest {
                 stream(Json.createObjectBuilder(claim).add("motDePasse", verifier())
                         .add("totp", Totp.code(secret, Totp.step(f.clock.instant()))).build().toString()))));
 
-        json(200, checked("AccountResource#reinitialiserSecondFacteur", accounts.reinitialiserSecondFacteur(sc, id)));
+        json(200, checked("AccountResource#reinitialiserSecondFacteur", accounts.reinitialiserSecondFacteur(sc,
+                guarded("198.51.100.21"), id)));
+        json(200, checked("AccountResource#reinitialiserMotDePasse", accounts.reinitialiserMotDePasse(sc,
+                guarded("198.51.100.21"), id)));
         json(200, checked("AccountResource#modifierCompte", accounts.modifierCompte(sc, id,
                 stream("{\"actif\":false}"))));
     }

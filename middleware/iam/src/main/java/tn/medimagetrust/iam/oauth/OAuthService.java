@@ -371,8 +371,9 @@ public final class OAuthService {
     }
 
     /**
-     * {@code grant_type=refresh_token} : jeton du cookie {@code __Host-mit-refresh}, rotation. Un jeton authentique est
-     * toujours inscrit comme utilisé ; présenté hors délai ou avec un autre client, sa famille est révoquée.
+     * {@code grant_type=refresh_token} : jeton du cookie {@code __Host-mit-refresh}, rotation. Un jeton échangé est inscrit comme
+     * utilisé : le représenter est une réutilisation, donc un vol possible. Un jeton authentique mais refusé (hors délai, autre
+     * client, compte désactivé…) révoque sa famille, sans être inscrit : son retour n'est pas un vol.
      */
     public TokenResult refresh(String clientId, String refreshToken) {
         return refresh(clientId, refreshToken, null);
@@ -385,15 +386,10 @@ public final class OAuthService {
         Optional<GrantTokens.Refresh> opened = grants.openRefresh(refreshToken)
                 .filter(t -> TenantIds.isTenant(t.tid()));
         UUID tenant = opened.map(t -> UUID.fromString(t.tid())).orElse(null);
-        boolean fresh = opened.isPresent() && used.markUsed(tenant, opened.get().jti(), opened.get().exp());
 
         TokenDecision decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_GRANT));
-        RefusalReason reason = opened.isPresent() ? RefusalReason.REFRESH_REUSE
-                : refreshToken == null ? RefusalReason.NO_REFRESH : RefusalReason.BAD_REFRESH;
-        if (opened.isPresent() && !fresh) {
-            GrantTokens.Refresh t = opened.get();
-            revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), "refresh_reuse");
-        } else if (fresh) {
+        RefusalReason reason = refreshToken == null ? RefusalReason.NO_REFRESH : RefusalReason.BAD_REFRESH;
+        if (opened.isPresent()) {
             GrantTokens.Refresh t = opened.get();
             boolean familyRevoked = revocations.isRevoked(tenant, t.fam()); // liste illisible : vrai (échec fermé)
             boolean inTime = now.isBefore(t.exp()) && now.isBefore(t.authTime().plus(settings.refreshMax()));
@@ -402,16 +398,25 @@ public final class OAuthService {
             boolean valid = clientOk & inTime & sameClient & tenantOk & !familyRevoked;
             Optional<Account> account = store.findAccount(tenant, t.sub());
             boolean accountOk = account.isPresent() && account.get().allowsSession(t.authTime());
-            if (valid & accountOk) {
+            boolean admissible = valid & accountOk;
+            // Inscrit comme utilisé seulement s'il est échangé. Un jeton refusé ne l'est jamais : sa famille est révoquée, et le
+            // représenter n'est pas une réutilisation. Un jeton déjà échangé en reste une, même compte désactivé.
+            boolean replayed = admissible ? !used.markUsed(tenant, t.jti(), t.exp())
+                    : revocations.isRevoked(tenant, t.jti());
+            if (replayed) {
+                revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), "refresh_reuse");
+                reason = RefusalReason.REFRESH_REUSE;
+            } else if (admissible) {
                 decision = new TokenDecision.FromRefresh(account.get(), t);
-            } else if (!familyRevoked) {
-                // jeton authentique refusé (hors délai, autre client, rejoué après purge, compte absent ou
-                // désactivé) : famille
-                revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), valid ? "refresh_rejected" : "refresh_expired");
+            } else {
+                if (!familyRevoked) {
+                    // jeton authentique refusé (hors délai, autre client, compte absent ou désactivé…) : famille
+                    revokeFamily(tenant, t.fam(), t.sub(), t.authTime(), valid ? "refresh_rejected" : "refresh_expired");
+                }
+                reason = !inTime ? RefusalReason.REFRESH_EXPIRED : !sameClient ? RefusalReason.BAD_CLIENT
+                        : !tenantOk ? RefusalReason.TENANT_SUSPENDED : familyRevoked && accountOk ? RefusalReason.FAMILY_REVOKED
+                        : accountRefusal(account);
             }
-            reason = !inTime ? RefusalReason.REFRESH_EXPIRED : !sameClient ? RefusalReason.BAD_CLIENT
-                    : !tenantOk ? RefusalReason.TENANT_SUSPENDED : familyRevoked ? RefusalReason.FAMILY_REVOKED
-                    : accountRefusal(account);
         }
         if (!clientOk) {
             decision = new TokenDecision.Refuse(new TokenResult.Error(OAuthError.INVALID_CLIENT));
@@ -527,7 +532,7 @@ public final class OAuthService {
     public Optional<AccessTokenClaims> verifyIamToken(String token) {
         Instant now = clock.instant();
         AccessTokenVerifier verifier = AccessTokenVerifier.ofTenants(settings.issuer(), OAuthSettings.IAM_AUDIENCE,
-                pid -> keys.find(pid, now), (tid, id) -> revocations.isRevoked(UUID.fromString(tid), id), clock);
+                pid -> keys.find(pid, now), revocations.forVerifier(), clock);
         try {
             return Optional.of(verifier.verify(token));
         } catch (InvalidTokenException e) {

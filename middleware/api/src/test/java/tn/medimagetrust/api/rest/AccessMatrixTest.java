@@ -81,7 +81,7 @@ class AccessMatrixTest {
     /** Opérations du contrat servies par l'hôte iam (comptes, activation) : contrôlées par AccountContractTest d'iam. */
     private static final Set<String> HOSTED_BY_IAM =
             Set.of("listerComptes", "creerCompte", "modifierCompte", "renouvelerCode", "reinitialiserSecondFacteur",
-                    "commencerActivation", "terminerActivation");
+                    "reinitialiserMotDePasse", "commencerActivation", "terminerActivation");
     private static final Instant NOW = Instant.parse("2026-12-01T10:00:00Z");
     private static final UUID TENANT = UUID.fromString("6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04");
     private static final String SUB = "u-7f3a9c";
@@ -127,7 +127,7 @@ class AccessMatrixTest {
         for (Operation o : contract()) {
             contract.put(o.id(), o);
         }
-        assertEquals(37, contract.size(), "opérations du contrat");
+        assertEquals(38, contract.size(), "opérations du contrat");
         assertTrue(contract.keySet().containsAll(HOSTED_BY_IAM));
         contract.keySet().removeAll(HOSTED_BY_IAM);
 

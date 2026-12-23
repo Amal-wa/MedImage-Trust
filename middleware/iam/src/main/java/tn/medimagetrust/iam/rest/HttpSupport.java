@@ -223,7 +223,7 @@ final class HttpSupport {
     /** Adresse du client : connexion, puis {@code X-Forwarded-For} seulement derrière un mandataire de confiance. */
     static String clientIp(HttpServletRequest request, OAuthSettings settings) {
         if (request == null) {
-            return "inconnue";
+            return ClientAddress.UNKNOWN;
         }
         List<String> xff = request.getHeaders("X-Forwarded-For") == null ? List.of()
                 : Collections.list(request.getHeaders("X-Forwarded-For"));

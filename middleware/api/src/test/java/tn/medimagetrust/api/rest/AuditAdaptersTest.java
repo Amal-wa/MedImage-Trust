@@ -126,6 +126,8 @@ class AuditAdaptersTest {
             Map.entry(AuditEventType.KEY_ROTATION, new EventType[] {EventType.KEY_ROTATION, EventType.KEY_ROTATION}),
             Map.entry(AuditEventType.LOGIN_REFUSED, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
             Map.entry(AuditEventType.TOKEN_REFUSED, new EventType[] {EventType.AUTH_FAILURE, EventType.AUTH_FAILURE}),
+            Map.entry(AuditEventType.SAME_ORIGIN_ACTIVATION,
+                    new EventType[] {EventType.ALERT_RAISED, EventType.ALERT_RAISED}),
             Map.entry(AuditEventType.ACCOUNT_ADMIN, new EventType[] {EventType.ROLE_CHANGE, EventType.ROLE_CHANGE})));
 
     /**

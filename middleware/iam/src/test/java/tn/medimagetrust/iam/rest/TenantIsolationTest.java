@@ -151,7 +151,7 @@ class TenantIsolationTest {
     private AccessTokenClaims verify(String access) {
         return AccessTokenVerifier.ofTenants(IamFixture.ISSUER, IamFixture.API_AUDIENCE,
                 pid -> f.keys.find(pid, f.clock.instant()),
-                (tid, jti) -> f.revocations.isRevoked(UUID.fromString(tid), jti), f.clock).verify(access);
+                f.revocations.forVerifier(), f.clock).verify(access);
     }
 
     /** {@code GET} simulé vers api : authentification de core, puis ABAC sur le paramètre de chemin {@code etab}. */

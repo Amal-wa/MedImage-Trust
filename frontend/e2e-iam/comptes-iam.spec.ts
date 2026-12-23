@@ -6,9 +6,10 @@ import { account, currentStep, ETAB_1, expectRefused, expectSession, sql, submit
 
 /**
  * Comptes de bout en bout contre le vrai iam : création par l'administrateur, activation par le titulaire, second facteur
- * réinitialisé, désactivation. Mots de passe et codes tirés pendant le test, jamais affichés.
+ * réinitialisé, mot de passe oublié, désactivation. Un jeton déjà émis est refusé dès la requête suivante. Mots de passe et codes tirés pendant le test, jamais affichés.
  */
 const IAM = 'https://iam.medimage.localhost'
+const IMAGES = 'https://api.medimage.localhost/api/images'
 /** Identifiant neuf à chaque lancement : le scénario peut être relancé sur le même banc. */
 const CREE = `e2e-cree-${Date.now().toString(36)}`
 const CODE = /[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){3}/
@@ -28,7 +29,7 @@ async function relire(page: Page): Promise<void> {
   await expect(page.getByRole('row', { name: /e2e-premier/ })).toBeVisible()
 }
 
-const ligne = (page: Page) => page.getByRole('row', { name: new RegExp(CREE) })
+const ligne = (page: Page) => page.getByRole('row', { name: CREE })
 
 async function lireCode(page: Page): Promise<string> {
   const code = (await page.getByTestId('code-activation').getByText(CODE).innerText()).trim()
@@ -43,7 +44,15 @@ async function commencer(page: Page, code: string): Promise<string> {
   await page.getByLabel('Identifiant').fill(CREE)
   await page.getByLabel('Code d’activation').fill(code)
   await page.getByRole('button', { name: 'Continuer' }).click()
+  await expect(page.getByTestId('qr-totp')).toBeVisible()
   return (await page.getByTestId('secret-totp').innerText()).replace(/\s/g, '')
+}
+
+/** Ouvre un écran d'images et rend le jeton d'accès envoyé à api. */
+async function jetonApi(page: Page): Promise<string> {
+  const envoye = page.waitForRequest((r) => r.url().startsWith(IMAGES))
+  await nav(page, 'Images et RONI')
+  return (await (await envoye).allHeaders())['authorization']!
 }
 
 const statut = (page: Page, url: string, token: string): Promise<number> =>
@@ -53,9 +62,10 @@ const statut = (page: Page, url: string, token: string): Promise<number> =>
   )
 
 test.describe.serial('Comptes contre le vrai iam', () => {
-  test.setTimeout(150_000)
+  test.setTimeout(240_000)
   const motDePasse = randomBytes(18).toString('base64url')
-  const secrets: string[] = [motDePasse]
+  const autreMotDePasse = randomBytes(18).toString('base64url')
+  const secrets: string[] = [motDePasse, autreMotDePasse]
   let codesSecours: string[] = []
   let dernierPas = 0
 
@@ -65,14 +75,16 @@ test.describe.serial('Comptes contre le vrai iam', () => {
     await expectSession(admin)
     const jetonAdmin = await administration(admin)
     // SEC10 : l'administrateur n'atteint ni les images, ni une route d'images quelconque.
-    expect(await statut(admin, 'https://api.medimage.localhost/api/images', jetonAdmin)).toBe(404)
+    expect(await statut(admin, IMAGES, jetonAdmin)).toBe(404)
 
     await admin.getByLabel('Identifiant').fill(CREE)
     await admin.getByRole('form', { name: 'Créer un compte' }).getByRole('checkbox', { name: 'Clinicien' }).check()
+    await admin.getByLabel('Unité (facultatif)').fill('Radio-2')
     await admin.getByRole('button', { name: 'Créer le compte' }).click()
     const code = await lireCode(admin)
     secrets.push(code, code.replaceAll('-', ''))
     await expect(ligne(admin)).toContainText('à activer')
+    await expect(ligne(admin)).toContainText('Radio-2')
     expect(sql(`SELECT password_phc IS NULL AND totp_secret_enc IS NULL FROM account WHERE login = '${CREE}'`)).toBe('t')
     expect(sql(`SELECT count(*) FROM account_activation v JOIN account a ON a.id = v.account_id
       WHERE a.login = '${CREE}' AND v.code_phc LIKE '$argon2id$%' AND v.closed_at IS NULL`)).toBe('1')
@@ -108,9 +120,7 @@ test.describe.serial('Comptes contre le vrai iam', () => {
 
     await submit(titulaire, { login: CREE, password: motDePasse, recovery: codesSecours[0]! })
     await expectSession(titulaire)
-    const envoye = titulaire.waitForRequest((r) => r.url().endsWith('/api/images'))
-    await nav(titulaire, 'Images et RONI')
-    const jeton = (await (await envoye).allHeaders())['authorization']!
+    const jeton = await jetonApi(titulaire)
     expect(await statut(titulaire, `${IAM}/admin/comptes`, jeton)).toBe(404)
 
     // Second facteur réinitialisé : session du titulaire fermée, mot de passe actuel exigé.
@@ -119,6 +129,7 @@ test.describe.serial('Comptes contre le vrai iam', () => {
     await admin.getByRole('button', { name: 'Confirmer la réinitialisation' }).click()
     const second = await lireCode(admin)
     secrets.push(second, second.replaceAll('-', ''))
+    expect(await statut(titulaire, IMAGES, jeton)).toBe(401)
     await titulaire.reload()
     await expect(titulaire.getByRole('heading', { name: /Connexion/ })).toBeVisible()
     await submit(titulaire, { login: CREE, password: motDePasse, recovery: codesSecours[1]! })
@@ -137,15 +148,53 @@ test.describe.serial('Comptes contre le vrai iam', () => {
     await submit(titulaire, { login: CREE, password: motDePasse, recovery: codesSecours[0]! })
     await expectSession(titulaire)
 
-    // Désactivation : session fermée, connexion refusée.
+    // Mot de passe oublié : même compte ; jeton en cours refusé tout de suite, ancien mot de passe et anciens codes sans effet.
+    const id = sql(`SELECT id FROM account WHERE login = '${CREE}'`)
+    const enCours = await jetonApi(titulaire)
+    expect(await statut(titulaire, IMAGES, enCours)).toBe(200)
+    await relire(admin)
+    await ligne(admin).getByRole('button', { name: 'Mot de passe oublié' }).click()
+    await admin.getByRole('button', { name: 'Confirmer et émettre un code' }).click()
+    const oubli = await lireCode(admin)
+    secrets.push(oubli, oubli.replaceAll('-', ''))
+    expect(await statut(titulaire, IMAGES, enCours)).toBe(401)
+    expect(sql(`SELECT password_phc IS NULL AND totp_secret_enc IS NULL AND etab = 'Radio-2' FROM account WHERE id = '${id}'`)).toBe('t')
+    await titulaire.reload()
+    await expect(titulaire.getByRole('heading', { name: /Connexion/ })).toBeVisible()
+    await submit(titulaire, { login: CREE, password: motDePasse, recovery: codesSecours[1]! })
+    await expectRefused(titulaire)
+    const dernier = await commencer(titulaire, oubli)
+    secrets.push(dernier)
+    // Un pas TOTP ne sert qu'une fois : attendre que le suivant soit admis.
+    const pasSuivant = Math.max(currentStep(), pas + 1)
+    await expect.poll(currentStep, { timeout: 65_000 }).toBeGreaterThanOrEqual(pasSuivant - 1)
+    await titulaire.getByLabel('Nouveau mot de passe').fill(autreMotDePasse)
+    await titulaire.getByLabel('Confirmer le mot de passe').fill(autreMotDePasse)
+    await titulaire.getByLabel('Code TOTP (6 chiffres)').fill(totp(dernier, pasSuivant))
+    await titulaire.getByRole('button', { name: 'Activer le compte' }).click()
+    await expect(items).toHaveCount(10)
+    codesSecours = (await items.allInnerTexts()).map((t) => t.trim())
+    secrets.push(...codesSecours)
+    await submit(titulaire, { login: CREE, password: autreMotDePasse, recovery: codesSecours[0]! })
+    await expectSession(titulaire)
+
+    // Désactivation : jeton émis, compte désactivé, requête suivante refusée ; session fermée, connexion refusée.
+    const avant = await jetonApi(titulaire)
+    expect(await statut(titulaire, IMAGES, avant)).toBe(200)
     await relire(admin)
     await ligne(admin).getByRole('button', { name: 'Modifier' }).click()
     await admin.getByRole('checkbox', { name: 'actif', exact: true }).uncheck()
     await admin.getByRole('button', { name: 'Enregistrer' }).first().click()
     await expect(ligne(admin)).toContainText('désactivé')
-    await titulaire.reload()
-    await expect(titulaire.getByRole('heading', { name: /Connexion/ })).toBeVisible()
-    await submit(titulaire, { login: CREE, password: motDePasse, recovery: codesSecours[1]! })
+    expect(await statut(titulaire, IMAGES, avant)).toBe(401)
+    expect(await statut(titulaire, `${IAM}/admin/comptes`, avant)).toBe(401)
+    for (let i = 0; i < 2; i++) {
+      await titulaire.reload()
+      await expect(titulaire.getByRole('heading', { name: /Connexion/ })).toBeVisible()
+    }
+    // Le cookie d'un compte désactivé ou réinitialisé n'est pas un vol.
+    expect(sql(`SELECT count(*) FROM audit_log WHERE actor = '${id}' AND resource ILIKE '%:refresh_reuse'`)).toBe('0')
+    await submit(titulaire, { login: CREE, password: autreMotDePasse, recovery: codesSecours[1]! })
     await expectRefused(titulaire)
     await titulaire.close()
     await admin.close()
@@ -154,7 +203,10 @@ test.describe.serial('Comptes contre le vrai iam', () => {
   test('journal d’audit complet ; aucun secret dans le journal du serveur', () => {
     const id = sql(`SELECT id FROM account WHERE login = '${CREE}'`)
     const events = sql(`SELECT resource FROM audit_log WHERE type = 'ROLE_CHANGE' AND resource LIKE '%${id}%' ORDER BY seq`).split('\n')
-    expect(events.map((r) => r.slice(r.lastIndexOf('.') + 1))).toEqual(['new', 'acl', 'act', 'mfa', 'act', 'off'])
+    expect(events.map((r) => r.slice(r.lastIndexOf('.') + 1))).toEqual(['new', 'acl', 'act', 'mfa', 'act', 'pwd', 'act', 'off'])
+    // Administrateur et titulaire sur le même poste : une alerte à chaque activation, sans adresse.
+    const alertes = sql(`SELECT resource FROM audit_log WHERE type = 'ALERT_RAISED' AND resource LIKE '%${id}%' ORDER BY seq`).split('\n')
+    expect(alertes).toEqual(Array(3).fill(`SAME_ORIGIN_ACTIVATION:${id}.ip`))
     const journal = execFileSync('docker', ['exec', WILDFLY, 'cat', '/opt/medimage/logs/console.log'], {
       encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
     })

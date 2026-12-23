@@ -170,7 +170,7 @@ class AccountAdminTest {
         assertTrue(f.store.createPendingAccount(f.tenant, "bob-h1", List.of(Roles.CLINICIEN), "H1",
                 new tn.medimagetrust.iam.account.Activation(UUID.randomUUID(), UUID.randomUUID(),
                         tn.medimagetrust.iam.account.Activation.Purpose.CREATION, "condensat", alice.id(), now,
-                        now.plus(Duration.ofHours(24)))));
+                        now.plus(Duration.ofHours(24)), null)));
         int events = f.audit.events.size();
         assertTrue(AccountAdmin.resetMfa(f.store, f.audit, f.clock, options("reset-mfa", "bob-h1"), f.cipher, f.hasher,
                 f.random, out).isEmpty());

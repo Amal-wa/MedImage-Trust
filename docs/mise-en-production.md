@@ -248,7 +248,7 @@ d'audit, registre des tenants, iam) ; schémas appliqués par **Flyway** au dép
 | Mots de passe d'api et d'iam (`medimage_api`, `medimage_iam`) | magasin d'identifiants Elytron `medimage-db` (`/opt/medimage/iam/db-credentials.cs`), lu par les sources de données | idem |
 | Magasin des KEK (credential store Elytron), son mot de passe masqué, répertoire de données | `/opt/medimage/api` (deploy, 700), `/opt/medimage/data` (deploy, 700) | `scripts/prod/prepare-api.sh` (deploy) |
 | Copie des fichiers chiffrés, sans les KEK | `/var/backups/medimage-files` (deploy, 700), `medimage-files-backup.service` | `bootstrap-postgres.sh` |
-| Schémas (migrations `V1` à `V11`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
+| Schémas (migrations `V1` à `V12`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
 
 Les mots de passe sont tirés sur le serveur (`openssl rand`, 32 octets), jamais affichés, jamais passés en argument,
 et **ne sortent jamais du serveur**. WildFly ne peut pas lire `/etc/medimage` (`InaccessiblePaths` dans le service
@@ -353,7 +353,7 @@ livraison) arrive avec la version et tourne avec le java du serveur. `activate.s
 Une migration en échec arrête tout avant la bascule : la fenêtre est refermée, la version active reste en service,
 la base est inchangée (transaction annulée). Ensuite seulement : bascule, redéploiement, test de fumée (serveur et
 internet), avec les contrôles de base décrits plus bas. Journal attendu : `OK : base à jour, fenêtre de migration
-refermée : 11 migrations appliquées, dernière version V11`. Journal système :
+refermée : 12 migrations appliquées, dernière version V12`. Journal système :
 
 ```bash
 journalctl -t medimage-db-window -t medimage-activate --since today   # ouvertures, fermetures, version, résultat
@@ -426,10 +426,9 @@ exit
   suspendu, un rôle inconnu : message précis, rien n'est créé.
 - **Désactivation** : un événement d'audit `ACCOUNT_ADMIN` (motif `account_disabled`) est écrit d'abord dans la
   chaîne du tenant. Ensuite : connexion, échange de code, rafraîchissement et ré-authentification refusés ; un
-  rafraîchissement présenté révoque sa famille de jetons. Un jeton d'accès déjà émis reste valable 5 minutes au plus.
-  Les familles de jetons ne sont pas énumérables (iam est sans état) : c'est la vérification du compte à chaque
-  rafraîchissement qui les coupe. `--enable` réactive (motif `account_enabled`) ; les familles révoquées ne reviennent
-  pas.
+  rafraîchissement présenté révoque sa famille de jetons. Un jeton d'accès déjà émis est refusé dès la requête suivante :
+  l'état du compte est relu à chaque requête. `--enable` réactive (motif `account_enabled`) ; les anciennes sessions ne
+  reviennent pas.
 - **Second facteur** : nouveau secret TOTP en attente et 10 nouveaux codes de secours (audit `mfa_reset`) ; l'ancien
   secret et les anciens codes ne servent plus. Remettre le secret et les codes à la personne, de vive voix ou à
   l'écran, pour son application d'authentification et son gestionnaire de mots de passe ; sa prochaine connexion
@@ -468,13 +467,13 @@ Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne c
 
 ### Fonctions métier d'api : ordre des étapes
 
-À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V11. L'ordre compte.
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V12. L'ordre compte.
 
 | # | Où | Commande | Si elle manque |
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés | la migration échoue, la base et la version active restent inchangées |
 | 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
-| 3 | poste | déploiement (étape 2) : V7 à V11, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée |
+| 3 | poste | déploiement (étape 2) : V7 à V12, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée. Sans V12, les nouveaux WAR refusent tout jeton (échec fermé) |
 | 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés en 503 « service non configuré », avec audit et alerte |
 | 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires, protocoles, habilitations | aucun destinataire proposé ; copie non marquée, export de recherche et extraction du lien interdits |
 

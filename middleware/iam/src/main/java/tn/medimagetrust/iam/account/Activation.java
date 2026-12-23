@@ -17,9 +17,10 @@ import java.util.UUID;
  * @param createdBy administrateur qui l'a émis
  * @param createdAt émission
  * @param expiresAt échéance
+ * @param originIp  pseudonyme de l'adresse de l'administrateur à l'émission, ou null (inconnue)
  */
 public record Activation(UUID id, UUID account, Purpose purpose, String codePhc, UUID createdBy, Instant createdAt,
-                         Instant expiresAt) {
+                         Instant expiresAt, String originIp) {
 
     /** Durée de validité. */
     public static final Duration VALIDITY = Duration.ofHours(24);
@@ -27,14 +28,23 @@ public record Activation(UUID id, UUID account, Purpose purpose, String codePhc,
     /** Usage d'un code. */
     public enum Purpose {
         /** Compte neuf : le titulaire choisit son mot de passe et enrôle son second facteur. */
-        CREATION("creation"),
+        CREATION("creation", true),
         /** Second facteur réinitialisé : le mot de passe actuel reste exigé. */
-        SECOND_FACTOR("second_facteur");
+        SECOND_FACTOR("second_facteur", false),
+        /** Mot de passe oublié : le titulaire choisit un nouveau mot de passe et enrôle un nouveau second facteur. */
+        PASSWORD("mot_de_passe", true);
 
         private final String code;
+        private final boolean newPassword;
 
-        Purpose(String code) {
+        Purpose(String code, boolean newPassword) {
             this.code = code;
+            this.newPassword = newPassword;
+        }
+
+        /** Vrai si le titulaire choisit son mot de passe ; faux : l'actuel reste exigé. */
+        public boolean newPassword() {
+            return newPassword;
         }
 
         /** Valeur en base et dans l'API. */

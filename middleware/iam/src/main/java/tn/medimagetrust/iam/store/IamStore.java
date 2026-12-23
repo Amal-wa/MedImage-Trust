@@ -125,13 +125,22 @@ public interface IamStore {
      */
     boolean updateAccess(Account expected, List<String> roles, boolean disabled, Instant now);
 
+    /** Ce qu'un nouveau code d'activation retire au compte, en plus de fermer l'ancien code. */
+    enum Reset {
+        /** Rien : le compte attend déjà son activation. */
+        NONE,
+        /** Second facteur et codes de secours d'un compte activé ; le mot de passe est gardé. */
+        SECOND_FACTOR,
+        /** Mot de passe, second facteur et codes de secours d'un compte qui a un mot de passe. */
+        PASSWORD
+    }
+
     /**
-     * Nouveau code d'activation d'un compte ; l'ancien code ouvert est fermé. {@link Activation.Purpose#SECOND_FACTOR} sur
-     * un compte activé : son second facteur et ses codes de secours sont retirés, ses sessions ouvertes ne seront plus
-     * prolongées. Faux si le compte est désactivé ou si {@code activated} ne correspond plus à son état : rien n'est
-     * changé.
+     * Nouveau code d'activation d'un compte, en une transaction ; l'ancien code ouvert est fermé. Sauf {@link Reset#NONE}, les
+     * sessions ouvertes sont fermées. Faux si le compte est désactivé ou si son état ne permet pas {@code reset} : rien n'est
+     * changé. Le compte garde son identifiant, son unité, ses rôles et son historique.
      */
-    boolean issueActivation(UUID tenant, Activation activation, boolean activated);
+    boolean issueActivation(UUID tenant, Activation activation, Reset reset);
 
     /**
      * Fin de l'activation, en une transaction : code fermé, second facteur en attente {@code expectedPending} confirmé au

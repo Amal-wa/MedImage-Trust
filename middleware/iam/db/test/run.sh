@@ -21,7 +21,7 @@ db_temp_connection "$DB"
 trap 'rm -f "$MIT_DB_CONNECTION"' EXIT
 db_tool "$MIT_REPO" migrate --target 2 >&2
 for step in 3:001_iam 4:002_iam_stateless 5:003_iam_multi_tenant \
-            11:004_iam_account_api; do
+            11:004_iam_account_api 12:005_iam_sessions_password_reset; do
   db_tool "$MIT_REPO" migrate --target "${step%%:*}" >&2
   psql -q -t -v ON_ERROR_STOP=1 -d "$DB" -f "test/${step#*:}_test.sql" 2>&1 | grep -E 'NOTICE|ERROR'
 done

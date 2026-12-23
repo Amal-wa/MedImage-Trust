@@ -2,8 +2,10 @@ import { getConfig } from '../config'
 import { parseRetryAfter } from '../api/errors'
 
 /**
- * Activation d'un compte (iam, /activation/debut et /activation/fin) : sans session, sans cookie. Code d'activation, mot de
- * passe, secret TOTP et codes de secours ne sont ni journalisés, ni stockés, ni placés dans une URL.
+ * Activation d'un compte (iam, /activation/debut et /activation/fin) : sans jeton d'accès. Le cookie de rafraîchissement, s'il y
+ * en a un, est joint : iam reconnaît ainsi une activation faite dans la session de l'administrateur, et alerte. Il ne donne aucun
+ * droit ici. Code d'activation, mot de passe, secret TOTP et codes de secours ne sont ni journalisés, ni stockés, ni placés dans
+ * une URL.
  */
 export interface Claim {
   tenant: string
@@ -42,7 +44,7 @@ async function activationPost(path: '/activation/debut' | '/activation/fin', bod
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
-      credentials: 'omit',
+      credentials: 'include',
       cache: 'no-store',
       redirect: 'error',
       referrerPolicy: 'no-referrer',

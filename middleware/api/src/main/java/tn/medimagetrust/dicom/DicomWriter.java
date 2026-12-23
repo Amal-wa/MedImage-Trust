@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
@@ -52,6 +53,17 @@ public final class DicomWriter {
     static final Set<Integer> EXTREME_VALUE_TAGS = Set.of(Tag.SmallestImagePixelValue, Tag.LargestImagePixelValue,
             Tag.SmallestPixelValueInSeries, Tag.LargestPixelValueInSeries);
 
+    private final Supplier<String> uids;
+
+    public DicomWriter() {
+        this(DicomWriter::newUid);
+    }
+
+    /** Source des nouveaux {@code SOPInstanceUID} donnée (tests : toutes les longueurs possibles). */
+    DicomWriter(Supplier<String> uids) {
+        this.uids = Objects.requireNonNull(uids, "uids");
+    }
+
     /**
      * Écrit la copie marquée.
      *
@@ -81,7 +93,7 @@ public final class DicomWriter {
         return writeMarked(original, ResearchHeader.clean(original.dataset(), pseudonyms), marked, true, out);
     }
 
-    private static String writeMarked(DicomImage original, Attributes ds, EmbeddingResult marked, boolean research,
+    private String writeMarked(DicomImage original, Attributes ds, EmbeddingResult marked, boolean research,
                                       OutputStream out) throws IOException {
         Objects.requireNonNull(marked, "copie marquée");
         Objects.requireNonNull(out, "flux de sortie");
@@ -94,7 +106,7 @@ public final class DicomWriter {
             throw new IllegalArgumentException("copie marquée sans rapport avec l'original");
         }
 
-        String sopInstanceUid = newUid();
+        String sopInstanceUid = uids.get();
         ds.setString(Tag.SOPInstanceUID, VR.UI, sopInstanceUid);
         boolean signed = marked.signedOutput();
         int bitsAllocated = original.bitsAllocated();
@@ -128,7 +140,7 @@ public final class DicomWriter {
         Objects.requireNonNull(original, "original");
         Objects.requireNonNull(out, "flux de sortie");
         Attributes ds = sanitizedCopy(original.dataset());
-        String sopInstanceUid = newUid();
+        String sopInstanceUid = uids.get();
         ds.setString(Tag.SOPInstanceUID, VR.UI, sopInstanceUid);
         write(original, ds, original.image(), original.bitsAllocated(), false, out);
         return sopInstanceUid;

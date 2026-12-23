@@ -29,7 +29,7 @@ class AccessTokenTenantTest {
     private final TestTokens tokens = new TestTokens();
     private final InMemoryRevocationList revocations = new InMemoryRevocationList();
     private final AccessTokenVerifier verifier = AccessTokenVerifier.ofTenants(TestTokens.ISSUER, TestTokens.AUDIENCE,
-            tokens::lookup, (tid, id) -> revocations.isRevoked(UUID.fromString(tid), id),
+            tokens::lookup, revocations.forVerifier(),
             Clock.fixed(TestTokens.NOW, ZoneOffset.UTC));
 
     private void assertRejected(String token) {
@@ -78,6 +78,44 @@ class AccessTokenTenantTest {
         assertRejected(tokenB);
         revocations.revoke(TestTokens.TENANT_ID, a.jti, a.exp);
         assertRejected(tokenA);
+    }
+
+    @Test
+    @DisplayName("Sessions d'un compte fermées : tout jeton d'une authentification antérieure est refusé, quelle que soit sa "
+            + "famille ; une authentification postérieure, un autre compte et un autre tenant ne sont pas touchés")
+    void closedSessions() {
+        TestTokens.Claims a = TestTokens.claims();
+        a.authTime = TestTokens.NOW.minusSeconds(60);
+        String first = tokens.sign(a);
+        a.fam = "famille-0000000002";
+        a.jti = "autre-jeton-000000001";
+        String second = tokens.sign(a);
+        TestTokens.Claims without = TestTokens.claims();
+        without.authTime = null; // à défaut : instant d'émission
+        String undated = tokens.sign(without);
+
+        revocations.closeSessions(UUID.fromString(OTHER), a.sub, java.time.Instant.MAX);
+        revocations.closeSessions(TestTokens.TENANT_ID, "u-autre", java.time.Instant.MAX);
+        revocations.closeSessions(TestTokens.TENANT_ID, a.sub, a.authTime);
+        assertEquals(a.sub, verifier.verify(first).sub(), "authentifié à l'instant de la fermeture ou après");
+        revocations.closeSessions(TestTokens.TENANT_ID, a.sub, a.authTime.plusSeconds(1));
+        assertRejected(first);
+        assertRejected(second);
+        revocations.closeSessions(TestTokens.TENANT_ID, a.sub, java.time.Instant.MAX);
+        assertRejected(undated);
+        AccessTokenVerifier down = AccessTokenVerifier.ofTenants(TestTokens.ISSUER, TestTokens.AUDIENCE, tokens::lookup,
+                new AccessTokenVerifier.Revocations() {
+                    @Override
+                    public boolean isRevoked(String tid, String id) {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean isSessionClosed(String tid, String sub, java.time.Instant authTime) {
+                        throw new IllegalStateException("base injoignable");
+                    }
+                }, Clock.fixed(TestTokens.NOW, ZoneOffset.UTC));
+        assertThrows(InvalidTokenException.class, () -> down.verify(first), "échec fermé");
     }
 
     @Test

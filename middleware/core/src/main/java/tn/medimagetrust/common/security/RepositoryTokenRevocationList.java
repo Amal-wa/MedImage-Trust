@@ -28,8 +28,8 @@ import java.util.regex.Pattern;
  * {@code revoked_token} est {@code (tenant_id, jti)}.</p>
  *
  * <p><b>Échec fermé.</b> Unité absente, base injoignable, erreur SQL, tenant absent ou {@code jti} mal formé :
- * {@link #isRevoked}
- * répond <b>vrai</b> (jeton refusé) ; {@link #revoke} lève une exception (la déconnexion est refusée, jamais annoncée
+ * {@link #isRevoked} et {@link #isSessionClosed}
+ * répondent <b>vrai</b> (jeton refusé) ; {@link #revoke} lève une exception (la déconnexion est refusée, jamais annoncée
  * réussie à tort).</p>
  */
 @ApplicationScoped
@@ -65,6 +65,21 @@ public class RepositoryTokenRevocationList implements TokenRevocationList, UsedT
             return sessions().inTransaction(tenant, s -> new RevokedTokenRepository_(s).countByJti(jti) > 0);
         } catch (RuntimeException e) {
             SafeLog.error("Liste de révocation illisible : jeton refusé (échec fermé)");
+            return true;
+        }
+    }
+
+    @Override
+    public boolean isSessionClosed(UUID tenant, String subject, Instant authTime) {
+        if (tenant == null || subject == null || authTime == null) {
+            return true;
+        }
+        try {
+            UUID account = UUID.fromString(subject);
+            return sessions().inTransaction(tenant,
+                    s -> !new RevokedTokenRepository_(s).sessionOpen(tenant, account, authTime));
+        } catch (RuntimeException e) {
+            SafeLog.error("État du compte illisible : jeton refusé (échec fermé)");
             return true;
         }
     }

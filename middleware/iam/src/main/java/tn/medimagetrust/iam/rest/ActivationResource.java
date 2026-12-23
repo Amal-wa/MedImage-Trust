@@ -94,7 +94,8 @@ public class ActivationResource {
         try {
             JsonObject o = Bodies.json(body, MAX_BODY, fields);
             return response(step.apply(service, new Call(new ActivationService.Claim(StrictJson.string(o, "tenant"),
-                    StrictJson.string(o, "identifiant"), StrictJson.string(o, "code"), clientIp), o)));
+                    StrictJson.string(o, "identifiant"), StrictJson.string(o, "code"),
+                    clientIp, HttpSupport.singleCookie(headers, HttpSupport.REFRESH_COOKIE).orElse(null)), o)));
         } catch (IllegalArgumentException e) {
             return HttpSupport.error(OAuthError.INVALID_REQUEST);
         } catch (RuntimeException e) {

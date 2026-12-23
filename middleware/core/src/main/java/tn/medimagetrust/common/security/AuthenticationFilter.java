@@ -165,8 +165,7 @@ public class AuthenticationFilter implements ContainerRequestFilter {
         TokenRevocationList list = revocationList.get();
         // Liste lue dans le tenant du jeton (tid vérifié) : rien d'autre que le jeton ne choisit le tenant.
         AccessTokenVerifier verifier = AccessTokenVerifier.ofTenants(settings.get().issuer(),
-                settings.get().audience(), settings.get().keys()::resolve,
-                (tid, id) -> list.isRevoked(UUID.fromString(tid), id), clock);
+                settings.get().audience(), settings.get().keys()::resolve, list.forVerifier(), clock);
         AccessTokenClaims claims;
         try {
             claims = verifier.verify(m.group(1));

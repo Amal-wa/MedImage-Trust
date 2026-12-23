@@ -24,6 +24,11 @@ public enum AlertRule {
     VERIFICATION_STALE,
     /** Toute émission d'une copie non marquée (SEC-D08) ; inscrite par la base, dans la transaction du dépôt. */
     DEGRADED_EMISSION,
+    /**
+     * Compte activé depuis l'adresse ou la session de l'administrateur qui a émis son code (SEC10) ; inscrite par iam, avec le
+     * compte et la cause : {@code SAME_ORIGIN_ACTIVATION:<compte>.ip} ou {@code .ses}.
+     */
+    SAME_ORIGIN_ACTIVATION,
     /** Établissement sans clé utilisable : import ou émission refusé. */
     SERVICE_NOT_CONFIGURED
 }

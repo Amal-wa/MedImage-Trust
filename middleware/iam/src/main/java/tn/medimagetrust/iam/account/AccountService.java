@@ -9,6 +9,8 @@ import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.store.Account;
 import tn.medimagetrust.iam.store.IamStore;
+import tn.medimagetrust.iam.throttle.ClientAddress;
+import tn.medimagetrust.iam.throttle.ThrottleStore;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -47,6 +49,8 @@ public final class AccountService {
     private static final Map<String, String> ROLE_CODES = roleCodes();
 
     private static final Pattern LOGIN = Pattern.compile("[a-z0-9][a-z0-9._-]{2,63}");
+    /** Même règle que la contrainte SQL de {@code account.etab}. */
+    private static final Pattern UNIT = Pattern.compile("[A-Za-z0-9._:-]{1,32}");
 
     /** Cause d'un refus. */
     public enum Refusal {
@@ -122,14 +126,16 @@ public final class AccountService {
 
     private final IamStore store;
     private final PasswordHasher hasher;
+    private final ThrottleStore throttle;
     private final Supplier<Optional<AuditSink>> audit;
     private final Clock clock;
     private final SecureRandom random;
 
-    public AccountService(IamStore store, PasswordHasher hasher, Supplier<Optional<AuditSink>> audit, Clock clock,
-                          SecureRandom random) {
+    public AccountService(IamStore store, PasswordHasher hasher, ThrottleStore throttle,
+                          Supplier<Optional<AuditSink>> audit, Clock clock, SecureRandom random) {
         this.store = Objects.requireNonNull(store, "store");
         this.hasher = Objects.requireNonNull(hasher, "hasher");
+        this.throttle = Objects.requireNonNull(throttle, "throttle");
         this.audit = Objects.requireNonNull(audit, "audit");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.random = Objects.requireNonNull(random, "random");
@@ -148,6 +154,11 @@ public final class AccountService {
     /** Vrai si {@code login} a la forme d'un identifiant de connexion. */
     public static boolean validLogin(String login) {
         return login != null && LOGIN.matcher(login).matches();
+    }
+
+    /** Vrai si {@code etab} a la forme d'une unité. */
+    public static boolean validUnit(String etab) {
+        return etab != null && UNIT.matcher(etab).matches();
     }
 
     /** Vrai si la liste contient au moins un rôle, tous attribuables et sans doublon. */
@@ -176,13 +187,19 @@ public final class AccountService {
                 rows.size() > size ? shown.getLast().login() : null));
     }
 
-    /** Compte « à activer » et son code. L'unité est celle de l'administrateur. */
-    public Optional<Issued> create(UUID tenant, UUID admin, String login, List<String> roles) throws RefusedException {
+    /**
+     * Compte « à activer » et son code.
+     *
+     * @param etab     unité, ou null : celle de l'administrateur
+     * @param clientIp adresse de l'administrateur, ou null ; seul son pseudonyme est gardé
+     */
+    public Optional<Issued> create(UUID tenant, UUID admin, String login, List<String> roles, String etab,
+                                   String clientIp) throws RefusedException {
         Optional<Account> administrator = administrator(tenant, admin);
         if (administrator.isEmpty()) {
             return Optional.empty();
         }
-        if (!validLogin(login) || !validRoles(roles)) {
+        if (!validLogin(login) || !validRoles(roles) || etab != null && !validUnit(etab)) {
             throw new IllegalArgumentException("Compte invalide");
         }
         if (!compatible(roles)) {
@@ -192,23 +209,24 @@ public final class AccountService {
             throw new RefusedException(Refusal.LOGIN_TAKEN);
         }
         List<String> ordered = ordered(roles);
+        String unit = etab == null ? administrator.get().etab() : etab;
         UUID id = UUID.randomUUID();
         String code = ActivationCode.generate(random);
-        Activation activation = activation(id, Activation.Purpose.CREATION, code, admin);
+        Activation activation = activation(id, Activation.Purpose.CREATION, code, admin, clientIp);
         audited(tenant, admin, AuditEventType.ACCOUNT_ADMIN, id + ".new", "account_created");
         for (String role : ordered) {
             audited(tenant, admin, AuditEventType.PRIVILEGE_CHANGE, id + ".a" + ROLE_CODES.get(role), "role_added");
         }
-        if (!store.createPendingAccount(tenant, login, ordered, administrator.get().etab(), activation)) {
+        if (!store.createPendingAccount(tenant, login, ordered, unit, activation)) {
             throw new RefusedException(Refusal.LOGIN_TAKEN); // pris entre la lecture et l'écriture
         }
-        return Optional.of(new Issued(new View(id, login, ordered, administrator.get().etab(), State.TO_ACTIVATE,
+        return Optional.of(new Issued(new View(id, login, ordered, unit, State.TO_ACTIVATE,
                 activation.expiresAt()), ActivationCode.display(code)));
     }
 
     /**
-     * Change les rôles ou l'état d'un compte. Compte désactivé : plus aucune connexion ni prolongation de session ; un jeton
-     * d'accès déjà émis expire en 5 minutes au plus.
+     * Change les rôles ou l'état d'un compte. Compte désactivé : plus aucune connexion ; toutes ses sessions sont fermées, et un
+     * jeton d'accès déjà émis est refusé dès la requête suivante, par api comme par iam.
      *
      * @param roles  nouveaux rôles, ou null (inchangés)
      * @param active nouvel état, ou null (inchangé)
@@ -253,19 +271,40 @@ public final class AccountService {
     }
 
     /** Nouveau code d'un compte qui attend son activation ; l'ancien code ne sert plus. */
-    public Optional<Issued> renewCode(UUID tenant, UUID admin, UUID id) throws RefusedException {
-        return issue(tenant, admin, id, false);
+    public Optional<Issued> renewCode(UUID tenant, UUID admin, UUID id, String clientIp) throws RefusedException {
+        return issue(tenant, admin, id, IamStore.Reset.NONE, clientIp);
     }
 
     /**
      * Second facteur réinitialisé (appareil perdu) : secret et codes de secours retirés, sessions fermées, code d'activation
      * émis. Le mot de passe est gardé et sera exigé à l'activation : le code seul ne donne pas le compte.
      */
-    public Optional<Issued> resetSecondFactor(UUID tenant, UUID admin, UUID id) throws RefusedException {
-        return issue(tenant, admin, id, true);
+    public Optional<Issued> resetSecondFactor(UUID tenant, UUID admin, UUID id, String clientIp) throws RefusedException {
+        return issue(tenant, admin, id, IamStore.Reset.SECOND_FACTOR, clientIp);
     }
 
-    private Optional<Issued> issue(UUID tenant, UUID admin, UUID id, boolean reset) throws RefusedException {
+    /**
+     * Mot de passe oublié : même compte, mot de passe et second facteur retirés, sessions fermées, code d'activation émis. Le
+     * titulaire choisit un nouveau mot de passe et enrôle un nouveau second facteur. Ici, le code seul donne le compte : il se
+     * remet en main propre, et une activation depuis le poste de l'administrateur lève une alerte ({@link ActivationService}).
+     */
+    public Optional<Issued> resetPassword(UUID tenant, UUID admin, UUID id, String clientIp) throws RefusedException {
+        return issue(tenant, admin, id, IamStore.Reset.PASSWORD, clientIp);
+    }
+
+    /** Usage du nouveau code : celui du code encore ouvert, sinon d'après ce qu'il manque au compte. */
+    private Activation.Purpose purpose(UUID tenant, Account account, IamStore.Reset reset) {
+        return switch (reset) {
+            case PASSWORD -> Activation.Purpose.PASSWORD;
+            case SECOND_FACTOR -> Activation.Purpose.SECOND_FACTOR;
+            case NONE -> account.passwordPhc() != null ? Activation.Purpose.SECOND_FACTOR
+                    : store.openActivations(tenant, List.of(account.id())).stream().findFirst().map(Activation::purpose)
+                            .filter(Activation.Purpose::newPassword).orElse(Activation.Purpose.CREATION);
+        };
+    }
+
+    private Optional<Issued> issue(UUID tenant, UUID admin, UUID id, IamStore.Reset reset, String clientIp)
+            throws RefusedException {
         Optional<Account> found = target(tenant, admin, id);
         if (found.isEmpty()) {
             return Optional.empty();
@@ -274,14 +313,21 @@ public final class AccountService {
             throw new RefusedException(Refusal.OWN_ACCOUNT);
         }
         Account account = found.get();
-        if (account.disabled() || account.activated() != reset) {
+        boolean allowed = switch (reset) {
+            case NONE -> !account.activated();
+            case SECOND_FACTOR -> account.activated();
+            case PASSWORD -> account.passwordPhc() != null; // jamais choisi : le code se renouvelle
+        };
+        if (account.disabled() || !allowed) {
             throw new RefusedException(Refusal.STATE);
         }
         String code = ActivationCode.generate(random);
-        Activation activation = activation(id, account.passwordPhc() == null ? Activation.Purpose.CREATION
-                : Activation.Purpose.SECOND_FACTOR, code, admin);
-        audited(tenant, admin, AuditEventType.ACCOUNT_ADMIN, id + (reset ? ".mfa" : ".cod"),
-                reset ? "mfa_reset" : "activation_code_issued");
+        Activation activation = activation(id, purpose(tenant, account, reset), code, admin, clientIp);
+        switch (reset) {
+            case NONE -> audited(tenant, admin, AuditEventType.ACCOUNT_ADMIN, id + ".cod", "activation_code_issued");
+            case SECOND_FACTOR -> audited(tenant, admin, AuditEventType.ACCOUNT_ADMIN, id + ".mfa", "mfa_reset");
+            case PASSWORD -> audited(tenant, admin, AuditEventType.ACCOUNT_ADMIN, id + ".pwd", "password_reset");
+        }
         if (!store.issueActivation(tenant, activation, reset)) {
             throw new RefusedException(Refusal.STATE);
         }
@@ -301,10 +347,12 @@ public final class AccountService {
                 .filter(a -> !a.roles().contains(Roles.SERVICE));
     }
 
-    private Activation activation(UUID account, Activation.Purpose purpose, String code, UUID admin) {
+    private Activation activation(UUID account, Activation.Purpose purpose, String code, UUID admin, String clientIp) {
         Instant now = clock.instant();
         return new Activation(UUID.randomUUID(), account, purpose, hasher.hash(ActivationCode.hashInput(code)), admin,
-                now, now.plus(Activation.VALIDITY));
+                now, now.plus(Activation.VALIDITY),
+                clientIp == null || ClientAddress.UNKNOWN.equals(clientIp) ? null
+                        : throttle.pseudonym(ThrottleStore.Scope.IP, clientIp));
     }
 
     private void audited(UUID tenant, UUID admin, AuditEventType type, String resource, String reason) {

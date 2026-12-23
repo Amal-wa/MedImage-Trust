@@ -36,6 +36,7 @@ import tn.medimagetrust.embedding.Partitions;
 import tn.medimagetrust.embedding.PipelineSupport;
 import tn.medimagetrust.embedding.RoniDetector;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -143,6 +144,10 @@ class CopyCheckPostgresTest {
         return out;
     }
 
+    private static byte[] pixels(byte[] file) {
+        return java.util.Arrays.copyOfRange(file, at(file, 0), file.length);
+    }
+
     private static Partitions partitions() {
         return Partitions.of(RoniDetector.detect(StoredDicom.parse(ORIGINAL).image()));
     }
@@ -196,12 +201,12 @@ class CopyCheckPostgresTest {
         String image = markable();
         Issued a = emit(image);
         Issued b = emit(image);
-        for (int i = 0; i < 12 && b.uid().length() != a.uid().length(); i++) {
-            b = emit(image); // la longueur d'un UID varie : même longueur, pour garder un fichier bien formé
-        }
-        byte[] forged = new String(a.file(), StandardCharsets.ISO_8859_1).replace(a.uid(), b.uid())
-                .getBytes(StandardCharsets.ISO_8859_1);
+        // Réécriture DICOM, et non remplacement de texte : la longueur d'un UID varie d'une copie à l'autre.
+        byte[] forged = DicomPipelineSupport.sousIdentifiant(a.file(), b.uid());
         assertEquals(b.uid(), StoredDicom.parse(forged).sopInstanceUid());
+        // Seul l'identifiant change : sous le sien, la copie ainsi réécrite garde sa preuve.
+        assertArrayEquals(pixels(a.file()), pixels(forged));
+        verdict(specialist, DicomPipelineSupport.sousIdentifiant(a.file(), a.uid()), "preuve_valide");
         verdict(specialist, forged, "preuve_absente");
     }
 

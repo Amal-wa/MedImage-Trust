@@ -42,7 +42,7 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li><b>disable</b> : le compte ne peut plus se connecter ; iam refuse aussi tout échange de code, tout
  *       rafraîchissement (la famille présentée est révoquée) et toute ré-authentification ; un jeton d'accès déjà émis
- *       expire en 5 minutes au plus. <b>enable</b> annule la désactivation.</li>
+ *       est refusé dès la requête suivante. <b>enable</b> annule la désactivation, sans rouvrir ces sessions.</li>
  *   <li><b>reset-mfa</b> : nouveau secret TOTP, non confirmé (la prochaine connexion exige un code TOTP juste), et
  *       10 nouveaux codes de secours ; les anciens codes et l'ancien secret ne servent plus. Secret et codes sont
  *       affichés une seule fois : terminal interactif exigé (jamais dans un tube ni un fichier).</li>

@@ -25,6 +25,26 @@ public final class DicomPipelineSupport {
         }
     }
 
+    /**
+     * Même fichier, réécrit sous un autre {@code SOPInstanceUID} (jeu de données et méta-informations) : longueurs recalculées,
+     * donc fichier bien formé quelle que soit la longueur de l'UID ; pixels inchangés.
+     */
+    public static byte[] sousIdentifiant(byte[] file, String uid) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(file.length + 64);
+        try (var in = new org.dcm4che3.io.DicomInputStream(new java.io.ByteArrayInputStream(file))) {
+            var fmi = in.getFileMetaInformation();
+            var ds = in.readDataset();
+            fmi.setString(org.dcm4che3.data.Tag.MediaStorageSOPInstanceUID, org.dcm4che3.data.VR.UI, uid);
+            ds.setString(org.dcm4che3.data.Tag.SOPInstanceUID, org.dcm4che3.data.VR.UI, uid);
+            try (var dos = new org.dcm4che3.io.DicomOutputStream(out, org.dcm4che3.data.UID.ExplicitVRLittleEndian)) {
+                dos.writeDataset(fmi, ds);
+            }
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        return out.toByteArray();
+    }
+
     /** Annotation incrustée déclarée ({@code BurnedInAnnotation = YES}). */
     public static byte[] annotationIncrustee(PixelImage image) {
         return DicomFixture.of(image, 16, 0).str(0x00280301, "CS", "YES").bytes();

@@ -180,8 +180,9 @@ Flux de première connexion (compte créé par `CreateAccount`, `add-account.sh`
    sert une seule fois.
 
 Compte créé dans l'écran Administration : l'administrateur remet un code d'activation (24 heures, une seule fois), montré une fois. Sur
-`/activation`, la personne donne ce code, enregistre la clé TOTP, choisit son mot de passe et note ses codes de secours. Rien n'est
-stocké dans le navigateur. Détails : [`../middleware/iam/docs/iam.md`](../middleware/iam/docs/iam.md), « Comptes et activation ».
+`/activation`, la personne donne ce code, scanne le QR code (ou copie la clé TOTP), choisit son mot de passe et note ses codes de secours. Le QR code
+est dessiné dans la page, sans appel réseau. Rien n'est stocké dans le navigateur, et la page est vidée quand on la quitte. Mot de
+passe oublié : même écran, avec un nouveau code remis par l'administrateur. Détails : [`../middleware/iam/docs/iam.md`](../middleware/iam/docs/iam.md), « Comptes et activation ».
 
 ## Écarts avec le contrat, la spécification ou le middleware
 
@@ -243,6 +244,7 @@ Versions exactes (`.npmrc` : `save-exact=true`), verrouillées par `package-lock
 | react | 19.3.1 | MIT | exécution |
 | react-dom | 19.3.1 | MIT | exécution |
 | react-router | 8.5.3 | MIT | exécution |
+| qrcode.react | 4.2.0 | ISC (contient QR Code Generator, MIT) | exécution (QR code de l'activation, dessiné en SVG dans la page, sans dépendance ni appel réseau) |
 | @eslint/js | 9.39.5 | MIT | développement |
 | @playwright/test | 1.65.2 | Apache-2.0 | développement |
 | @testing-library/dom | 10.4.2 | MIT | développement |

@@ -915,16 +915,16 @@ Livré : export de recherche en liste stricte, réponse 202 précisée, confianc
 | 179 | Info | `dicom.md` | Options PS3.15. | Aucune option appliquée, aucune conformité revendiquée : écrit tel quel. | — | Documenté |
 | 180 | Moyen | contrat des comptes | L'ancien contrat plaçait les comptes sur api et ne disait pas comment la personne obtenait son mot de passe. | Hôte iam, code d'activation, sept opérations comparées au code. | `AccountContractTest`, `AccessMatrixTest`, `contract.test.ts` | Corrigé |
 | 181 | Moyen | rôles | La PWA n'interdisait que certains cumuls avec l'administrateur. | Administrateur exclusif de tout autre rôle, plus strict que SEC10 : PWA, service, outil et base. V11 échoue si un compte existant cumule. | SQL `004`, `CreateAccountTest`, `admin.test.tsx` | À valider |
-| 182 | Moyen | code d'activation | L'administrateur connaît le code : il pourrait activer lui-même un compte neuf. | Audité ; le titulaire voit son code refusé. Pour un compte existant, le mot de passe actuel est exigé. | `ActivationResourceTest` | Risque résiduel |
-| 183 | Faible | sessions | Après désactivation ou réinitialisation, un jeton d'accès déjà émis reste valable 5 minutes au plus. | Rafraîchissement refusé tout de suite (`sessions_from`). | `ActivationResourceTest`, banc | Accepté |
-| 184 | Faible | mot de passe oublié | Aucune procédure. | Désactiver le compte, en créer un autre. | — | À valider |
+| 182 | Moyen | code d'activation | L'administrateur connaît le code : il pourrait activer lui-même un compte neuf. | Audité ; le titulaire voit son code refusé. Second facteur réinitialisé : mot de passe actuel exigé. Alerte « même origine » depuis (constat 195). | `ActivationResourceTest` | Risque résiduel réduit |
+| 183 | Faible | sessions | Après désactivation ou réinitialisation, un jeton d'accès déjà émis reste valable 5 minutes au plus. | Rafraîchissement refusé tout de suite (`sessions_from`) ; puis refus immédiat du jeton (constat 194). | `ActivationResourceTest`, banc | Corrigé (V12) |
+| 184 | Faible | mot de passe oublié | Aucune procédure. | Nouveau code pour le même compte (constat 196). | `ActivationResourceTest`, banc | Corrigé (V12) |
 | 185 | Info | second facteur | Un pas TOTP ne sert qu'une fois, même après un changement de secret : un refus 422 est possible pendant 30 s. | Anti-rejeu voulu ; message « attendez le code suivant ». | `ActivationResourceTest` | Accepté |
-| 186 | Info | écran d'activation | Pas de QR code. | Clé à copier et lien `otpauth:` ; aucune bibliothèque ajoutée. | `activation.test.tsx` | Accepté |
+| 186 | Info | écran d'activation | Pas de QR code. | Ajouté ensuite (constat 197) ; clé à copier gardée. | `activation.test.tsx` | Corrigé |
 | 187 | Info | écran Administration | L'écran disait que le responsable sécurité était notifié. Rien ne l'envoyait. | Texte retiré ; alerte prévue en phase 4b. | — | Phase 4b |
 | 188 | Info | tests de droits | Un test affirmait que la connexion d'iam ne peut pas désactiver un compte. Elle le peut maintenant, par le rôle dédié. | Assertion remplacée : refus vérifiés pour `iam_app` seul, et pour identifiant, unité, suppression et mot de passe. | `PostgresRepositoriesTest` | À relire |
 | 189 | Élevé | comptes, vrai serveur | `GET /admin/comptes` répondait 503 : WildFly impose des requêtes strictement conformes à Jakarta Persistence et refusait une fonction. Les tests Java n'avaient pas ce réglage. | Réglage déclaré dans les `persistence.xml` d'api et d'iam, dans les tests et dans les outils ; requête corrigée. | `PostgresRepositoriesTest`, `PersistenceXmlTest`, banc | Corrigé |
 | 190 | Moyen | journal d'iam | Un 503 des comptes ne laissait aucune trace. | Types d'exception, endroit et code SQL au journal, jamais les messages. Les autres points d'accès d'iam restent muets. | `FailureOriginTest` | Corrigé en partie |
-| 191 | Info | rafraîchissement | Après une désactivation, la PWA représente son ancien cookie : le journal note `REFRESH_REUSE`, comme pour un vol. | Comportement antérieur, sans effet sur l'accès. À traiter avant l'alerte de la phase 4b. | — | À traiter |
+| 191 | Info | rafraîchissement | Après une désactivation, la PWA représente son ancien cookie : le journal note `REFRESH_REUSE`, comme pour un vol. | Comportement antérieur, sans effet sur l'accès. Traité ensuite (constat 194). | `ActivationResourceTest`, banc | Corrigé |
 
 ### 20.3 Vérifications
 
@@ -942,3 +942,46 @@ Livré : export de recherche en liste stricte, réponse 202 précisée, confianc
 
 `PasswordHasherTest.dummyCostsTheSame` compare deux durées. Il a échoué une fois (rapport 1,55 pour 1,5) quand les modules tournaient en
 parallèle (`-T 3`). Il passe dans la commande normale. Seuil inchangé.
+
+## 21. Endpoints métier (`feat/endpoints-metier`), corrections avant la phase 4b, constats 192 à 200
+
+Livré : comparaison des chemins du contrat sans expression construite, test de relecture DICOM corrigé, refus immédiat après une
+désactivation, mot de passe oublié, alerte « même origine », QR code, unité facultative, migration V12. Ni commit ni push.
+
+### 21.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Toute copie écrite se relit | `DicomWriter`, `DicomReader` | `DicomWriterTest.everyWrittenCopyIsReadableForEverySyntaxAndUidLength` |
+| SEC01, SEC02 : compte désactivé, requête suivante refusée | contrôle 9 d'`AccessTokenVerifier`, `TokenRevocationList.isSessionClosed`, V12 | `AccessTokenTenantTest`, `ActivationResourceTest`, `PostgresInterchangeabilityTest`, SQL `005`, banc |
+| CU09 : mot de passe oublié, même compte | `POST /admin/comptes/{compteId}/mot-de-passe`, `iam_forget_password` | `AccountResourceTest`, `ActivationResourceTest`, `PostgresRepositoriesTest`, SQL `005`, Playwright P6, banc |
+| SEC10 : code connu de l'administrateur | alerte `SAME_ORIGIN_ACTIVATION`, `account_activation.origin_ip` | `ActivationResourceTest`, `AuditAdaptersTest`, banc |
+| Enrôlement par QR code, sans réseau ni stockage | `Activation.tsx`, `qrcode.react` 4.2.0 | `activation.test.tsx`, Playwright P6 sous la CSP |
+
+### 21.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 192 | Faible | `contract.test.ts` | Une expression régulière était construite à partir d'un chemin, sans échapper la barre oblique inverse (CodeQL `js/incomplete-sanitization`). | Comparaison segment par segment, sans expression construite. | `contract.test.ts` : chemins piégés, chaque métacaractère | Corrigé |
+| 193 | Moyen | `CopyCheckPostgresTest` | Le test changeait un UID par remplacement de texte. Un UID `2.25.…` a une longueur variable : si elle changeait (2 à 3 % des tirages), les longueurs du fichier devenaient fausses, et le lecteur le refusait à raison. | Vraie réécriture DICOM dans le test. Code de production sain ; aller-retour ajouté pour chaque syntaxe et chaque longueur d'UID. | `DicomWriterTest`, `CopyCheckPostgresTest` | Corrigé |
+| 194 | Moyen | sessions | Un jeton d'accès restait valable 5 minutes au plus après une désactivation : seuls son numéro et sa famille étaient contrôlés. Et un cookie refusé était inscrit comme utilisé : représenté, il passait pour un vol. | État du compte relu à chaque requête (`disabled`, `sessions_from`). Cookie inscrit seulement s'il est échangé. | voir 21.1 | Corrigé |
+| 195 | Moyen | activation | Rien ne signalait un compte activé par l'administrateur lui-même. | Alerte si même adresse pseudonymisée ou même session ; écrite avant l'activation, sinon 503. | `ActivationResourceTest`, banc | Corrigé |
+| 196 | Moyen | mot de passe oublié | Le code seul donne le compte, par construction. | Alerte ci-dessus, audit `.pwd`, texte à l'écran : vérifier l'identité, remise en main propre. | `ActivationResourceTest`, `admin.test.tsx` | Risque résiduel |
+| 197 | Info | `frontend/package.json` | Nouvelle bibliothèque : `qrcode.react` 4.2.0, ISC (contient QR Code Generator, MIT), sans dépendance. | Version exacte, verrouillée ; SVG dans la page. | `activation.test.tsx` | Accepté |
+| 198 | Faible | alerte « même adresse » | Fausse alerte si tout un établissement sort par une seule adresse ; rien si l'administrateur change de réseau et de navigateur. | L'activation n'est pas bloquée ; le responsable sécurité vérifie auprès de la personne. | — | À valider |
+| 199 | Faible | rôles | Un rôle retiré reste dans un jeton déjà émis, 5 minutes au plus. | Hors demande. Effet immédiat : désactiver, puis réactiver. | — | À valider |
+| 200 | Info | déploiement | Les nouveaux WAR lisent des colonnes ouvertes par V12. Sans elle, tout jeton est refusé. | Le déploiement migre avant la bascule ; ordre écrit dans `mise-en-production.md`. | banc | Documenté |
+
+### 21.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 268, api 658 (1 sauté, même raison), iam 248 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 71, iam 43, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 173 et 153 contrôles ; 12 migrations, V1 à V11 inchangées |
+| `frontend/` : `lint`, Vitest, deux builds (avec `tsc`) | succès : 187 tests |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 19 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 25 scénarios ; pic du tas 63 % |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck, actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
+| CI GitHub (dont CodeQL), Chromium sous Linux, serveur de production | **non lancés** |

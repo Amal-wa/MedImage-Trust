@@ -6,9 +6,11 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import tn.medimagetrust.common.audit.AuditEvent;
+import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.TokenRevocationList;
 import tn.medimagetrust.common.security.UsedTokenList;
+import tn.medimagetrust.iam.store.IamStore;
 
 import java.lang.reflect.Proxy;
 import java.net.URI;
@@ -69,10 +71,12 @@ public final class TestSupport {
     public static final class RecordingAuditSink implements AuditSink {
         public final List<AuditEvent> events = Collections.synchronizedList(new ArrayList<>());
         public volatile boolean fail;
+        /** Panne pour ce seul type d'événement, ou null. */
+        public volatile AuditEventType failOn;
 
         @Override
         public void record(AuditEvent event) {
-            if (fail) {
+            if (fail || event.type() == failOn) {
                 throw new IllegalStateException("journal en panne");
             }
             events.add(event);
@@ -85,6 +89,20 @@ public final class TestSupport {
         public final Map<String, Instant> revoked = new ConcurrentHashMap<>();
         /** Entrées écrites par {@link #markUsed} (codes et jetons de rafraîchissement consommés), clé {@code tenant/jti}. */
         public final Map<String, Instant> used = new ConcurrentHashMap<>();
+
+        /** Comptes dont l'état ferme les sessions, comme la table {@code account} lue par {@code revocation_reader}. */
+        public volatile IamStore accounts;
+
+        /** Même règle que la requête SQL : compte inconnu ou désactivé, ou session authentifiée avant la fermeture. */
+        @Override
+        public boolean isSessionClosed(UUID tenant, String subject, Instant authTime) {
+            try {
+                return accounts.findAccount(tenant, UUID.fromString(subject)).map(a -> a.disabled()
+                        || a.sessionsFrom() != null && authTime.isBefore(a.sessionsFrom())).orElse(true);
+            } catch (RuntimeException e) {
+                return true;
+            }
+        }
 
         private static String key(UUID tenant, String jti) {
             return tenant + "/" + jti;

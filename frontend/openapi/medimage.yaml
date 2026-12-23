@@ -740,8 +740,9 @@ paths:
       description: |
         Aucun mot de passe n'est choisi ni généré. La réponse porte un **code d'activation à usage unique**, valable 24 h,
         montré une seule fois ; le serveur n'en garde que le condensat. L'administrateur le remet au titulaire, qui choisit
-        son mot de passe et enrôle son second facteur (`/activation`). L'unité du compte est celle de l'administrateur.
-        Chaque rôle donné est journalisé (`PRIVILEGE_CHANGE`).
+        son mot de passe et enrôle son second facteur (`/activation`). `etab` absent : unité de
+        l'administrateur. Chaque rôle donné est journalisé (`PRIVILEGE_CHANGE`). Un compte activé depuis l'adresse ou une
+        session de l'administrateur qui a émis le code lève une alerte pour le responsable sécurité.
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -781,8 +782,8 @@ paths:
       operationId: modifierCompte
       summary: Changer les rôles ou l'état d'un compte
       description: |
-        Compte désactivé : plus aucune connexion ni prolongation de session, même après une réactivation. Un jeton d'accès
-        déjà émis expire en 5 minutes au plus.
+        Compte désactivé : plus aucune connexion. Toutes ses sessions sont fermées, même après une réactivation : un jeton
+        d'accès déjà émis est refusé dès la requête suivante.
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -867,6 +868,40 @@ paths:
         '404': { $ref: '#/components/responses/Introuvable' }
         '409':
           description: compte jamais activé ou désactivé (`about:blank`), ou son propre compte (`own-account`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /admin/comptes/{compteId}/mot-de-passe:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
+    post:
+      tags: [administration]
+      operationId: reinitialiserMotDePasse
+      summary: Mot de passe oublié ; nouveau code d'activation pour le même compte
+      description: |
+        Mot de passe, secret TOTP et codes de secours retirés, sessions fermées tout de suite, code d'activation émis (24 h,
+        usage unique). Le titulaire choisit un nouveau mot de passe et enrôle un nouveau second facteur. Compte, rôles, unité
+        et historique sont gardés. Le code seul donne ici le compte : il se remet en main propre.
+      x-roles: [administrateur]
+      x-reauth: true
+      responses:
+        '200':
+          description: mot de passe et second facteur retirés ; code montré une seule fois
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: compte désactivé ou sans mot de passe (`about:blank`), ou son propre compte (`own-account`)
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
@@ -1529,6 +1564,10 @@ components:
           minItems: 1
           uniqueItems: true
           items: { $ref: '#/components/schemas/Role' }
+        etab:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,32}$'
+          description: unité du compte ; absente, celle de l'administrateur
     ModificationCompte:
       type: object
       minProperties: 1

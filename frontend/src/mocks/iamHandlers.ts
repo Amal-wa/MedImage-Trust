@@ -44,6 +44,7 @@ export function createIamHandlers(iamOrigin: string, iam: MockIam) {
       http.patch(`${iamOrigin}/admin/comptes/:compteId`, admin),
       http.post(`${iamOrigin}/admin/comptes/:compteId/activation`, admin),
       http.post(`${iamOrigin}/admin/comptes/:compteId/second-facteur`, admin),
+      http.post(`${iamOrigin}/admin/comptes/:compteId/mot-de-passe`, admin),
       http.post(`${iamOrigin}/activation/debut`, async ({ request }) => respond(iam.activation('debut', await request.text()))),
       http.post(`${iamOrigin}/activation/fin`, async ({ request }) => respond(iam.activation('fin', await request.text()))),
     ],

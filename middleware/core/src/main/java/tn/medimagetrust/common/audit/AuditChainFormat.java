@@ -148,6 +148,7 @@ public final class AuditChainFormat {
             case LOGIN_FAILURE, MFA_FAILURE, LOGIN_REFUSED, TOKEN_REFUSED -> "AUTH_FAILURE";
             case TOKEN_REVOKED -> "LOGOUT";
             case PRIVILEGE_CHANGE, ACCOUNT_ADMIN -> "ROLE_CHANGE";
+            case SAME_ORIGIN_ACTIVATION -> "ALERT_RAISED";
             case EMISSION -> "COPY_ISSUED";
             case EMISSION_DEGRADED -> "COPY_ISSUED_DEGRADED";
             case DOWNLOAD -> "COPY_DOWNLOADED";

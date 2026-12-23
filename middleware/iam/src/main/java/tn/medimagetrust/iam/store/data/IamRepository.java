@@ -123,6 +123,15 @@ public interface IamRepository {
     @Query("update Account set totpSecretEnc = null, totpConfirmed = false, totpPendingEnc = null where id = :id")
     int removeSecondFactor(UUID id);
 
+    /**
+     * Mot de passe et second facteur retirés par la fonction {@code iam_forget_password} (SECURITY DEFINER) :
+     * {@code iam_account_manager} n'a aucun droit d'écrire un mot de passe.
+     */
+    default boolean forgetPassword(UUID id) {
+        return session().createNativeQuery("SELECT iam_forget_password(:id)", Boolean.class).setParameter("id", id)
+                .getSingleResult();
+    }
+
     @Query("update Account set totpSecretEnc = :active, totpPendingEnc = null, totpConfirmed = true, "
             + "totpLastStep = :step, passwordPhc = :phc where id = :id")
     int activate(UUID id, byte[] active, long step, String phc);

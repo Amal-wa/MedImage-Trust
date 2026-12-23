@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { QRCodeSVG } from 'qrcode.react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { canonicalActivationCode } from '../../src/auth/activation'
 import { getAccessToken } from '../../src/auth/tokenStore'
@@ -10,14 +11,14 @@ import { cfg, iam, loginAs, logoutLocal, recordRequests, renderAt, server } from
 const PHRASE = 'Une phrase synthetique 2026'
 let code = ''
 
-/** Compte créé par l'administrateur ; `id` donné : second facteur réinitialisé. */
-async function emettre(login: string, reset = false): Promise<string> {
+/** Compte créé par l'administrateur, ou `reset` d'un compte existant. */
+async function emettre(login: string, reset?: 'second-facteur' | 'mot-de-passe'): Promise<string> {
   await loginAs('admin')
   const vide = new URLSearchParams()
   let path = '/admin/comptes'
   if (reset) {
     const liste = JSON.parse(iam.admin('GET', path, vide, getAccessToken(), '').body!) as { comptes: { id: string; identifiant: string }[] }
-    path += `/${liste.comptes.find((c) => c.identifiant === login)!.id}/second-facteur`
+    path += `/${liste.comptes.find((c) => c.identifiant === login)!.id}/${reset}`
   }
   const r = iam.admin('POST', path, vide, getAccessToken(), JSON.stringify({ identifiant: login, roles: ['clinicien'] }))
   await logoutLocal()
@@ -118,7 +119,7 @@ describe('Activation d’un compte neuf', () => {
 
 describe('Second facteur réinitialisé', () => {
   it('mot de passe actuel exigé ; un autre est refusé sans détail', async () => {
-    code = await emettre('clinicien', true)
+    code = await emettre('clinicien', 'second-facteur')
     await commencer('clinicien', code)
     expect(await screen.findByLabelText('Mot de passe actuel')).toBeInTheDocument()
     expect(screen.queryByLabelText('Confirmer le mot de passe')).toBeNull()
@@ -126,6 +127,73 @@ describe('Second facteur réinitialisé', () => {
     expect(await screen.findByText(/Activation refusée/)).toBeInTheDocument()
     await terminer(DEMO_PASSWORD, DEMO_TOTP)
     expect(await screen.findByTestId('codes-secours')).toBeInTheDocument()
+  })
+})
+
+describe('Mot de passe oublié', () => {
+  it('le titulaire choisit un nouveau mot de passe ; l’ancien ne sert plus', async () => {
+    code = await emettre('clinicien', 'mot-de-passe')
+    await commencer('clinicien', code)
+    expect(await screen.findByLabelText('Nouveau mot de passe')).toBeInTheDocument()
+    await terminer(PHRASE, DEMO_TOTP)
+    expect(await screen.findByTestId('codes-secours')).toBeInTheDocument()
+    await expect(loginAs('clinicien')).rejects.toThrow('refused')
+  })
+})
+
+describe('QR code et page quittée', () => {
+  const dessin = (e: Element) => [...e.querySelectorAll('path')].map((p) => p.getAttribute('d'))
+  const URI = `otpauth://totp/MedImage-Trust:nouveau-clin?secret=${DEMO_TOTP_SECRET}&issuer=MedImage-Trust&algorithm=SHA1&digits=6&period=30`
+
+  beforeEach(async () => {
+    code = await emettre('nouveau-clin')
+  })
+
+  it('dessiné dans la page à partir de la clé reçue, sans aucune requête ; la clé à copier reste affichée', async () => {
+    await commencer('nouveau-clin', code)
+    const qr = await screen.findByTestId('qr-totp')
+    expect(qr.tagName.toLowerCase()).toBe('svg')
+    expect(within(qr).getByTitle(/QR code/)).toBeInTheDocument()
+    expect(screen.getByTestId('secret-totp')).toBeInTheDocument()
+    const attendu = render(<QRCodeSVG value={URI} size={200} level="M" marginSize={4} />).container
+    const autre = render(<QRCodeSVG value={URI.replace(DEMO_TOTP_SECRET, 'A'.repeat(32))} size={200} level="M" marginSize={4} />).container
+    expect(dessin(qr)).toEqual(dessin(attendu))
+    expect(dessin(qr)).not.toEqual(dessin(autre))
+    expect(document.querySelector('img, image, canvas, iframe, object')).toBeNull()
+  })
+
+  it('aucune requête pendant l’affichage du QR code, hors l’étape qui donne la clé', async () => {
+    const seen = recordRequests()
+    await commencer('nouveau-clin', code)
+    await screen.findByTestId('qr-totp')
+    expect(seen.map((r) => new URL(r.url).pathname).filter((p) => p !== '/tenants.json' && p !== '/oauth/token')).toEqual(['/activation/debut'])
+  })
+
+  it('page quittée (pagehide) : QR code, clé, codes et saisie effacés, même si le navigateur garde la page', async () => {
+    const vue = await commencer('nouveau-clin', code)
+    await screen.findByTestId('qr-totp')
+    await userEvent.type(screen.getByLabelText('Nouveau mot de passe'), PHRASE)
+    fireEvent(window, new Event('pagehide'))
+    expect(vue.container.innerHTML).not.toContain(DEMO_TOTP_SECRET)
+    expect(vue.container.innerHTML).not.toContain(DEMO_TOTP_SECRET.slice(0, 4) + ' ')
+    expect(screen.queryByTestId('qr-totp')).toBeNull()
+    expect(screen.getByLabelText('Code d’activation')).toHaveValue('')
+    expect(screen.getByLabelText('Identifiant')).toHaveValue('')
+    vue.unmount()
+
+    await commencer('nouveau-clin', code)
+    await terminer(PHRASE, DEMO_TOTP)
+    await screen.findByTestId('codes-secours')
+    fireEvent(window, new Event('pagehide'))
+    expect(screen.queryByTestId('codes-secours')).toBeNull()
+  })
+
+  it('saisie du code effacée aussi, avant toute étape', async () => {
+    renderAt('/activation')
+    await waitFor(() => expect(screen.getByLabelText('Établissement')).toBeEnabled())
+    await userEvent.type(screen.getByLabelText('Code d’activation'), code)
+    fireEvent(window, new Event('pagehide'))
+    expect(screen.getByLabelText('Code d’activation')).toHaveValue('')
   })
 })
 

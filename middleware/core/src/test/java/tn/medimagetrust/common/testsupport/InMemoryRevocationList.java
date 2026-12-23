@@ -23,6 +23,20 @@ public final class InMemoryRevocationList implements TokenRevocationList {
         revoked.put(tenant + "/" + jti, exp);
     }
 
+    /** Sessions fermées : clé {@code tenant/sub}, instant à partir duquel une session vaut ({@link Instant#MAX} : aucune). */
+    private final Map<String, Instant> sessionsFrom = new ConcurrentHashMap<>();
+
+    /** Ferme les sessions d'un compte authentifiées avant {@code from}. */
+    public void closeSessions(UUID tenant, String subject, Instant from) {
+        sessionsFrom.put(tenant + "/" + subject, from);
+    }
+
+    @Override
+    public boolean isSessionClosed(UUID tenant, String subject, Instant authTime) {
+        Instant from = sessionsFrom.get(tenant + "/" + subject);
+        return from != null && authTime.isBefore(from);
+    }
+
     /** Vrai si {@code jti} est révoqué dans le tenant des jetons de test ({@link TestTokens#TENANT}). */
     public boolean isRevoked(String jti) {
         return isRevoked(TestTokens.TENANT_ID, jti);

@@ -70,13 +70,13 @@ public enum RefusalReason {
     NO_REFRESH,
     /** Cookie de rafraîchissement en double ou illisible (non authentique). */
     BAD_REFRESH,
-    /** Jeton de rafraîchissement déjà utilisé : famille révoquée. */
+    /** Jeton de rafraîchissement déjà échangé, puis représenté : vol possible, famille révoquée. Jamais pour un jeton refusé. */
     REFRESH_REUSE,
     /** Jeton de rafraîchissement expiré (inactivité ou durée maximale). */
     REFRESH_EXPIRED,
     /** Famille de jetons déjà révoquée (déconnexion, rejeu). */
     FAMILY_REVOKED,
-    /** Session ouverte avant une désactivation ou une réinitialisation du second facteur : elle n'est plus prolongée. */
+    /** Session ouverte avant une désactivation ou une réinitialisation (second facteur, mot de passe) : elle n'est plus prolongée. */
     SESSION_CLOSED,
     /** Compte du code ou du jeton introuvable. */
     UNKNOWN_ACCOUNT;

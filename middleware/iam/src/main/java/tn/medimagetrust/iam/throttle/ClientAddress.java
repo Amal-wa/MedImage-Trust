@@ -12,6 +12,9 @@ import java.util.regex.Pattern;
  */
 public final class ClientAddress {
 
+    /** Adresse d'un appel sans connexion (tests sans serveur). */
+    public static final String UNKNOWN = "inconnue";
+
     /** Adresse IPv4 ou IPv6 en notation texte (contrôle de forme, pas de résolution DNS). */
     private static final Pattern IP = Pattern.compile("[0-9A-Fa-f:.]{2,45}");
 
@@ -26,7 +29,7 @@ public final class ClientAddress {
      *         partagent alors le même compteur : échec fermé)
      */
     public static String resolve(String remoteAddress, List<String> forwardedFor, Set<String> trustedProxies) {
-        String remote = remoteAddress != null && IP.matcher(remoteAddress).matches() ? remoteAddress : "inconnue";
+        String remote = remoteAddress != null && IP.matcher(remoteAddress).matches() ? remoteAddress : UNKNOWN;
         if (forwardedFor == null || forwardedFor.isEmpty() || trustedProxies.isEmpty()
                 || !trustedProxies.contains(remote)) {
             return remote;

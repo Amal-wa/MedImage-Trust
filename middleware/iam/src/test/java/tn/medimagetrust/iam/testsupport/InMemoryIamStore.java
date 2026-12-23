@@ -141,13 +141,14 @@ public final class InMemoryIamStore implements IamStore {
     }
 
     @Override
-    public synchronized boolean issueActivation(UUID tenant, Activation activation, boolean activated) {
+    public synchronized boolean issueActivation(UUID tenant, Activation activation, Reset reset) {
         Account a = in(tenant, activation.account());
-        if (a == null || a.disabled() || a.activated() != activated) {
+        if (a == null || a.disabled() || !(reset == Reset.PASSWORD ? a.passwordPhc() != null
+                : a.activated() == (reset == Reset.SECOND_FACTOR))) {
             return false;
         }
-        if (activated) {
-            accounts.put(a.id(), access(with(a, a.passwordPhc(), null, false, null, a.totpLastStep(), a.throttle()),
+        if (reset != Reset.NONE) {
+            accounts.put(a.id(), access(with(a, reset == Reset.PASSWORD ? null : a.passwordPhc(), null, false, null, a.totpLastStep(), a.throttle()),
                     a.roles(), false, activation.createdAt()));
             replaceRecoveryCodes(tenant, a.id(), List.of(), activation.createdAt());
         }

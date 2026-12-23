@@ -45,6 +45,10 @@ public class AccountActivationEntity {
     @Column(name = "expires_at", nullable = false)
     Instant expiresAt;
 
+    /** Pseudonyme de l'adresse de l'administrateur ({@code V12__iam_sessions_password_reset.sql}) ; nul : inconnue. */
+    @Column(name = "origin_ip")
+    String originIp;
+
     /** Code utilisé, remplacé ou annulé ; nul : ouvert. */
     @Column(name = "closed_at")
     Instant closedAt;
@@ -61,9 +65,11 @@ public class AccountActivationEntity {
         this.createdBy = a.createdBy();
         this.createdAt = a.createdAt();
         this.expiresAt = a.expiresAt();
+        this.originIp = a.originIp();
     }
 
     Activation toActivation() {
-        return new Activation(id, accountId, Activation.Purpose.of(purpose), codePhc, createdBy, createdAt, expiresAt);
+        return new Activation(id, accountId, Activation.Purpose.of(purpose), codePhc, createdBy, createdAt, expiresAt,
+                originIp);
     }
 }

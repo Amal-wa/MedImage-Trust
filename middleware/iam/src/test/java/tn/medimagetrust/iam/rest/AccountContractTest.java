@@ -95,7 +95,7 @@ class AccountContractTest {
                         m.isAnnotationPresent(RequireRecentAuth.class)));
             }
         }
-        assertEquals(7, expected.size());
+        assertEquals(8, expected.size());
         assertEquals(expected, actual);
     }
 

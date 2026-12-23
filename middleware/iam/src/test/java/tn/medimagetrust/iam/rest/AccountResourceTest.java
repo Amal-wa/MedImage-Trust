@@ -64,7 +64,8 @@ class AccountResourceTest {
                 new String[] {"POST", PATH, creation("nouveau-h1", Roles.CLINICIEN)},
                 new String[] {"PATCH", target(id, ""), "{\"actif\":false}"},
                 new String[] {"POST", target(id, "/activation"), null},
-                new String[] {"POST", target(id, "/second-facteur"), null});
+                new String[] {"POST", target(id, "/second-facteur"), null},
+                new String[] {"POST", target(id, "/mot-de-passe"), null});
     }
 
     private List<AuditEvent> since(int start) {
@@ -220,6 +221,7 @@ class AccountResourceTest {
             assertEquals(404, api.call("PATCH", PATH + "/" + id, "{\"actif\":false}").status(), id);
             assertEquals(404, api.post(PATH + "/" + id + "/activation", null).status(), id);
             assertEquals(404, api.post(PATH + "/" + id + "/second-facteur", null).status(), id);
+            assertEquals(404, api.post(PATH + "/" + id + "/mot-de-passe", null).status(), id);
         }
         assertEquals(start, f.audit.events.size());
         assertFalse(f.store.findAccount(other, mallory.id()).orElseThrow().disabled());
@@ -238,7 +240,8 @@ class AccountResourceTest {
         int start = f.audit.events.size();
         for (AccountApi.Answer a : List.of(api.call("PATCH", target(admin.id(), ""), "{\"actif\":false}"),
                 api.call("PATCH", target(admin.id(), ""), "{\"roles\":[\"clinicien\"]}"),
-                api.post(target(admin.id(), "/second-facteur"), null), api.post(target(admin.id(), "/activation"), null))) {
+                api.post(target(admin.id(), "/second-facteur"), null), api.post(target(admin.id(), "/activation"), null),
+                api.post(target(admin.id(), "/mot-de-passe"), null))) {
             assertEquals(409, a.status());
             assertEquals("urn:medimage:problem:own-account", a.type());
         }
@@ -276,6 +279,7 @@ class AccountResourceTest {
         assertEquals(503, api.post(PATH, creation("bob-h1", Roles.CLINICIEN)).status());
         assertEquals(503, api.call("PATCH", target(alice.id(), ""), "{\"actif\":false}").status());
         assertEquals(503, api.post(target(alice.id(), "/second-facteur"), null).status());
+        assertEquals(503, api.post(target(alice.id(), "/mot-de-passe"), null).status());
         assertTrue(f.store.findAccountByLogin(f.tenant, "bob-h1").isEmpty());
         Account a = f.store.findAccount(f.tenant, alice.id()).orElseThrow();
         assertFalse(a.disabled());
@@ -308,6 +312,68 @@ class AccountResourceTest {
         assertEquals(200, api.call("PATCH", target(alice.id(), ""), "{\"actif\":false}").status());
         assertEquals(409, api.post(target(alice.id(), "/activation"), null).status(), "désactivé");
         assertEquals(409, api.post(target(alice.id(), "/second-facteur"), null).status(), "désactivé");
+        assertEquals(409, api.post(target(alice.id(), "/mot-de-passe"), null).status(), "désactivé");
+    }
+
+    @Test
+    @DisplayName("Mot de passe oublié : même compte, mot de passe et second facteur retirés, un code de 24 heures, journalisé ; "
+            + "refusé pour un compte jamais activé (son code se renouvelle)")
+    void forgottenPassword() {
+        String bob = api.post(PATH, creation("bob-h1", Roles.CLINICIEN)).json().getJsonObject("compte").getString("id");
+        assertEquals(409, api.post(PATH + "/" + bob + "/mot-de-passe", null).status(), "jamais activé");
+
+        int start = f.audit.events.size();
+        AccountApi.Answer reset = api.post(target(alice.id(), "/mot-de-passe"), null);
+        assertEquals(200, reset.status(), reset.body());
+        assertEquals("no-store", reset.cacheControl());
+        assertTrue(reset.json().getString("codeActivation").matches(CODE));
+        assertEquals(f.clock.instant().plus(Duration.ofHours(24)).toString(), reset.json().getString("expireLe"));
+        JsonObject shown = reset.json().getJsonObject("compte");
+        assertEquals(alice.id().toString(), shown.getString("id"), "même compte");
+        assertEquals("a_activer", shown.getString("etat"));
+        assertEquals(List.of(alice.id() + ".pwd"), since(start).stream().map(AuditEvent::resource).toList());
+        assertEquals("password_reset", f.audit.events.getLast().reason());
+        assertEquals(admin.id().toString(), f.audit.events.getLast().actor());
+        Account a = f.store.findAccount(f.tenant, alice.id()).orElseThrow();
+        assertNull(a.passwordPhc());
+        assertNull(a.totpSecretEnc());
+        assertEquals(List.of(Roles.CLINICIEN), a.roles());
+        assertEquals("H1", a.etab());
+        assertEquals(f.clock.instant(), a.sessionsFrom());
+        assertTrue(f.store.unusedRecoveryCodes(f.tenant, alice.id()).isEmpty(), "codes de secours retirés");
+
+        assertEquals(409, api.post(target(alice.id(), "/second-facteur"), null).status());
+        assertEquals(409, api.post(target(alice.id(), "/mot-de-passe"), null).status());
+        assertEquals(200, api.post(target(alice.id(), "/activation"), null).status(), "code perdu : nouveau code");
+        assertEquals(tn.medimagetrust.iam.account.Activation.Purpose.PASSWORD,
+                f.store.openActivations(f.tenant, List.of(alice.id())).getFirst().purpose(), "usage gardé");
+    }
+
+    @Test
+    @DisplayName("Second facteur déjà réinitialisé, puis mot de passe oublié : les deux se choisissent de nouveau")
+    void forgottenPasswordAfterSecondFactor() {
+        assertEquals(200, api.post(target(alice.id(), "/second-facteur"), null).status());
+        assertEquals(200, api.post(target(alice.id(), "/mot-de-passe"), null).status());
+        assertNull(f.store.findAccount(f.tenant, alice.id()).orElseThrow().passwordPhc());
+        assertEquals(1, f.store.openActivations(f.tenant, List.of(alice.id())).size());
+    }
+
+    @Test
+    @DisplayName("Unité facultative à la création : celle de l'administrateur par défaut ; format contrôlé")
+    void unit() {
+        assertEquals("H1", api.post(PATH, creation("bob-h1", Roles.CLINICIEN)).json().getJsonObject("compte")
+                .getString("etab"));
+        String withUnit = creation("carol-h1", Roles.CLINICIEN).replace("}", ",\"etab\":\"%s\"}");
+        for (String bad : List.of("", " ", "deux mots", "é", "x".repeat(33), "a/b", "a\\\\b", "<b>")) {
+            assertEquals(400, api.post(PATH, withUnit.formatted(bad)).status(), bad);
+        }
+        assertEquals(400, api.post(PATH, creation("carol-h1", Roles.CLINICIEN).replace("}", ",\"etab\":null}")).status());
+        assertTrue(f.store.findAccountByLogin(f.tenant, "carol-h1").isEmpty());
+        String unit = "Radio-2.B:" + "x".repeat(22);
+        AccountApi.Answer created = api.post(PATH, withUnit.formatted(unit));
+        assertEquals(201, created.status(), created.body());
+        assertEquals(unit, created.json().getJsonObject("compte").getString("etab"));
+        assertEquals(unit, f.store.findAccountByLogin(f.tenant, "carol-h1").orElseThrow().etab());
     }
 
     @Test

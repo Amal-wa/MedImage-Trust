@@ -96,6 +96,7 @@ public final class IamFixture {
         this.audit = shared != null ? shared.audit : new TestSupport.RecordingAuditSink();
         this.revocations = shared != null ? shared.revocations : new TestSupport.InMemoryRevocationList();
         this.store = shared != null ? shared.store : new InMemoryIamStore();
+        this.revocations.accounts = store;
         this.tenant = shared != null ? shared.tenant : newTenant(store, "hopital-h1");
         this.throttle = shared != null ? shared.throttle : new InMemoryThrottleStore();
         this.keys = shared != null ? shared.keys : new TestSigningKeyProvider(Instant.parse("2026-11-01T00:00:00Z"));

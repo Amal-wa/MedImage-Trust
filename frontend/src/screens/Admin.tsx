@@ -18,6 +18,9 @@ export function rolesProblem(roles: readonly Role[]): string | null {
   return null
 }
 
+/** Même format qu'iam et que le contrat. */
+const UNITE = /^[A-Za-z0-9._:-]{1,32}$/
+
 const ETATS: Record<Compte['etat'], string> = { a_activer: 'à activer', actif: 'actif', desactive: 'désactivé' }
 
 const comptesDe = (p: PageComptes) => p.comptes
@@ -125,7 +128,7 @@ function CompteRow(props: {
   onIssued: (c: CompteEtCode) => void
 }) {
   const { compte, own, onSaved, onIssued } = props
-  const [mode, setMode] = useState<'lecture' | 'edition' | 'second-facteur'>('lecture')
+  const [mode, setMode] = useState<'lecture' | 'edition' | 'second-facteur' | 'mot-de-passe'>('lecture')
   const [roles, setRoles] = useState<Role[]>(compte.roles)
   const [actif, setActif] = useState(compte.actif)
   const [error, setError] = useState<unknown>(null)
@@ -174,6 +177,12 @@ function CompteRow(props: {
   const resetSecondFactor = () =>
     run(async () => {
       const path = apiPath`/admin/comptes/${compte.id}/second-facteur`
+      onIssued(await withRecentAuth(() => apiJson<CompteEtCode>(path, { host: 'iam', method: 'POST' })))
+    })
+
+  const forgetPassword = () =>
+    run(async () => {
+      const path = apiPath`/admin/comptes/${compte.id}/mot-de-passe`
       onIssued(await withRecentAuth(() => apiJson<CompteEtCode>(path, { host: 'iam', method: 'POST' })))
     })
 
@@ -228,6 +237,23 @@ function CompteRow(props: {
             </button>
           </>
         )}
+        {mode === 'mot-de-passe' && (
+          <>
+            <p>
+              Le mot de passe et le second facteur de {compte.identifiant} seront retirés, ses sessions fermées tout de suite. Le
+              compte et son historique sont gardés. Vérifiez l’identité de la personne : le code suffit pour prendre le compte.
+            </p>
+            {compte.etat === 'a_activer' && (
+              <p>Si ce compte n’a jamais été activé, utilisez plutôt « Nouveau code ».</p>
+            )}
+            <button type="button" onClick={forgetPassword} disabled={sending}>
+              Confirmer et émettre un code
+            </button>{' '}
+            <button type="button" className="secondary" onClick={() => setMode('lecture')}>
+              Annuler
+            </button>
+          </>
+        )}
         {!own && mode === 'lecture' && (
           <>
             <button type="button" className="secondary" onClick={edit}>
@@ -242,6 +268,11 @@ function CompteRow(props: {
               <button type="button" className="secondary" onClick={() => setMode('second-facteur')}>
                 Réinitialiser le second facteur
               </button>
+            )}{' '}
+            {compte.etat !== 'desactive' && (
+              <button type="button" className="secondary" onClick={() => setMode('mot-de-passe')}>
+                Mot de passe oublié
+              </button>
             )}
           </>
         )}
@@ -253,6 +284,7 @@ function CompteRow(props: {
 function NewAccount({ onIssued }: { onIssued: (c: CompteEtCode) => void }) {
   const id = useId()
   const [identifiant, setIdentifiant] = useState('')
+  const [etab, setEtab] = useState('')
   const [roles, setRoles] = useState<Role[]>([])
   const [problem, setProblem] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
@@ -260,9 +292,12 @@ function NewAccount({ onIssued }: { onIssued: (c: CompteEtCode) => void }) {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
+    const unite = etab.trim()
     const p = !LOGIN_RULE.test(identifiant)
       ? 'Identifiant : 3 à 64 caractères parmi a-z, 0-9, point, tiret, souligné ; le premier est une lettre ou un chiffre.'
-      : rolesProblem(roles)
+      : unite && !UNITE.test(unite)
+        ? 'Unité : 32 caractères au plus parmi les lettres sans accent, les chiffres, point, tiret, souligné et deux-points.'
+        : rolesProblem(roles)
     setProblem(p)
     if (p) return
     setError(null)
@@ -270,10 +305,15 @@ function NewAccount({ onIssued }: { onIssued: (c: CompteEtCode) => void }) {
     try {
       onIssued(
         await withRecentAuth(() =>
-          apiJson<CompteEtCode>('/admin/comptes', { host: 'iam', method: 'POST', json: { identifiant, roles } }),
+          apiJson<CompteEtCode>('/admin/comptes', {
+            host: 'iam',
+            method: 'POST',
+            json: { identifiant, roles, ...(unite ? { etab: unite } : {}) },
+          }),
         ),
       )
       setIdentifiant('')
+      setEtab('')
       setRoles([])
     } catch (err) {
       setError(err)
@@ -296,6 +336,19 @@ function NewAccount({ onIssued }: { onIssued: (c: CompteEtCode) => void }) {
         />
         <p id={`${id}-aide`} className="hint">
           Un pseudonyme, jamais le nom de la personne.
+        </p>
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-etab`}>Unité (facultatif)</label>
+        <input
+          id={`${id}-etab`}
+          autoComplete="off"
+          aria-describedby={`${id}-etab-aide`}
+          value={etab}
+          onChange={(e) => setEtab(e.target.value)}
+        />
+        <p id={`${id}-etab-aide`} className="hint">
+          Laissé vide : votre unité.
         </p>
       </div>
       <RoleChoice value={roles} onChange={setRoles} legend="Rôles" />
