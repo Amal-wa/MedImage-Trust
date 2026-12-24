@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fonctions communes à install-wildfly.sh, deploy.sh et update-wildfly.sh.
+# Fonctions communes à install-wildfly.sh, deploy.sh, update-wildfly.sh et aux scripts de scripts/prod.
 # Ce fichier est chargé par « source » : il ne s'exécute pas seul.
 # shellcheck shell=bash
 
@@ -161,37 +161,99 @@ jboss_cli() {
     "${home}/bin/jboss-cli.sh" --connect --controller="${MIT_CONTROLLER}" "$@"
 }
 
-# Attente partagée après tout démarrage, redémarrage ou rechargement de WildFly (install-wildfly.sh, update-wildfly.sh,
-# deploy.sh, scripts/prod/bootstrap-postgres.sh) : la console de gestion doit répondre et
-# « :read-attribute(name=server-state) » renvoyer « running ». Délai $1 secondes ; la suite ($2...) est la commande
-# jboss-cli déjà connectée de l'appelant (jboss_cli <home>, ou cli de bootstrap-postgres.sh), à qui « --command=... »
-# est ajouté. Sortie lue en texte (jamais comme du JSON) ; une sortie vide (console pas encore ouverte, connexion
-# refusée) n'est qu'un « pas encore ». Dépassement : arrêt avec le dernier état vu.
-wildfly_wait_ready() {
-    local timeout="$1" waited=0 out state="aucune réponse de la console ${MIT_CONTROLLER}"
+# --- Démarrage, rechargement et arrêt : seul l'état réel du serveur fait foi ------------------------------------------
+#
+# WildFly ferme sa console en rechargeant ou en s'arrêtant : jboss-cli perd parfois la réponse et sort en erreur alors que
+# l'opération a lieu (constats 241 et 242). Aucun script ne lit donc la réponse d'un rechargement ou d'un arrêt, et aucun
+# n'envoie « :reload » ou « :shutdown » lui-même : tous passent par les fonctions ci-dessous.
+
+# Délai maximal, en secondes, d'un démarrage, d'un rechargement ou d'un arrêt.
+MIT_WILDFLY_TIMEOUT="${MIT_WILDFLY_TIMEOUT:-300}"
+[[ "$MIT_WILDFLY_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "MIT_WILDFLY_TIMEOUT invalide : « $MIT_WILDFLY_TIMEOUT » (secondes)"
+
+# État du serveur (server-state) : running, reload-required, restart-required, starting, stopping. Vide : pas de réponse
+# (démarrage, rechargement en cours, serveur arrêté ou figé). $@ : commande jboss-cli connectée de l'appelant (jboss_cli
+# <home>, ou cli de bootstrap-postgres.sh). Sortie lue en texte, délais courts : un serveur figé ne bloque pas l'attente.
+wildfly_state() {
+    local out
+    out="$("$@" --timeout=5000 --command-timeout=20 --command=":read-attribute(name=server-state)" 2>/dev/null)" || true
+    sed -n 's/.*"result" => "\([^"]*\)".*/\1/p' <<<"$out" | head -n 1
+}
+
+# Amène WildFly à l'état « running » en $1 secondes au plus ($2... : commande jboss-cli). Attend un démarrage ou un
+# rechargement en cours ; recharge si le serveur l'attend (reload-required), et refait la demande s'il l'attend encore 30 s
+# plus tard. reload-required ne disparaît qu'après un vrai rechargement : une réponse perdue ne change rien. Dépassement, ou
+# redémarrage complet exigé : arrêt en erreur, avec le dernier état vu.
+wildfly_settle() {
+    local timeout="$1" state asked="" start="$SECONDS"
     shift
-    [[ "$timeout" =~ ^[0-9]+$ ]] || die "wildfly_wait_ready : délai invalide « $timeout »"
+    [[ "$timeout" =~ ^[0-9]+$ ]] || die "wildfly_settle : délai invalide « $timeout »"
     while :; do
-        out="$("$@" --command=":read-attribute(name=server-state)" 2>/dev/null || true)"
-        if [[ -n "$out" ]]; then
-            if grep -q '"result" => "running"' <<<"$out"; then
-                (( waited == 0 )) || log "WildFly prêt (server-state running) après ${waited} s"
+        state="$(wildfly_state "$@")"
+        case "$state" in
+            running)
+                log "WildFly prêt (server-state running) après $((SECONDS - start)) s"
                 return 0
-            fi
-            state="$(sed -n 's/.*"result" => "\([^"]*\)".*/\1/p' <<<"$out" | head -n 1)"
-            state="server-state ${state:-illisible}"
-        fi
-        if (( waited >= timeout )); then
-            die "WildFly n'est pas prêt après ${timeout} s (dernier état : ${state}) ; voir journalctl -u ${MIT_SERVICE} ou ${MIT_LOG_DIR}/console.log"
-        fi
-        sleep 3
-        waited=$(( waited + 3 ))
+                ;;
+            reload-required)
+                if [[ -z "$asked" ]] || (( SECONDS - asked >= 30 )); then
+                    log "rechargement de WildFly"
+                    asked="$SECONDS"
+                    "$@" --command-timeout=30 --command=":reload" >/dev/null 2>&1 \
+                        || log "réponse au rechargement perdue : l'état de WildFly est relu"
+                fi
+                ;;
+            restart-required)
+                die "WildFly demande un redémarrage complet (server-state restart-required) : redémarrer ${MIT_SERVICE}"
+                ;;
+        esac
+        (( SECONDS - start < timeout )) \
+            || die "WildFly n'est pas prêt après ${timeout} s (dernier état : ${state:-aucune réponse de la console ${MIT_CONTROLLER}}) ; voir journalctl -u ${MIT_SERVICE} ou ${MIT_LOG_DIR}/console.log"
+        sleep 1
     done
 }
 
-# Attend que l'instance $1 soit prête (délai $2 secondes, 180 par défaut) : wildfly_wait_ready.
+# Recharge WildFly même s'il ne l'attend pas (WAR ou propriétés système changés), en $1 secondes au plus. La demande est
+# d'abord confiée au serveur : un objet Elytron sans effet, ajouté puis retiré dans le même lot, le met en reload-required
+# sans changer sa configuration. Script interrompu ici : le prochain wildfly_settle finit le travail.
+wildfly_reload() {
+    local timeout="$1" state tries=0 start="$SECONDS" mark="/subsystem=elytron/constant-permission-mapper=medimage-reload"
+    shift
+    while state="$(wildfly_state "$@")"; [[ "$state" != "reload-required" && "$state" != "restart-required" ]]; do
+        if [[ "$state" == "running" ]]; then
+            (( tries < 3 )) || die "WildFly refuse la demande de rechargement (server-state running après ${tries} essais)"
+            tries=$((tries + 1))
+            "$@" --command-timeout=30 --commands="batch,${mark}:add,${mark}:remove,run-batch" >/dev/null 2>&1 || true
+        else
+            (( SECONDS - start < timeout )) \
+                || die "rechargement impossible : WildFly ne répond pas après ${timeout} s (dernier état : ${state:-aucune réponse de la console ${MIT_CONTROLLER}})"
+            sleep 1
+        fi
+    done
+    wildfly_settle "$timeout" "$@"
+}
+
+# Attend que l'instance $1 soit prête (délai $2 secondes, MIT_WILDFLY_TIMEOUT par défaut).
 wait_running() {
-    wildfly_wait_ready "${2:-180}" jboss_cli "$1"
+    wildfly_settle "${2:-$MIT_WILDFLY_TIMEOUT}" jboss_cli "$1"
+}
+
+# Recharge l'instance $1 et attend qu'elle soit de nouveau prête.
+reload_wildfly() {
+    wildfly_reload "$MIT_WILDFLY_TIMEOUT" jboss_cli "$1"
+}
+
+# Processus java de l'instance $1 (jboss.home.dir, liens résolus), un par ligne ; rien : elle est arrêtée.
+wildfly_pids() {
+    local home proc arg dir
+    home="$(readlink -f "$1")"
+    for proc in /proc/[0-9]*; do
+        dir=""
+        while IFS= read -r -d '' arg; do
+            [[ "$arg" != -Djboss.home.dir=* ]] || dir="${arg#*=}"
+        done 2>/dev/null < "${proc}/cmdline" || true
+        [[ -z "$dir" || "$(readlink -f "$dir")" != "$home" ]] || printf '%s\n' "${proc##*/}"
+    done
 }
 
 # Démarre l'instance $1 en arrière-plan ; l'adresse publique vient de MIT_BIND (127.0.0.1 en dev, 0.0.0.0 en prod).
@@ -205,23 +267,27 @@ start_wildfly() {
     wait_running "$home"
 }
 
-# Arrête proprement l'instance $1 si elle répond ; sans effet sinon.
+# Arrête l'instance $1 et attend la fin de son processus ; sans effet si elle est déjà arrêtée. L'arrêt est demandé à la
+# console ; sans effet au bout de 30 s (console muette, instance jamais prête), par SIGTERM, que WildFly traite comme un arrêt
+# propre. Toujours là après MIT_WILDFLY_TIMEOUT secondes : arrêt en erreur (deux instances se disputeraient les ports).
 stop_wildfly() {
-    local home="$1"
-    if jboss_cli "$home" --command=":read-attribute(name=server-state)" >/dev/null 2>&1; then
-        log "arrêt de WildFly ($home)"
-        jboss_cli "$home" --command=":shutdown" >/dev/null 2>&1 || true
-        sleep 5
-    fi
-}
-
-# Recharge l'instance $1 et attend qu'elle soit de nouveau prête.
-reload_wildfly() {
-    local home="$1"
-    log "rechargement de la configuration"
-    jboss_cli "$home" --command=":reload" >/dev/null
-    sleep 3
-    wait_running "$home"
+    local home="$1" pids start="$SECONDS" signaled=""
+    pids="$(wildfly_pids "$home")"
+    [[ -n "$pids" ]] || return 0
+    log "arrêt de WildFly ($home)"
+    jboss_cli "$home" --timeout=5000 --command-timeout=30 --command=":shutdown" >/dev/null 2>&1 || true
+    while pids="$(wildfly_pids "$home")"; [[ -n "$pids" ]]; do
+        if [[ -z "$signaled" ]] && (( SECONDS - start >= 30 )); then
+            log "WildFly ne s'arrête pas par sa console : SIGTERM"
+            # shellcheck disable=SC2086
+            kill -TERM $pids 2>/dev/null || true
+            signaled=1
+        fi
+        (( SECONDS - start < MIT_WILDFLY_TIMEOUT )) \
+            || die "WildFly ($home) n'est pas arrêté après ${MIT_WILDFLY_TIMEOUT} s (processus ${pids//$'\n'/ })"
+        sleep 1
+    done
+    log "WildFly arrêté après $((SECONDS - start)) s"
 }
 
 # Service systemd de prod (créé par scripts/prod/bootstrap-server.sh). L'utilisateur de déploiement n'a pas de sudo
@@ -335,6 +401,8 @@ configure_wildfly() {
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
+        # Le « reload » qui terminait default-host.cli : fait ici, sur l'état réel du serveur.
+        [[ "$step" != "default-host.cli" ]] || ( reload_wildfly "$home" ) || { rm -rf "$tmpdir"; exit 1; }
     done
     # En-têtes de sécurité de la PWA (SEC-W01) sur l'hôte par défaut (www), domaine de l'environnement.
     local www_cli="${tmpdir}/www-headers.cli"

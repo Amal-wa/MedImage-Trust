@@ -24,7 +24,7 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | Fichier | Rôle |
 |---|---|
 | `wildfly/fournis/*.cli` | les trois scripts de base fournis, **jamais modifiés** (sommes figées dans `wildfly/fournis.sha256`) |
-| `wildfly/default-host.cli`, `add-host.cli`, `add-api.cli` | nos copies, avec une seule correction (CORS avec cookies) : voir [`wildfly/MODIFICATIONS.md`](wildfly/MODIFICATIONS.md) |
+| `wildfly/default-host.cli`, `add-host.cli`, `add-api.cli` | nos copies, avec deux corrections (CORS avec cookies ; `reload` final retiré) : voir [`wildfly/MODIFICATIONS.md`](wildfly/MODIFICATIONS.md) |
 | `wildfly/tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron, **TLSv1.3 seulement**, sur l'écouteur HTTPS |
 | `wildfly/hsts.cli` | valeur de `Strict-Transport-Security` de l'environnement (`hsts.value` : prod `max-age=31536000;includeSubDomains`, dev valeur des scripts fournis) |
 | `wildfly/limits.cli` | `max-post-size` (81 Mio), `read-timeout` (120 s) et `enable-http2` (`false`) de l'écouteur HTTPS ; pool `medimage-imaging` (4 fils, file de 20) |
@@ -57,11 +57,11 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `dev/iam-keys.sh`, `dev/iam-keys.ps1` | magasin de clés d'iam de **développement** dans `.dev/iam/` (ignoré par git, vérifié avant d'écrire) |
 | `wildfly/dev.properties`, `prod.properties` | toutes les propriétés des `.cli` ; en prod, `@MIT_DOMAIN@` est remplacé à l'exécution |
 | `wildfly/versions.properties` | versions épinglées et sommes SHA-256 : WildFly (42.0.0.Final), pilote PostgreSQL, PostgreSQL (version majeure) ; Flyway n'y figure plus : sa version est celle du POM (outil de migration) |
-| `lib/common.sh` | fonctions communes (journal, jboss-cli, démarrage, configuration, téléchargement vérifié, passage au service systemd en prod) |
+| `lib/common.sh` | fonctions communes (journal, jboss-cli, configuration ; démarrage, rechargement et arrêt de WildFly, jugés sur l'état réel du serveur, en `MIT_WILDFLY_TIMEOUT` secondes au plus, 300 par défaut ; aucun script n'envoie `:reload` ou `:shutdown` lui-même ; téléchargement vérifié, passage au service systemd en prod) |
 | `lib/prod-checks.sh` | contrôles de prod communs au serveur et au runner : chaîne, SAN, expiration, CAA, DNSSEC |
 | `prod/bootstrap-server.sh` | préparation d'un serveur Ubuntu 24.04 neuf (root, une fois, idempotent) : voir [`docs/mise-en-production.md`](../docs/mise-en-production.md) |
 | `prod/activate.sh <sha>` | sur le serveur : bascule `current` vers `releases/<sha>`, `deploy.sh prod`, garde 3 versions |
-| `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec, avec son test de fumée |
+| `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec (WildFly redémarré s'il ne répond plus), avec son test de fumée |
 | `prod/smoke-public.sh <domaine>` | test de fumée de prod par internet (runner ou poste), tableau markdown des résultats |
 | `install-wildfly.sh <env>` | installation et configuration complète |
 | `deploy.sh <env>` | migration du magasin de clés d'iam si besoin, déploiement des WAR et de la PWA, rechargement, test de fumée |

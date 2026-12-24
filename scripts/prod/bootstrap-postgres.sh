@@ -656,7 +656,7 @@ EOF
     systemctl daemon-reload
     log "redémarrage de ${MIT_SERVICE} : ${SECRETS_DIR} devient inaccessible à WildFly"
     systemctl restart "$MIT_SERVICE"
-    wait_wildfly
+    settle_wildfly
     systemctl is-active --quiet "$MIT_SERVICE" || die "${MIT_SERVICE} n'est pas actif après le redémarrage"
 }
 
@@ -694,16 +694,10 @@ print(json.dumps(r.get("result")))
 ' <<<"$out"
 }
 
-# Après tout redémarrage ou rechargement de WildFly : attente partagée (lib/common.sh), 180 s au plus.
-wait_wildfly() {
-    wildfly_wait_ready 180 cli
-}
-
-# Rechargement de WildFly (tous les services redémarrent), puis attente.
-reload_server() {
-    cli --command=":reload" >/dev/null || die "rechargement de WildFly en échec"
-    sleep 3
-    wait_wildfly
+# Amène WildFly à l'état « running » après un démarrage ou un changement de configuration, avec le rechargement s'il
+# l'attend : fonction partagée (lib/common.sh).
+settle_wildfly() {
+    wildfly_settle "$MIT_WILDFLY_TIMEOUT" cli
 }
 
 # Fichier de travail lisible par deploy seulement (dossier de travail 700, rendu à deploy).
@@ -728,13 +722,9 @@ cli_file() {
 
 ensure_credential_store() {
     local script rc=0
-    # Passage précédent interrompu avant son rechargement : WildFly l'attend encore et ne serait jamais « prêt ».
-    if [[ "$(cli_result ':read-attribute(name=server-state)')" == '"reload-required"' ]]; then
-        log "rechargement de WildFly, en attente depuis un passage interrompu"
-        reload_server
-    fi
-    # Le magasin s'écrit par la console : WildFly doit être prêt (il peut redémarrer juste avant, prepare_secrets_dir).
-    wait_wildfly
+    # Le magasin s'écrit par la console : WildFly doit être prêt. Il peut redémarrer (prepare_secrets_dir), ou attendre un
+    # rechargement, ou en finir un, depuis un passage interrompu.
+    settle_wildfly
     cli_result "/subsystem=elytron/credential-store=${STORE}:read-resource" >/dev/null || rc=$?
     case "$rc" in
         0) log "magasin d'identifiants ${STORE} : présent"; return 0 ;;
@@ -769,7 +759,7 @@ EOF
     printf 'db.credential.store=%s\ndb.store.password=%s\n' "$STORE" "$(new_password)" | cli_file "$script" \
         || die "nouveau mot de passe du magasin ${STORE} refusé par WildFly (relancer avec --renew-store)"
     rm -f -- "$STORE_PATH"
-    reload_server
+    settle_wildfly
 }
 
 # Vrai si l'alias $1 est dans le magasin. Console sans réponse : arrêt (jamais lu comme « alias absent », ce qui
@@ -817,18 +807,13 @@ EOF
 # --- 5. Sources de données ------------------------------------------------------------------------------------------
 
 configure_datasources() {
-    local script props state ds
+    local script props ds
     script="$(deploy_file iam-datasources-prod.cli)"
     cp "${MIT_CLI_DIR}/iam-datasources-prod.cli" "$script"
     props="$(deploy_file prod-db.properties)"
     grep -E '^db\.' "$PROPS" > "$props"
     cli --file="$script" --properties="$props" >&2 || die "iam-datasources-prod.cli en échec"
-    state="$(cli_result ':read-attribute(name=server-state)')" \
-        || die "console de WildFly sans réponse après iam-datasources-prod.cli"
-    if [[ "$state" != '"running"' ]]; then
-        log "rechargement de WildFly (sources de données modifiées : ${state})"
-        reload_server
-    fi
+    settle_wildfly # sources de données modifiées : rechargement
     for ds in MedImageDS MedImageIamDS; do
         cli_result "/subsystem=datasources/data-source=${ds}:flush-all-connection-in-pool" >/dev/null || true
         cli_result "/subsystem=datasources/data-source=${ds}:test-connection-in-pool" >/dev/null \

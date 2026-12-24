@@ -484,7 +484,7 @@ jobs:
     name: mise à jour de WildFly (réglages du serveur conservés)
     needs: maven-cache
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -499,6 +499,8 @@ jobs:
         run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
       - name: Mise à jour réussie, puis réglage perdu
         run: bash scripts/ci/update-wildfly-test.sh
+      - name: Rechargement de WildFly, déploiement et retour arrière
+        run: bash scripts/ci/deploy-rollback-test.sh
 
   renew-store:
     # scripts/prod/bootstrap-postgres.sh --renew-store, sans réseau, avec PostgreSQL 18 et WildFly (images épinglées du banc) :
@@ -506,7 +508,7 @@ jobs:
     name: renouvellement des mots de passe de la base (PostgreSQL, WildFly)
     needs: maven-cache
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -519,7 +521,7 @@ jobs:
       - uses: ./.github/actions/maven-cache
       - name: Pilote PostgreSQL (middleware/db/target/lib, hors ligne)
         run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
-      - name: Renouvellement complet, puis trois arrêts suivis d'une relance
+      - name: Renouvellement complet, cinq arrêts suivis d'une relance, réponse de WildFly perdue
         run: bash scripts/ci/renew-store-test.sh
 
   attack-bench:

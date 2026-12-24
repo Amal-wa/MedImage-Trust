@@ -1064,7 +1064,7 @@ registre des clés, paramètres, journal, alertes, ancrage quotidien, contrôle 
 Au premier passage, deux scénarios nouveaux du banc ont échoué par leur propre faute : code de secours avant la première connexion (refus
 voulu), puis une attente contraire au retour à la connexion après un refus. Scénarios corrigés ; application inchangée.
 
-## 24. Ancrage de la plateforme, fichiers orphelins, date d'export et phase 5, constats 222 à 240
+## 24. Ancrage de la plateforme, fichiers orphelins, date d'export et phase 5, constats 222 à 245
 
 Trois compléments à la phase 4b (V15), puis la phase 5 : comparaison du contrat de la PWA et du serveur réel, contrôle de `iss`, pilote
 PostgreSQL sans téléchargement, pic du tas sur 5 passages. Ni commit ni push.
@@ -1103,6 +1103,11 @@ PostgreSQL sans téléchargement, pic du tas sur 5 passages. Ni commit ni push.
 | 238 | Élevé | `bootstrap-postgres.sh`, `cli_result` | `jboss-cli` sort en code 1 pour une opération refusée : le script lisait « console sans réponse ». Sur un serveur neuf, le magasin absent n'était donc jamais créé. | La réponse JSON décide, pas le code de sortie. | `renew-store-test.sh` : création du magasin sur une instance neuve | Corrigé |
 | 239 | Moyen | `bootstrap-postgres.sh` | Arrêté entre une modification de WildFly et son rechargement, le script ne pouvait plus être relancé : il attendait 180 s l'état « prêt », puis échouait. | Rechargement en attente fait au passage suivant. | `renew-store-test.sh`, `efface` | Corrigé |
 | 240 | Moyen | job `corpus` | TCIA interrogé avant la lecture du cache : TCIA injoignable, job en échec malgré un cache complet. Un téléchargement interrompu n'était pas gardé. | Fichiers présents vérifiés d'abord, TCIA pour les manquants seulement ; cache enregistré avant les tests. | `scripts/ci/fetch-corpus-test.sh` | Corrigé |
+| 241 | Moyen | `bootstrap-postgres.sh`, rechargement de WildFly | WildFly ferme sa console en rechargeant. Sur une machine chargée, `jboss-cli` perd parfois la réponse (`CancellationException`) et sort en erreur alors que le rechargement a lieu : le script s'arrêtait, service pourtant rechargé (16 fois sur 108 avec 4 instances pour 2 processeurs ; job `renew-store` du 24/12/2026). | L'état du serveur décide, pas la réponse : `running` attendu, demande refaite si `reload-required` dure 30 s. | `renew-store-test.sh`, `perdue`, `recharge` et `sources` | Corrigé |
+| 242 | Élevé | `lib/common.sh`, `reload_wildfly` (`deploy.sh`, `install-wildfly.sh`, `update-wildfly.sh`), fin de `default-host.cli` | Même défaut que 241 : réponse perdue lue comme un échec. Un déploiement sain pouvait s'arrêter après l'installation des WAR et déclencher un retour arrière. | Une seule implémentation (`wildfly_settle`, `wildfly_reload`), aussi pour `bootstrap-postgres.sh`, `prepare-api.sh` et `rollback.sh`. La demande est confiée au serveur (`reload-required`) : `running` ne revient qu'après un vrai rechargement. Délai maximal : `MIT_WILDFLY_TIMEOUT`, 300 s. | `scripts/ci/deploy-rollback-test.sh`, `perdue` | Corrigé |
+| 243 | Élevé | `prod/rollback.sh` | Rechargement qui ne revient jamais (processus mort ou figé) : `deploy.sh` échouait bien et `rollback.sh` était lancé, mais il redéployait sur un serveur muet et échouait aussi. | WildFly contrôlé d'abord ; muet 60 s : service redémarré, puis attendu. Service en panne : échec clair, `current` inchangé, même commande à relancer. | `deploy-rollback-test.sh`, `mort` et `fige` | Corrigé |
+| 244 | Moyen | `lib/common.sh`, `stop_wildfly` (`update-wildfly.sh`, passage à systemd) | Attente fixe de 5 s ; console muette prise pour une instance arrêtée. L'autre instance pouvait démarrer sur des ports encore pris. | Fin du processus attendue ; console sourde : SIGTERM après 30 s ; délai dépassé : échec. | `deploy-rollback-test.sh`, `arret` | Corrigé |
+| 245 | Faible | `prod/rollback.sh` | Il lance le `deploy.sh` de la version précédente, avec son ancien rechargement. Au premier déploiement seulement, une réponse perdue peut encore faire échouer le retour arrière. | Aucune : la version précédente ne se modifie pas. Relancer alors son `deploy.sh prod`. | — | Limite connue |
 
 ### 24.3 Pic du tas, 5 passages
 
@@ -1127,8 +1132,9 @@ contrôlé à chaque passage par `check-load`.
 | SQL | api 219, iam 176 |
 | PWA | build, build des mocks, ESLint ; Vitest 210 ; Playwright 19 |
 | Banc de bout en bout | 32 sur 32, 5 passages |
-| Mots de passe de la base | `scripts/ci/renew-store-test.sh` : 4 scénarios sur 4, vrais PostgreSQL et WildFly, en conteneur ; apt, systemd et sauvegarde non joués |
+| Mots de passe de la base | `scripts/ci/renew-store-test.sh` : 7 scénarios sur 7, vrais PostgreSQL et WildFly, en conteneur ; apt, systemd et sauvegarde non joués |
 | Corpus, téléchargement | `scripts/ci/fetch-corpus-test.sh` : 7 cas sur 7, TCIA simulé |
+| Déploiement et retour arrière | `scripts/ci/deploy-rollback-test.sh` : 4 scénarios sur 4, vrai WildFly, vrais `activate.sh`, `deploy.sh` et `rollback.sh` ; migrations, test de fumée et systemd simulés |
 | Mise à jour de WildFly | `scripts/ci/update-wildfly-test.sh` : 2 scénarios sur 2, vrai WildFly, en conteneur ; systemd, GitHub et `deploy.sh` simulés |
 | Outils | ShellCheck, actionlint, gitleaks, migrations immuables, base vide (15 migrations), fenêtre de migration, version d'Hibernate |
 

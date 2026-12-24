@@ -53,4 +53,5 @@ end-if
 if (outcome == success) of /subsystem=undertow/configuration=filter/response-header=x-powered-by-header:read-resource
     /subsystem=undertow/configuration=filter/response-header=x-powered-by-header:remove
 end-if
-reload
+# CORRECTION MedImage-Trust : pas de « reload » ici. jboss-cli peut perdre sa réponse et sortir en erreur ; le rechargement
+# CORRECTION MedImage-Trust : est fait par configure_wildfly (scripts/lib/common.sh), qui contrôle l'état réel du serveur.

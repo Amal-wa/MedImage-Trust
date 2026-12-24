@@ -137,7 +137,8 @@ is_newer() {
 rollback() {
     local new_home="$1"
     log "échec : retour à WildFly ${OLD_VERSION}"
-    stop_wildfly "$new_home"
+    ( stop_wildfly "$new_home" ) \
+        || die "retour à WildFly ${OLD_VERSION} impossible : la nouvelle instance ne s'arrête pas ; intervention manuelle"
     ln -sfn "$OLD_HOME" "$CURRENT_LINK"
     start_wildfly "$OLD_HOME"
     # Prod : l'ancienne instance repasse sous systemd.

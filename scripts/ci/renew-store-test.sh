@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # CI (job « renew-store ») et poste : scripts/prod/bootstrap-postgres.sh --renew-store, avec un vrai PostgreSQL 18 et un vrai
-# WildFly (images épinglées du banc de bout en bout). Chaque scénario a son conteneur, sans réseau ; ils tournent ensemble.
+# WildFly (images épinglées du banc de bout en bout). Chaque scénario a son conteneur, sans réseau ni volume partagé en
+# écriture ; un scénario à la fois pour deux processeurs.
 #   complet : sans « oui », rien ne change ; avec « oui », les trois mots de passe changent, les anciens sont refusés, les deux
 #             sources de données se connectent ; une relance simple ne change plus rien ;
 #   ecrit   : arrêt (SIGTERM) après l'écriture du nouveau mot de passe, avant la suppression de l'ancien fichier, puis
 #             redémarrage de WildFly : il ne peut plus ouvrir le magasin ;
 #   efface  : arrêt après la suppression du fichier, avant le rechargement ;
-#   compte  : arrêt après le changement d'un compte dans PostgreSQL, avant son écriture dans le magasin.
+#   recharge : arrêt pendant le rechargement de WildFly ;
+#   compte  : arrêt après le changement d'un compte dans PostgreSQL, avant son écriture dans le magasin ;
+#   sources : arrêt après l'écriture des sources de données, avant le rechargement ;
+#   perdue  : sans arrêt ; la première demande de rechargement n'arrive pas, la réponse des suivantes est perdue (jboss-cli
+#             sort en erreur alors que WildFly recharge : cas réel sur une machine chargée).
 # Après chaque arrêt, la même commande est relancée et doit aboutir. Partout : aucun mot de passe affiché, passé en argument
 # ou journalisé (WildFly, PostgreSQL) ; aucun fichier temporaire restant.
 # Non couvert : apt, systemd, fenêtre de migration, sauvegarde (étapes du script remplacées par des fonctions vides).
@@ -15,6 +20,7 @@
 # Prérequis : Docker ; pilote PostgreSQL construit (mvn -B -f middleware/pom.xml -pl db -DskipTests package).
 set -euo pipefail
 
+readonly SCENARIOS=(complet ecrit efface recharge compte sources perdue)
 readonly TEST_DIR="/tmp/essai"
 readonly ISSUED="${TEST_DIR}/mots-de-passe" # tous les mots de passe tirés, dans l'ordre
 readonly OUTPUT="${TEST_DIR}/sortie"        # sortie des passages du script
@@ -55,21 +61,44 @@ load_script() {
     setup_backup() { :; }
     summary() { :; }
     new_password() { openssl rand -hex 32 | tee -a "$ISSUED"; }
-    # Points d'arrêt : STOP_AT vaut ecrit, efface ou compte.
+    # Points d'arrêt : STOP_AT vaut ecrit, efface, recharge, compte ou sources ; perdue n'arrête rien.
     stop() {
-        log "arrêt simulé : $1"
+        echo "arrêt simulé : $1" >> "$OUTPUT"
         kill -TERM "$$"
-        sleep 1
+        while :; do sleep 0.1; done
     }
-    eval "$(declare -f reload_server | sed '1s/reload_server/real_reload_server/')"
+    eval "$(declare -f cli | sed '1s/cli/real_cli/')"
     eval "$(declare -f set_password | sed '1s/set_password/real_set_password/')"
     rm() {
         [[ "${STOP_AT:-}" != "ecrit" || "$*" != *"$STORE_PATH" ]] || stop ecrit
         command rm "$@"
+        [[ "${STOP_AT:-}" != "efface" || "$*" != *"$STORE_PATH" ]] || stop efface
     }
-    reload_server() {
-        [[ "${STOP_AT:-}" != "efface" ]] || stop efface
-        real_reload_server
+    cli() {
+        local stops
+        case "${STOP_AT:-}:$*" in
+            recharge:*--command=:reload)
+                stops="$(server_stops)"
+                real_cli "$@" &
+                until (( $(server_stops) > stops )); do sleep 0.05; done
+                stop recharge
+                ;;
+            sources:*iam-datasources-prod.cli*)
+                real_cli "$@"
+                stop sources
+                ;;
+            perdue:*--command=:reload)
+                if [[ -z "${RELOAD_LOST:-}" ]]; then
+                    RELOAD_LOST=1
+                    echo "demande perdue" >> "$OUTPUT"
+                else
+                    real_cli "$@"
+                    echo "réponse perdue" >> "$OUTPUT"
+                fi
+                return 1
+                ;;
+            *) real_cli "$@" ;;
+        esac
     }
     set_password() {
         real_set_password "$@"
@@ -81,6 +110,11 @@ ok() {
     log "OK : $*"
 }
 
+# Nombre d'arrêts des services de WildFly depuis son lancement (un par rechargement).
+server_stops() {
+    grep -c 'WFLYSRV0050' "$WILDFLY_LOG" || true
+}
+
 # Un passage du script, dans son propre processus. $1 : réponse à la confirmation ; $2... : options du script.
 run_script() {
     local answer="$1"
@@ -88,8 +122,11 @@ run_script() {
     bash "${BASH_SOURCE[0]}" passage "$@" <<<"$answer" >> "$OUTPUT" 2>&1
 }
 
+# En cas d'échec, toute la sortie de ce passage est affichée : sa première erreur est la cause.
 must_run() {
-    run_script "$@" || { tail -n 30 "$OUTPUT" >&2; die "passage en échec : ${*:2}"; }
+    local before
+    before="$(wc -l < "$OUTPUT")"
+    run_script "$@" || { tail -n "+$((before + 1))" "$OUTPUT" >&2; die "passage en échec : ${*:2}"; }
 }
 
 # Empreintes des mots de passe des comptes et du fichier du magasin.
@@ -116,7 +153,7 @@ start_server() {
     chmod 700 "$MIT_IAM_DIR"
     (cd / && exec runuser -u "$DEPLOY_USER" -- env JAVA_HOME="$JAVA_HOME" "${MIT_BASE}/wildfly/bin/standalone.sh") \
         > "$WILDFLY_LOG" 2>&1 &
-    wait_wildfly
+    settle_wildfly
 }
 
 # Mot de passe du magasin dans la configuration de WildFly : le seul de 64 chiffres hexadécimaux.
@@ -198,14 +235,22 @@ scenario_arret() {
     grep -q "arrêt simulé : ${point}" "$OUTPUT" || die "point d'arrêt non atteint"
     nothing_leaked
     if [[ "$point" == "ecrit" ]]; then
-        cli --command=":reload" > /dev/null
-        sleep 3
-        wait_wildfly
+        settle_wildfly
         ! (store_has_alias "$API_USER") 2> /dev/null || die "magasin encore lisible : l'arrêt n'a rien cassé"
         ok "magasin illisible après l'arrêt"
     fi
     must_run oui --renew-store
     ok "même commande relancée : réussie"
+    datasources_connected
+    nothing_leaked
+    all_renewed 3
+}
+
+scenario_perdue() {
+    STOP_AT=perdue must_run oui --renew-store
+    [[ "$(grep -c '^demande perdue' "$OUTPUT")" == 1 ]] || die "demande de rechargement perdue : non simulée"
+    (( $(grep -c '^réponse perdue' "$OUTPUT") >= 2 )) || die "réponses au rechargement perdues : non simulées"
+    ok "rechargements réussis malgré une demande et des réponses perdues"
     datasources_connected
     nothing_leaked
     all_renewed 3
@@ -226,18 +271,27 @@ inside() {
     done &
     must_run ""
     [[ "$(wc -l < "$ISSUED")" == 3 ]] || die "préparation : trois mots de passe attendus"
-    if [[ "$1" == "complet" ]]; then
-        scenario_complet
-    else
-        scenario_arret "$1"
-    fi
+    case "$1" in
+        complet | perdue) "scenario_$1" ;;
+        *) scenario_arret "$1" ;;
+    esac
     log "SCENARIO $1 : REUSSI"
 }
 
 # --- Point d'entrée -------------------------------------------------------------------------------------------------
 
+# shellcheck source=scenarios.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scenarios.sh"
+
+# Conteneur du scénario $1 (run_scenarios).
+start_scenario() {
+    docker run --rm --network none --volumes-from "${source}:ro" -v "${dir}:/repo:ro" -e PGDATA=/var/lib/postgresql/data \
+        -e POSTGRES_HOST_AUTH_METHOD=trust -e JAVA_HOME=/opt/java/openjdk -e MIT_DOMAIN=medimage.test --entrypoint bash \
+        "$postgres" /repo/scripts/ci/renew-store-test.sh "$1"
+}
+
 main_test() {
-    local dir compose postgres wildfly source scenario pid failed=0 pids=()
+    local dir compose postgres wildfly source logs
     dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
     compose="${dir}/scripts/ci/e2e-iam/compose.yml"
     postgres="$(grep -oE 'postgres@sha256:[0-9a-f]{64}' "$compose")"
@@ -250,25 +304,18 @@ main_test() {
     export MSYS_NO_PATHCONV=1
     # WildFly et le JDK de son image, prêtés en lecture seule aux conteneurs PostgreSQL.
     source="medimage-renew-store-$$"
+    logs="$(mktemp -d)"
     # shellcheck disable=SC2064
-    trap "docker rm -fv '${source}' > /dev/null 2>&1 || true" EXIT
+    trap "docker rm -fv '${source}' > /dev/null 2>&1 || true; rm -rf -- '${logs}'" EXIT
+    docker image inspect "$postgres" > /dev/null 2>&1 || docker pull --quiet "$postgres"
     docker run --name "$source" --network none -v /opt/jboss/wildfly -v /opt/java/openjdk --entrypoint true "$wildfly"
-    for scenario in complet ecrit efface compte; do
-        docker run --rm --network none --volumes-from "${source}:ro" -v "${dir}:/repo:ro" -e PGDATA=/var/lib/postgresql/data \
-            -e POSTGRES_HOST_AUTH_METHOD=trust -e JAVA_HOME=/opt/java/openjdk -e MIT_DOMAIN=medimage.test --entrypoint bash \
-            "$postgres" /repo/scripts/ci/renew-store-test.sh "$scenario" &
-        pids+=("$!")
-    done
-    for pid in "${pids[@]}"; do
-        wait "$pid" || failed=1
-    done
-    (( failed == 0 )) || { echo "ERREUR : au moins un scénario en échec" >&2; exit 1; }
+    run_scenarios "$logs" "${SCENARIOS[@]}"
     echo "RENOUVELLEMENT DU MAGASIN : TOUS LES SCENARIOS SONT PASSES"
 }
 
 case "${1:-}" in
     "") main_test ;;
-    complet | ecrit | efface | compte) inside "$1" ;;
+    complet | ecrit | efface | recharge | compte | sources | perdue) inside "$1" ;;
     passage)
         shift
         load_script

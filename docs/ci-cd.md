@@ -65,8 +65,9 @@ flowchart LR
 | Mise en production contrôlée | `deploy-prod` : environnement `prod` avec relecteurs obligatoires (branche `main`), mêmes WAR et même PWA que dev (sommes SHA-256 ; `frontend-dist`), liste des établissements de la variable `MIT_ETABLISSEMENTS` (validée ; absente : « prod non configurée »), SSH ouvert juste à temps dans le NSG Azure, clé d'hôte vérifiée, version dans `/opt/medimage/releases/<sha>/` | oui |
 | Migrations de prod avant la bascule | `scripts/prod/activate.sh` : outil de migration livré avec la version (`db-migrate.jar`, sommes SHA-256 vérifiées avec les WAR, java du serveur) `validate` puis `migrate` avec le propriétaire des migrations, `info`, dans la fenêtre de migration (`sudo medimage-db-window open`, puis `close` dans tous les cas, minuteur de 15 min), puis `iam-migrate-keys.sh` ; échec → fenêtre refermée, arrêt avant la bascule, version active et base inchangées | oui |
 | Test de fumée de prod (serveur et internet) | `deploy.sh prod` sur le serveur, puis `scripts/prod/smoke-public.sh` depuis le runner : santé, jeu de clés d'iam, HSTS exact, TLS 1.3, TLS 1.2 refusé, chaîne, SAN, expiration > 14 jours, CAA, DNSSEC ; base : PostgreSQL actif et local, `info` de l'outil de migration sans migration en attente ni en échec (serveur), appel d'iam qui lit la base → 303 vers la `redirect_uri` avec `error=access_denied` (ralentissement : `temporarily_unavailable` avec `Retry-After` accepté), jamais 500 ni une base injoignable (serveur et internet) | oui ; échec → retour arrière automatique (`scripts/prod/rollback.sh`, code seulement), job en échec |
-| Renouvellement des mots de passe de la base | `ci.yml` › `renew-store` : `scripts/ci/renew-store-test.sh`, `bootstrap-postgres.sh --renew-store` avec un vrai PostgreSQL et un vrai WildFly ; accord, anciens mots de passe refusés, trois arrêts suivis d'une relance | oui |
+| Renouvellement des mots de passe de la base | `ci.yml` › `renew-store` : `scripts/ci/renew-store-test.sh`, `bootstrap-postgres.sh --renew-store` avec un vrai PostgreSQL et un vrai WildFly ; accord, anciens mots de passe refusés, cinq arrêts suivis d'une relance, réponse de WildFly perdue ; le bilan nomme chaque scénario en échec et sa première erreur | oui |
 | Mise à jour de WildFly sans perte de configuration | `scripts/update-wildfly.sh` (manuel ou tâche planifiée sur le serveur) ; `ci.yml` › `update-wildfly` : `scripts/ci/update-wildfly-test.sh`, vrai WildFly, réglages propres au serveur retrouvés, réglage perdu : échec et retour à l'ancienne instance | oui |
+| Rechargement de WildFly, déploiement et retour arrière | `ci.yml` › `update-wildfly` : `scripts/ci/deploy-rollback-test.sh`, vrai WildFly : réponse de `jboss-cli` perdue, le déploiement continue ; WildFly mort ou figé, `deploy.sh` échoue dans le délai et `rollback.sh` remet la version précédente | oui |
 
 Commandes locales équivalentes :
 
@@ -400,7 +401,8 @@ clés d'iam, puis fait pointer `previous` vers la version active, bascule `curre
 lance `deploy.sh prod`, puis ne garde que les 3 versions les plus récentes (jamais `current` ni `previous`).
 
 **Retour arrière automatique.** Si le test de fumée échoue, sur le serveur (`deploy.sh prod`) ou depuis le runner
-(`smoke-public.sh`), le job lance `scripts/prod/rollback.sh <sha>` : `current` revient à `previous`, la version
+(`smoke-public.sh`), ou si WildFly ne revient pas de son rechargement, le job lance `scripts/prod/rollback.sh <sha>` :
+WildFly est redémarré s'il ne répond plus, `current` revient à `previous`, la version
 précédente est redéployée avec ses propres scripts et WAR, son test de fumée est relancé (serveur, puis runner), et la
 version en échec reste dans `releases/` avec un fichier `FAILED`. Le job finit **en échec** dans tous les cas : le
 déploiement raté reste visible. Sans version précédente (premier déploiement), ou si la version précédente échoue aussi,
