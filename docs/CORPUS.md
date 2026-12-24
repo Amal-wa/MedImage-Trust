@@ -6,9 +6,10 @@ Les fichiers sont stockés **hors du dépôt** (dépôt public) : le dépôt ne 
 [`scripts/corpus/fetch-corpus.sh`](../scripts/corpus/fetch-corpus.sh) (et son équivalent Windows
 [`fetch-corpus.ps1`](../scripts/corpus/fetch-corpus.ps1)). Le script lit le tableau ci-dessous, télécharge chaque
 fichier par l'API publique NBIA v1 de TCIA (`getSingleImage`) dans `$MEDIMAGE_CORPUS_DIR` et vérifie sa SHA-256 ; une
-somme différente supprime le fichier et fait échouer le script. Le tableau est le manifeste : son format (colonnes, UID
-numériques, noms `[a-z0-9-]+.dcm`, sommes de 64 hexadécimaux) est validé ligne par ligne, et sa SHA-256 est la clé du
-cache du job CI `corpus`.
+somme différente supprime le fichier et fait échouer le script. La somme des fichiers déjà présents est vérifiée à chaque
+passage ; TCIA n'est interrogé que pour ceux qui manquent. Le tableau est le manifeste : son format (colonnes, UID
+numériques, noms `[a-z0-9-]+.dcm`, sommes de 64 hexadécimaux) est validé ligne par ligne, et sa SHA-256 entre dans la
+clé du cache du job CI `corpus`.
 
 ```bash
 MEDIMAGE_CORPUS_DIR=~/medimage-corpus scripts/corpus/fetch-corpus.sh

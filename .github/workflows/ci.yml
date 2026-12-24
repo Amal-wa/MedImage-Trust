@@ -500,6 +500,28 @@ jobs:
       - name: Mise à jour réussie, puis réglage perdu
         run: bash scripts/ci/update-wildfly-test.sh
 
+  renew-store:
+    # scripts/prod/bootstrap-postgres.sh --renew-store, sans réseau, avec PostgreSQL 18 et WildFly (images épinglées du banc) :
+    # accord demandé, trois mots de passe renouvelés, reprise après un arrêt (scripts/ci/renew-store-test.sh).
+    name: renouvellement des mots de passe de la base (PostgreSQL, WildFly)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Pilote PostgreSQL (middleware/db/target/lib, hors ligne)
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Renouvellement complet, puis trois arrêts suivis d'une relance
+        run: bash scripts/ci/renew-store-test.sh
+
   attack-bench:
     name: banc de robustesse (attribution, PSNR, faux positifs)
     needs: build
@@ -542,7 +564,8 @@ jobs:
     runs-on: ubuntu-latest
     # Bloquant : chaque fichier de docs/CORPUS.md est téléchargé (API publique TCIA) et vérifié par sa SHA-256, puis
     # les tests @Tag("corpus") le lisent, le marquent s'il est marquable, écrivent et relisent la copie. Les fichiers
-    # restent hors du dépôt ; le cache est indexé par la SHA-256 du manifeste : tout changement du tableau le renouvelle.
+    # restent hors du dépôt et des artefacts. Le cache est enregistré juste après le téléchargement, même incomplet et même
+    # si le job échoue ensuite ; il ne remplace jamais la vérification SHA-256, refaite à chaque passage.
     permissions:
       contents: read
     steps:
@@ -557,16 +580,29 @@ jobs:
       - uses: ./.github/actions/maven-cache
       - name: Dossier du corpus, hors du dépôt
         run: echo "MEDIMAGE_CORPUS_DIR=$RUNNER_TEMP/medimage-corpus" >> "$GITHUB_ENV"
-      - uses: actions/cache@v6
+      - name: Script de téléchargement (TCIA simulé, sans réseau)
+        run: bash scripts/ci/fetch-corpus-test.sh
+      - name: Restauration du cache du corpus
+        # Clé propre à ce passage, donc jamais trouvée : le cache le plus récent de ce manifeste est repris, sinon le plus
+        # récent de tous. Un cache ne se modifie pas : chaque ajout de fichiers en crée un nouveau, plus complet.
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/medimage-corpus
-          key: corpus-${{ hashFiles('docs/CORPUS.md') }}
-          # Un ancien cache est réutilisé : le script ne télécharge que les fichiers absents ou de SHA-256 différente.
+          key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            corpus-${{ hashFiles('docs/CORPUS.md') }}
             corpus-
-      - name: Téléchargement si nécessaire et vérification des SHA-256
-        # Fichier présent et somme conforme : rien n'est téléchargé. Somme différente : fichier supprimé, échec.
+      - name: Vérification des SHA-256, cache compris, et téléchargement de ce qui manque
+        # Corpus complet et conforme : aucune requête vers TCIA. Somme différente : fichier supprimé.
+        id: fetch
         run: bash scripts/corpus/fetch-corpus.sh
+      - name: Enregistrement du cache du corpus (fichiers vérifiés seulement)
+        # Même si TCIA s'est arrêté en route : ce qui est vérifié n'est plus à télécharger. Rien d'ajouté : rien à enregistrer.
+        if: always() && steps.fetch.outputs.added != '' && steps.fetch.outputs.added != '0'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/medimage-corpus
+          key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Tests du corpus (tag corpus)
         run: mvn -B -o -f middleware/pom.xml -pl api -am verify -Dgroups=corpus
       - name: Banc, section « Corpus réel » (critères 1 à 5 bloquants)
@@ -582,8 +618,22 @@ jobs:
           if [[ -f middleware/api/target/bench/report.md ]]; then
             sed -n '/^## Corpus réel/,$p' middleware/api/target/bench/report.md >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v7
+      - name: Aucun fichier DICOM dans l'artefact
+        id: no-dicom
         if: always()
+        # Par le nom et par le contenu (« DICM » à l'octet 128).
+        run: |
+          for dir in middleware/api/target/corpus middleware/api/target/bench; do
+            [[ -d "$dir" ]] || continue
+            while IFS= read -r -d '' file; do
+              if [[ "$file" == *.dcm ]] || tail -c +129 "$file" | head -c 4 | grep -aq '^DICM'; then
+                echo "::error::fichier DICOM dans l'artefact : $file"
+                exit 1
+              fi
+            done < <(find "$dir" -type f -print0)
+          done
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.no-dicom.outcome == 'success'
         with:
           name: corpus-reel
           path: |

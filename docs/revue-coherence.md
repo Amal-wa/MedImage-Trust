@@ -1064,7 +1064,7 @@ registre des clés, paramètres, journal, alertes, ancrage quotidien, contrôle 
 Au premier passage, deux scénarios nouveaux du banc ont échoué par leur propre faute : code de secours avant la première connexion (refus
 voulu), puis une attente contraire au retour à la connexion après un refus. Scénarios corrigés ; application inchangée.
 
-## 24. Ancrage de la plateforme, fichiers orphelins, date d'export et phase 5, constats 222 à 236
+## 24. Ancrage de la plateforme, fichiers orphelins, date d'export et phase 5, constats 222 à 240
 
 Trois compléments à la phase 4b (V15), puis la phase 5 : comparaison du contrat de la PWA et du serveur réel, contrôle de `iss`, pilote
 PostgreSQL sans téléchargement, pic du tas sur 5 passages. Ni commit ni push.
@@ -1096,9 +1096,13 @@ PostgreSQL sans téléchargement, pic du tas sur 5 passages. Ni commit ni push.
 | 231 | Faible | `update-wildfly.sh` | Il repart d'une installation neuve : `medimage.anchors.copy.path` était perdu à chaque mise à jour de WildFly. | Réglages relevés avant l'arrêt, remis, puis comparés avant la bascule et après le dernier démarrage (`WildflySettings.java`). Perte : échec, réglage nommé, retour à l'ancienne instance. | `scripts/ci/update-wildfly-test.sh` | Corrigé |
 | 232 | Élevé | `update-wildfly.sh prod` | Le magasin `medimage-db` n'est déclaré que dans `standalone.xml` : il manquait à la nouvelle instance, les sources de données n'étaient pas créées et le test de fumée de la base échouait. Une mise à jour de prod ne pouvait que revenir en arrière. | Magasin repris avant les `.cli`. | `update-wildfly-test.sh`, `reussite` | Corrigé |
 | 233 | Moyen | `update-wildfly.sh` | Une taille de tas propre au serveur (`MIT_HEAP_*` à l'installation), les ports d'essai et les lignes ajoutées à `bin/standalone.conf` revenaient aux valeurs du dépôt. | Repris de l'ancienne instance, puis comparés. | `update-wildfly-test.sh` : tas lu dans la JVM, ligne ajoutée | Corrigé |
-| 234 | Moyen | `iam-datasources-prod.cli` | Le contrôle du magasin lisait la ressource entière : `jboss-cli` affichait son mot de passe en clair, sur le terminal de `bootstrap-postgres.sh`. | Un seul attribut lu (`location`). Si une sortie de ce script a été gardée ou copiée, renouveler les mots de passe des deux comptes et le magasin. | `update-wildfly-test.sh` : aucun secret dans le journal | Corrigé, sortie passée à vérifier |
+| 234 | Moyen | `iam-datasources-prod.cli` | Le contrôle du magasin lisait la ressource entière : `jboss-cli` affichait son mot de passe en clair, sur le terminal de `bootstrap-postgres.sh`. | Un seul attribut lu (`location`). Si une sortie de ce script a été gardée ou copiée, renouveler les mots de passe des deux comptes et le magasin. | `update-wildfly-test.sh` : aucun secret dans le journal | Corrigé ; mot de passe à renouveler sur le serveur (237) |
 | 235 | Faible | `update-wildfly.sh dev` | La confiance au certificat de dev n'était pas remise dans la nouvelle instance. | `tune_dev_trust`, comme à l'installation. | — | Corrigé, non testé |
 | 236 | Info | `update-wildfly.sh` | HTTP/2, CORS, en-têtes, HSTS, TLS et limites viennent du dépôt. Une valeur changée à la main est remplacée. | Présence contrôlée ; différence écrite dans le journal ; HTTP/2 réactivé : échec. Journalisation et comptes d'administration de WildFly : non contrôlés. | `update-wildfly-test.sh` : chaque sorte de réglage retirée est signalée | Limite connue |
+| 237 | Moyen | magasin `medimage-db` | Rien ne permettait de changer le mot de passe du magasin. | `bootstrap-postgres.sh --renew-store` : accord demandé, trois mots de passe renouvelés, même commande à relancer après un arrêt. Étape 1 bis de la mise en production. | `scripts/ci/renew-store-test.sh` | Corrigé ; à lancer sur le serveur |
+| 238 | Élevé | `bootstrap-postgres.sh`, `cli_result` | `jboss-cli` sort en code 1 pour une opération refusée : le script lisait « console sans réponse ». Sur un serveur neuf, le magasin absent n'était donc jamais créé. | La réponse JSON décide, pas le code de sortie. | `renew-store-test.sh` : création du magasin sur une instance neuve | Corrigé |
+| 239 | Moyen | `bootstrap-postgres.sh` | Arrêté entre une modification de WildFly et son rechargement, le script ne pouvait plus être relancé : il attendait 180 s l'état « prêt », puis échouait. | Rechargement en attente fait au passage suivant. | `renew-store-test.sh`, `efface` | Corrigé |
+| 240 | Moyen | job `corpus` | TCIA interrogé avant la lecture du cache : TCIA injoignable, job en échec malgré un cache complet. Un téléchargement interrompu n'était pas gardé. | Fichiers présents vérifiés d'abord, TCIA pour les manquants seulement ; cache enregistré avant les tests. | `scripts/ci/fetch-corpus-test.sh` | Corrigé |
 
 ### 24.3 Pic du tas, 5 passages
 
@@ -1123,6 +1127,8 @@ contrôlé à chaque passage par `check-load`.
 | SQL | api 219, iam 176 |
 | PWA | build, build des mocks, ESLint ; Vitest 210 ; Playwright 19 |
 | Banc de bout en bout | 32 sur 32, 5 passages |
+| Mots de passe de la base | `scripts/ci/renew-store-test.sh` : 4 scénarios sur 4, vrais PostgreSQL et WildFly, en conteneur ; apt, systemd et sauvegarde non joués |
+| Corpus, téléchargement | `scripts/ci/fetch-corpus-test.sh` : 7 cas sur 7, TCIA simulé |
 | Mise à jour de WildFly | `scripts/ci/update-wildfly-test.sh` : 2 scénarios sur 2, vrai WildFly, en conteneur ; systemd, GitHub et `deploy.sh` simulés |
 | Outils | ShellCheck, actionlint, gitleaks, migrations immuables, base vide (15 migrations), fenêtre de migration, version d'Hibernate |
 

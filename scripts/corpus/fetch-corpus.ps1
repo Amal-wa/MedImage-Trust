@@ -6,9 +6,10 @@
 .DESCRIPTION
     Le manifeste est le tableau de docs/CORPUS.md. Chaque ligne est validée par des expressions strictes avant usage
     (nom de fichier [a-z0-9-]+.dcm, UID de chiffres et de points, SHA-256 de 64 hexadécimaux, collection de lettres,
-    chiffres, espaces et tirets) ; les paramètres de requête sont encodés ; chaque série doit appartenir à la collection
-    déclarée (getSeries). Un fichier dont la SHA-256 diffère est supprimé et le script échoue. Rien n'est exécuté à
-    partir d'un fichier téléchargé.
+    chiffres, espaces et tirets) ; les paramètres de requête sont encodés ; chaque série à télécharger doit appartenir à
+    la collection déclarée (getSeries). Un fichier dont la SHA-256 diffère est supprimé et le script échoue. Rien n'est
+    exécuté à partir d'un fichier téléchargé. La SHA-256 des fichiers présents est vérifiée d'abord ; TCIA n'est interrogé
+    que pour ce qui manque.
 
 .PARAMETER AllowNew
     Premier téléchargement : conserve les fichiers dont la somme est « à calculer » et affiche leur SHA-256.
@@ -136,8 +137,19 @@ try {
 
     $entries = Read-Manifest
 
-    # Chaque série doit appartenir à la collection déclarée.
-    foreach ($g in ($entries | Group-Object Collection)) {
+    # Fichiers présents : SHA-256 vérifiée à chaque passage ; somme différente : fichier supprimé, à télécharger de nouveau.
+    $present = 0; $downloaded = 0; $failed = 0; $new = @(); $missing = @()
+    foreach ($e in $entries) {
+        $target = Join-Path $dir $e.File
+        if ((Test-Path $target) -and $e.Sha -ne $Pending) {
+            if ((Get-Sha256 $target) -eq $e.Sha) { $present++; continue }
+            Remove-Item $target -Force
+        }
+        $missing += $e
+    }
+
+    # Chaque série à télécharger doit appartenir à la collection déclarée.
+    foreach ($g in ($missing | Group-Object Collection)) {
         Invoke-Fetch "$Api/getSeries?Collection=$([uri]::EscapeDataString($g.Name))" $tmp
         $text = [IO.File]::ReadAllText($tmp)
         foreach ($series in ($g.Group | Select-Object -ExpandProperty Series -Unique)) {
@@ -147,13 +159,8 @@ try {
         }
     }
 
-    $present = 0; $downloaded = 0; $failed = 0; $new = @()
-    foreach ($e in $entries) {
+    foreach ($e in $missing) {
         $target = Join-Path $dir $e.File
-        if ((Test-Path $target) -and $e.Sha -ne $Pending) {
-            if ((Get-Sha256 $target) -eq $e.Sha) { $present++; continue }
-            Remove-Item $target -Force
-        }
         $part = Join-Path $dir ".$($e.File).part"
         $url = "$Api/getSingleImage?SeriesInstanceUID=$([uri]::EscapeDataString($e.Series))" +
                "&SOPInstanceUID=$([uri]::EscapeDataString($e.Sop))"

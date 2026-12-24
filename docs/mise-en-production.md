@@ -268,6 +268,8 @@ Les mots de passe sont tirés sur le serveur (`openssl rand`, 32 octets), jamais
 et **ne sortent jamais du serveur**. WildFly ne peut pas lire `/etc/medimage` (`InaccessiblePaths` dans le service
 systemd) ; il lit ses deux mots de passe dans le magasin Elytron. Une relance de `bootstrap-postgres.sh` ne change
 aucun mot de passe ; pour en changer un : `sudo bash scripts/prod/bootstrap-postgres.sh --renew-password <compte>`.
+Pour changer celui du magasin `medimage-db`, et avec lui ceux des deux comptes : `--renew-store` (« Renouveler le magasin des
+mots de passe de la base », plus bas).
 
 ### Accès SSH de l'administratrice : juste-à-temps
 
@@ -494,6 +496,7 @@ sudo -u postgres psql -d medimage -Atc "SELECT tenant_id, id FROM account WHERE 
 | # | Où | Commande | Si elle manque |
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés et des ancrages | la migration échoue, la base et la version active restent inchangées |
+| 1 bis | serveur, root | `bootstrap-postgres.sh --renew-store`, même copie du dépôt : nouveaux mots de passe pour le magasin `medimage-db`, `medimage_api` et `medimage_iam` | le mot de passe du magasin, affiché par les anciennes versions du script, reste valable |
 | 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
 | 3 | poste | déploiement (étape 2) : V7 à V15, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée. Sans V12 et V13, les nouveaux WAR refusent tout jeton (échec fermé) |
 | 4 | serveur, deploy | `api-admin.sh` : `platform-key-new` une fois, `issuer` et `key-new` pour chaque établissement, puis un seul `key-export` | sans KEK d'établissement : import et émission refusés en 503 « service non configuré », avec audit et alerte ; sans KEK de plateforme : alerte `ANCHOR_FAILURE` chaque jour ; sans export : alerte `KEY_NOT_EXPORTED` chaque jour |
@@ -508,7 +511,34 @@ installe.
 Le mot de passe du magasin est masqué, pas protégé : **la prise du compte `deploy` donne les KEK**. Accès SSH de
 `deploy` par clé seulement, réservé à la CI et à l'administration (`middleware/api/docs/stockage.md`).
 
-Étape 2, en `<admin>` ; WildFly redémarre une fois (quelques secondes de coupure). Relancer ne change rien :
+#### Renouveler le magasin des mots de passe de la base (étape 1 bis)
+
+Jusqu'ici, `bootstrap-postgres.sh` affichait sur son terminal le mot de passe du magasin `medimage-db` (constat 234). À faire une
+fois l'étape 1 réussie, avant l'étape 2, à une heure creuse : **le service est coupé une minute environ**. Dans la copie du dépôt de
+l'étape 1, contrôler d'abord que la correction est là (réponse attendue : `1` ; sinon s'arrêter) :
+
+```bash
+cd ~/medimage-bootstrap
+grep -c 'read-attribute(name=location)' scripts/wildfly/iam-datasources-prod.cli
+```
+
+Puis :
+
+```bash
+sudo bash scripts/prod/bootstrap-postgres.sh --renew-store
+```
+
+Le script demande de taper `oui` avant toute action ; toute autre réponse l'arrête sans rien changer. Attendu à la fin :
+`mot de passe de medimage_api : nouveau`, la même ligne pour `medimage_iam`, puis `OK : MedImageDS se connecte` et
+`OK : MedImageIamDS se connecte`. Aucun mot de passe n'est affiché.
+
+Si le script s'arrête en route (connexion perdue, erreur), **relancer la même commande** : elle reprend tout, quelle que soit l'étape
+atteinte. D'ici là, la connexion et les envois d'images peuvent rester coupés. Effacer ensuite toute ancienne sortie du script gardée
+dans un fichier ou une capture. Ne pas lancer `read-resource` sur ce magasin dans `jboss-cli` : il afficherait le nouveau mot de passe.
+
+#### Étape 2
+
+En `<admin>` ; WildFly redémarre une fois (quelques secondes de coupure). Relancer ne change rien :
 
 ```bash
 sudo -iu deploy

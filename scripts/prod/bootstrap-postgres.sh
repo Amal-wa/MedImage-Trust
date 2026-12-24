@@ -3,10 +3,13 @@
 # WildFly actif sous systemd). Idempotent : peut être relancé ; ne casse pas ce qui tourne.
 #
 # Usage (en root, sur le serveur, depuis une copie du dépôt) :
-#   sudo bash scripts/prod/bootstrap-postgres.sh [--renew-password <compte>]
+#   sudo bash scripts/prod/bootstrap-postgres.sh [--renew-password <compte>] [--renew-store]
 #
 #   --renew-password  tire un nouveau mot de passe pour ce compte (medimage_owner, medimage_api, medimage_iam ou
 #                     medimage_admin) ; sans cette option, un mot de passe existant n'est jamais changé.
+#   --renew-store     nouveau mot de passe pour le magasin d'identifiants, qui est recréé vide, puis pour les deux comptes
+#                     qu'il contient (medimage_api, medimage_iam). Coupe le service une minute environ : demande « oui ».
+#                     Interrompu, à n'importe quelle étape : relancer la même commande.
 #
 # Étapes (échec fermé : toute étape qui échoue arrête le script avec un message) :
 #   1. dépôt APT PGDG (empreinte de la clé vérifiée), paquet postgresql-18, grappe 18/main ;
@@ -84,17 +87,19 @@ MAX_CONNECTIONS=50
 NON_POOL_CONNECTIONS=20
 
 RENEW=""
+RENEW_STORE=""
 WORK=""
 WINDOW_READY=""
 
 usage() {
-    die "usage : $0 [--renew-password <medimage_owner|medimage_api|medimage_iam|medimage_admin>]"
+    die "usage : $0 [--renew-password <medimage_owner|medimage_api|medimage_iam|medimage_admin>] [--renew-store]"
 }
 
 parse_args() {
     while (( $# > 0 )); do
         case "$1" in
             --renew-password) RENEW="${2:-}"; shift 2 || usage ;;
+            --renew-store) RENEW_STORE=1; shift ;;
             *) usage ;;
         esac
     done
@@ -145,6 +150,19 @@ load_settings() {
         ""|"$OWNER"|"$API_USER"|"$IAM_USER"|"$ADMIN_USER") ;;
         *) die "--renew-password : compte inconnu « $RENEW »" ;;
     esac
+}
+
+# Renouvellement du magasin : accord demandé avant toute action. Sans réponse (pas de terminal) : refus.
+confirm_renew_store() {
+    local answer=""
+    [[ -n "$RENEW_STORE" ]] || return 0
+    cat >&2 <<EOF
+Renouvellement du magasin ${STORE} et des mots de passe de ${API_USER} et ${IAM_USER}.
+Le service est coupé une minute environ : WildFly recharge deux fois, la connexion et les envois d'images échouent.
+EOF
+    printf 'Continuer ? Taper « oui » : ' >&2
+    IFS= read -r answer || true
+    [[ "$answer" == "oui" ]] || die "renouvellement abandonné : rien n'est changé"
 }
 
 check_system() {
@@ -661,7 +679,8 @@ cli() {
 # réponse (console fermée, connexion refusée, sortie vide) : rien n'est alors lu comme du JSON.
 cli_result() {
     local out
-    out="$(cli --output-json --command="$1" 2>/dev/null)" || out=""
+    # jboss-cli sort en code 1 pour une opération refusée, avec sa réponse JSON : seule la réponse compte.
+    out="$(cli --output-json --command="$1" 2>/dev/null)" || true
     [[ -n "$out" ]] || return 2
     python3 -c '
 import json, sys
@@ -678,6 +697,13 @@ print(json.dumps(r.get("result")))
 # Après tout redémarrage ou rechargement de WildFly : attente partagée (lib/common.sh), 180 s au plus.
 wait_wildfly() {
     wildfly_wait_ready 180 cli
+}
+
+# Rechargement de WildFly (tous les services redémarrent), puis attente.
+reload_server() {
+    cli --command=":reload" >/dev/null || die "rechargement de WildFly en échec"
+    sleep 3
+    wait_wildfly
 }
 
 # Fichier de travail lisible par deploy seulement (dossier de travail 700, rendu à deploy).
@@ -702,6 +728,11 @@ cli_file() {
 
 ensure_credential_store() {
     local script rc=0
+    # Passage précédent interrompu avant son rechargement : WildFly l'attend encore et ne serait jamais « prêt ».
+    if [[ "$(cli_result ':read-attribute(name=server-state)')" == '"reload-required"' ]]; then
+        log "rechargement de WildFly, en attente depuis un passage interrompu"
+        reload_server
+    fi
     # Le magasin s'écrit par la console : WildFly doit être prêt (il peut redémarrer juste avant, prepare_secrets_dir).
     wait_wildfly
     cli_result "/subsystem=elytron/credential-store=${STORE}:read-resource" >/dev/null || rc=$?
@@ -722,7 +753,25 @@ EOF
         || die "création du magasin d'identifiants ${STORE} en échec"
 }
 
-# Vrai si l'alias $1 existe dans le magasin.
+# Nouveau mot de passe du magasin (--renew-store). Le mot de passe d'un magasin ne se change pas : la configuration reçoit
+# le nouveau, le fichier est supprimé, et WildFly en recrée un vide au rechargement (create=true). ensure_app_password n'y
+# trouve alors plus aucun compte et renouvelle les deux. Chaque étape peut être refaite : relancer la commande suffit.
+renew_store() {
+    local script
+    [[ -n "$RENEW_STORE" ]] || return 0
+    log "magasin d'identifiants ${STORE} : nouveau mot de passe"
+    script="$(deploy_file store-renew.cli)"
+    cat > "$script" <<'EOF'
+set storePass=`:resolve-expression(expression="${db.store.password}")`
+set storeName=`:resolve-expression(expression="${db.credential.store}")`
+/subsystem=elytron/credential-store=$storeName:write-attribute(name=credential-reference,value={clear-text=$storePass})
+EOF
+    printf 'db.credential.store=%s\ndb.store.password=%s\n' "$STORE" "$(new_password)" | cli_file "$script" \
+        || die "nouveau mot de passe du magasin ${STORE} refusé par WildFly (relancer avec --renew-store)"
+    rm -f -- "$STORE_PATH"
+    reload_server
+}
+
 # Vrai si l'alias $1 est dans le magasin. Console sans réponse : arrêt (jamais lu comme « alias absent », ce qui
 # changerait le mot de passe dans PostgreSQL sans pouvoir l'écrire dans le magasin).
 store_has_alias() {
@@ -731,7 +780,7 @@ store_has_alias() {
     case "$rc" in
         0) ;;
         2) die "console de WildFly sans réponse en lisant le magasin ${STORE} : rien n'est changé (relancer le script)" ;;
-        *) die "lecture des alias du magasin ${STORE} refusée par WildFly" ;;
+        *) die "lecture des alias du magasin ${STORE} refusée par WildFly (renouvellement interrompu ? relancer avec --renew-store)" ;;
     esac
     python3 -c 'import json, sys; sys.exit(0 if sys.argv[1] in json.loads(sys.stdin.read()) else 1)' "$1" <<<"$aliases"
 }
@@ -778,9 +827,7 @@ configure_datasources() {
         || die "console de WildFly sans réponse après iam-datasources-prod.cli"
     if [[ "$state" != '"running"' ]]; then
         log "rechargement de WildFly (sources de données modifiées : ${state})"
-        cli --command=":reload" >/dev/null || die "rechargement de WildFly en échec"
-        sleep 3
-        wait_wildfly
+        reload_server
     fi
     for ds in MedImageDS MedImageIamDS; do
         cli_result "/subsystem=datasources/data-source=${ds}:flush-all-connection-in-pool" >/dev/null || true
@@ -958,6 +1005,7 @@ main() {
     parse_args "$@"
     check_system
     load_settings
+    confirm_renew_store
     install_postgresql
     configure_postgresql
     setup_roles_and_database
@@ -966,11 +1014,16 @@ main() {
     ensure_owner_password
     ensure_admin_password
     ensure_credential_store
+    renew_store
     ensure_app_password "$API_USER"
     ensure_app_password "$IAM_USER"
+    chmod 600 "$STORE_PATH" # Elytron le crée lisible par tous, dans un dossier en 700
     configure_datasources
     setup_backup
     summary
 }
 
-main "$@"
+# Chargé sans être lancé par scripts/ci/renew-store-test.sh.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
