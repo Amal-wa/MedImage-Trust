@@ -33,6 +33,7 @@ import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.crypto.CryptoService;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -44,8 +45,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
- * Contrôles quotidiens de chaque établissement, dans WildFly : vérification du journal, ancrage de sa tête, puis relecture
- * de tous les originaux (SEC05, SEC09).
+ * Contrôles quotidiens, dans WildFly : pour chaque établissement et pour la plateforme, vérification du journal, ancrage de
+ * sa tête, relecture de tous les originaux, export hors ligne de la clé active ; puis fichiers orphelins (SEC05, SEC09).
  *
  * <p>Passage toutes les heures ; chaque contrôle n'est fait qu'une fois par jour (UTC), d'après le journal lui-même. Un
  * arrêt du serveur ne fait donc que retarder un contrôle, et un contrôle en échec est retenté l'heure suivante. Plus de
@@ -61,6 +62,10 @@ public class DailyChecks {
     public static final String DELAY_PROPERTY = "medimage.daily-checks.delay-seconds";
     private static final long DEFAULT_DELAY_SECONDS = 600;
     private static final long PERIOD_SECONDS = 3_600;
+    /** Un fichier plus récent n'est jamais dit orphelin : sa ligne est écrite après lui, à la fin de l'import. */
+    static final Duration ORPHAN_AGE = Duration.ofHours(24);
+    /** Nouveaux orphelins inscrits par jour, un par entrée ; le nombre total est toujours donné. */
+    static final int MAX_NEW_ORPHANS = 100;
 
     private final Clock clock;
     private final Supplier<Optional<AuditSink>> givenAudit;
@@ -125,13 +130,27 @@ public class DailyChecks {
             }
             Correlation.set(Correlation.newId());
             try {
-                journal(tenant);
-                originals(tenant);
-            } catch (RuntimeException e) {
-                SafeLog.error("Contrôle quotidien en échec pour un établissement ({0})", e.getClass().getSimpleName());
+                check(() -> journal(tenant));
+                check(() -> originals(tenant));
+                check(() -> exports(tenant));
             } finally {
                 Correlation.clear();
             }
+        }
+        Correlation.set(Correlation.newId());
+        try {
+            check(this::orphans);
+        } finally {
+            Correlation.clear();
+        }
+    }
+
+    /** Un contrôle en échec n'empêche pas les suivants ; il est retenté au prochain passage. */
+    private static void check(Runnable work) {
+        try {
+            work.run();
+        } catch (RuntimeException e) {
+            SafeLog.error("Contrôle quotidien en échec ({0})", e.getClass().getSimpleName());
         }
     }
 
@@ -151,7 +170,12 @@ public class DailyChecks {
             SafeLog.error("Volume d'ancrage inutilisable ({0})", e.getClass().getSimpleName());
             journal.raise(tenant, AlertRule.ANCHOR_FAILURE);
         }
-        boolean anchored = !journal.anchorable(tenant) || anchored(tenant);
+        boolean anchored = anchored(tenant);
+        if (!anchored && !journal.anchorable(tenant)) {
+            // Ni clé d'établissement ni clé de plateforme : dit chaque jour, sans relire toute la chaîne chaque heure.
+            journal.raise(tenant, AlertRule.ANCHOR_FAILURE);
+            anchored = true;
+        }
         if (due(tenant, EventType.CHAIN_VERIFIED) || !anchored) {
             try {
                 // La chaîne est toujours vérifiée juste avant d'être ancrée.
@@ -219,6 +243,52 @@ public class DailyChecks {
         }
         journal.write(tenant, EventType.ORIGINALS_CHECKED, JournalService.SYSTEM, "originals:" + checked + "." + altered,
                 complete && altered == 0 ? Result.SUCCESS : Result.FAILURE);
+    }
+
+    // ---------------------------------------------------------------------------------------------- exports des clés
+
+    /** Une clé active sans export hors ligne : alerte chaque jour, jusqu'à {@code api-admin.sh key-export}. */
+    private void exports(UUID tenant) {
+        if (journal.exportMissing(tenant)) {
+            journal.raise(tenant, AlertRule.KEY_NOT_EXPORTED);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------- fichiers orphelins
+
+    /**
+     * Compte les fichiers chiffrés qu'aucune ligne ne désigne et inscrit chaque nouveau dans la chaîne de la plateforme : un
+     * fichier ne dit pas à quel établissement il est. <b>Rien n'est supprimé</b> : après la restauration d'une base trop
+     * ancienne, un orphelin est peut-être le seul exemplaire d'un original.
+     */
+    private void orphans() {
+        if (!due(TenantIds.PLATFORM, EventType.ORPHANS_CHECKED)) {
+            return;
+        }
+        long[] seen = new long[3]; // contrôlés, orphelins, inscrits aujourd'hui
+        files.olderThan(clock.instant().minus(ORPHAN_AGE), batch -> {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("Arrêt de l'application");
+            }
+            List<UUID> orphans = journal.sessions().inTransaction(TenantIds.PLATFORM,
+                    s -> new ImageRepository_(s).orphanFiles(batch));
+            seen[0] += batch.size();
+            seen[1] += orphans.size();
+            for (UUID file : orphans) {
+                if (seen[2] < MAX_NEW_ORPHANS && journal.orphan(file)) {
+                    seen[2]++;
+                    SafeLog.warn("Fichier chiffré orphelin : {0}", file);
+                }
+            }
+        });
+        if (seen[0] == 0) {
+            return; // aucun fichier : rien à inscrire chaque jour
+        }
+        if (seen[1] > 0) {
+            journal.raise(TenantIds.PLATFORM, AlertRule.ORPHAN_FILES);
+        }
+        journal.write(TenantIds.PLATFORM, EventType.ORPHANS_CHECKED, JournalService.SYSTEM,
+                "orphans:" + seen[0] + "." + seen[1], seen[1] == 0 ? Result.SUCCESS : Result.FAILURE);
     }
 
     // ---------------------------------------------------------------------------------------------- aides

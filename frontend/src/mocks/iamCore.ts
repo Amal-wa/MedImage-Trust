@@ -224,10 +224,12 @@ export class MockIam {
   /**
    * @param redirectUris redirect_uri enregistrées (égalité exacte, comme iam) : par défaut, celles des serveurs des
    *                     mocks (vite preview 4174, vite dev 5174) et de jsdom (Vitest, http://localhost:3000)
+   * @param issuer       iss des redirections (RFC 9207) ; par défaut l'origine de la PWA, qui sert aussi l'iam simulé
    */
   constructor(
     private readonly now: () => number = Date.now,
     private readonly redirectUris: readonly string[] = DEFAULT_REDIRECT_URIS,
+    private readonly issuer?: string,
   ) {
     for (const [login, u] of Object.entries(MOCK_USERS)) {
       const id = crypto.randomUUID()
@@ -261,7 +263,7 @@ export class MockIam {
       const u = new URL(redirectUri)
       for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v)
       if (stateOk) u.searchParams.set('state', p('state'))
-      u.searchParams.set('iss', MOCK_ISSUER)
+      u.searchParams.set('iss', this.issuer ?? u.origin)
       return {
         status: 303,
         location: u.toString(),

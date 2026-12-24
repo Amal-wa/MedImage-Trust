@@ -21,7 +21,8 @@ set iamUser=`:resolve-expression(expression="${db.iam.user}")`
 set store=`:resolve-expression(expression="${db.credential.store}")`
 set apiMax=`:resolve-expression(expression="${db.api.pool.max}")`
 set iamMax=`:resolve-expression(expression="${db.iam.pool.max}")`
-/subsystem=elytron/credential-store=$store:read-resource
+# Un seul attribut : la ressource entière contient le mot de passe du magasin, que jboss-cli afficherait.
+/subsystem=elytron/credential-store=$store:read-attribute(name=location)
 if (outcome != success) of /subsystem=datasources/jdbc-driver=postgresql:read-resource
     echo ">>> pilote JDBC postgresql (module org.postgresql)"
     /subsystem=datasources/jdbc-driver=postgresql:add(driver-name=postgresql,driver-module-name=org.postgresql,driver-class-name=org.postgresql.Driver)

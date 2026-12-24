@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './observation'
 import { nav } from '../e2e/fixtures'
 import { API, bearer, bearerFrom, call, dicomSynthetique, direct, importer, post, session } from './api'
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'
@@ -31,6 +31,16 @@ test.describe.serial('Surveillance contre le vrai serveur', () => {
     expect((await post(headers, `/cles/${ancien}/renouvellement`, {})).status).toBe(409)
     expect((await post(headers, '/cles/65535/revocation', { motif: 'autre' })).status).toBe(404)
     expect((await post(headers, `/cles/${ancien}/revocation`, { motif: 'autre', revoqueeLe: '2020-01-01T00:00:00Z' })).status).toBe(400)
+
+    // Clé active révoquée : plus aucune clé active, puis une nouvelle, au numéro plus grand.
+    expect((await post(headers, `/cles/${nouveau}/revocation`, { motif: 'autre' })).status).toBe(200)
+    expect((await post(headers, `/cles/${nouveau}/revocation`, { motif: 'autre' })).status).toBe(409)
+    expect(sql(`SELECT count(*) FROM kek_key WHERE tenant_id = '${tenant()}' AND status = 'active'`)).toBe('0')
+    const creee = await direct('POST', '/cles', headers)
+    expect(creee.status).toBe(201)
+    const { kid } = JSON.parse(creee.body.toString('utf8')) as { kid: number }
+    expect(kid).toBeGreaterThan(Number(nouveau))
+    expect(sql(`SELECT kid FROM kek_key WHERE tenant_id = '${tenant()}' AND status = 'active'`)).toBe(String(kid))
   })
 
   test('L’import suivant utilise la nouvelle clé', async ({ page, context }) => {

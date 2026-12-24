@@ -56,6 +56,10 @@ public interface AuditRepository {
     @Query("select count(this) from AuditLog where type = 'ALERT_RAISED' and resource = :rule and tsMs >= :since")
     long alertsSince(String rule, long since);
 
+    /** Entrées de ce type pour cette ressource. */
+    @Query("select count(this) from AuditLog where type = :type and resource = :resource")
+    long countOf(String type, String resource);
+
     /** Dernière entrée de cette corrélation avant {@code before}, hors alertes : ce qui a déclenché une alerte. */
     @Query("from AuditLog where corr = :corr and seq < :before and type <> 'ALERT_RAISED' order by seq desc")
     List<AuditLogRow> trigger(String corr, long before, Limit limit);

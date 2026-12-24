@@ -75,8 +75,9 @@ public class AlertResource {
     /** Haute : preuve, journal ou compte peut-être compromis. Moyenne : à examiner. */
     static String severity(AlertRule rule) {
         return switch (rule) {
-            case A1B, A3, A6, A7, ANCHOR_FAILURE, SAME_ORIGIN_ACTIVATION -> "haute";
-            case A1, A2, A4, A5, VERIFICATION_STALE, DEGRADED_EMISSION, SERVICE_NOT_CONFIGURED -> "moyenne";
+            case A1B, A3, A6, A7, ANCHOR_FAILURE, SAME_ORIGIN_ACTIVATION, KEY_NOT_EXPORTED -> "haute";
+            case A1, A2, A4, A5, VERIFICATION_STALE, DEGRADED_EMISSION, SERVICE_NOT_CONFIGURED,
+                 ORPHAN_FILES -> "moyenne";
         };
     }
 }

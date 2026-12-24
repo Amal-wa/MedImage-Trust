@@ -14,12 +14,12 @@ import { DEMO_PASSWORD, DEMO_TOTP, MockIam, MOCK_USERS } from '../../src/mocks/i
 
 /** Environnement de test : API et iam simulés par MSW (msw/node), mêmes mocks que le mode « mock ». */
 export const cfg = getConfig()
-export let iam = new MockIam()
+export let iam = new MockIam(Date.now, undefined, cfg.iamOrigin)
 let iamHandlers = createIamHandlers(cfg.iamOrigin, iam)
 export const server = setupServer()
 
 export function resetMocks(): void {
-  iam = new MockIam()
+  iam = new MockIam(Date.now, undefined, cfg.iamOrigin)
   iamHandlers = createIamHandlers(cfg.iamOrigin, iam)
   resetMockDb()
   server.resetHandlers(...createApiHandlers(cfg.apiOrigin, { isLive: (t) => iam.isLive(t) }), ...iamHandlers.handlers)

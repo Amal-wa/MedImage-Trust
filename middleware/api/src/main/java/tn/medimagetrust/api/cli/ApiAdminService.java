@@ -12,6 +12,7 @@ import tn.medimagetrust.api.data.RecipientRow;
 import tn.medimagetrust.api.data.SigningKeyRow;
 import tn.medimagetrust.api.data.TenantIssuerRow;
 import tn.medimagetrust.api.journal.AnchorVolumes;
+import tn.medimagetrust.api.journal.JournalSearch;
 import tn.medimagetrust.api.journal.JournalService;
 import tn.medimagetrust.api.keys.KekStore;
 import tn.medimagetrust.api.keys.NewKek;
@@ -25,6 +26,7 @@ import tn.medimagetrust.audit.Result;
 import tn.medimagetrust.audit.VerificationReport;
 import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.tenant.TenantIds;
+import tn.medimagetrust.crypto.AesGcm;
 import tn.medimagetrust.crypto.Ed25519;
 import tn.medimagetrust.crypto.KekArchive;
 
@@ -90,6 +92,8 @@ final class ApiAdminService {
             case ISSUER -> issuer(o.uuid("--tenant"), o.text("--label"));
             case KEY_NEW -> newKey(o.uuid("--tenant"));
             case KEYS -> keys(o.uuid("--tenant"));
+            case PLATFORM_KEY_NEW -> newPlatformKey();
+            case PLATFORM_KEYS -> platformKeys();
             case KEY_EXPORT -> export(Path.of(o.text("--file")));
             case KEY_RESTORE -> restore(Path.of(o.text("--file")));
             case POLICY -> {
@@ -229,6 +233,7 @@ final class ApiAdminService {
     private void verifyJournals() {
         JournalService journal = new JournalService(sessions, store,
                 new AnchorVolumes(new EncryptedFileStore(), System::getProperty), clock);
+        platformAlerts(journal);
         int bad = 0;
         for (UUID tenant : sessions.inTransaction(TenantIds.PLATFORM, s -> new AuditRepository_(s).allTenants())) {
             try {
@@ -246,6 +251,17 @@ final class ApiAdminService {
         if (bad > 0) {
             throw new JournalAnomaly(bad);
         }
+    }
+
+    /** Alertes de la plateforme : aucun écran ne les montre, car aucun compte n'appartient à la plateforme. */
+    private void platformAlerts(JournalService journal) {
+        Instant now = clock.instant();
+        List<JournalService.RaisedAlert> alerts = journal.alerts(TenantIds.PLATFORM, new JournalSearch(JournalSearch.START, 100,
+                EventType.ALERT_RAISED, null, null, now.minus(7, ChronoUnit.DAYS), now)).rows();
+        out.println(alerts.isEmpty() ? "Alertes de la plateforme depuis 7 jours : aucune."
+                : "Alertes de la plateforme depuis 7 jours, la plus récente d'abord :");
+        alerts.forEach(a -> out.println("  " + Instant.ofEpochMilli(a.row().tsMs).truncatedTo(ChronoUnit.SECONDS) + " "
+                + a.row().resource));
     }
 
     // ------------------------------------------------------------------------------------------- KEK
@@ -283,18 +299,47 @@ final class ApiAdminService {
         out.println("À faire maintenant : key-export, puis garder le fichier et sa phrase de passe hors du serveur.");
     }
 
+    /** KEK de la plateforme : même ordre, même magasin et même export que celles des établissements. */
+    private void newPlatformKey() {
+        int kid = sessions.inTransaction(TenantIds.PLATFORM, s -> new KeyRepository_(s).nextKid());
+        audit(TenantIds.PLATFORM, EventType.KEY_REGISTRY_CHANGE, "platform_kek_new:" + kid);
+        SecretKey kek = AesGcm.generateKey();
+        store.add(Map.of(kid, kek));
+        sessions.inTransaction(TenantIds.PLATFORM, s -> {
+            new KeyRepository_(s).replacePlatformKek(kid, platformAnchorKey(kid, kek));
+            return null;
+        });
+        out.println("KEK de la plateforme créée : kid " + kid + " actif. Une clé précédente ne sert plus qu'à vérifier.");
+        out.println("À faire maintenant : key-export, puis garder le fichier et sa phrase de passe hors du serveur.");
+    }
+
     private void keys(UUID tenant) {
-        List<KekKeyRow> rows = sessions.inTransaction(tenant, s -> new KeyRepository_(s).keks());
+        report(sessions.inTransaction(tenant, s -> new KeyRepository_(s).keks()).stream()
+                .map(row -> new Kek(row.kid, row.status.equals("active"), row.exportedAt)).toList());
+    }
+
+    private void platformKeys() {
+        report(sessions.inTransaction(TenantIds.PLATFORM, s -> new KeyRepository_(s).platformKeks()).stream()
+                .map(row -> new Kek(row.kid(), row.active(), row.exportedAt())).toList());
+    }
+
+    /** Une KEK du registre. */
+    private record Kek(int kid, boolean active, Instant exportedAt) {
+    }
+
+    private void report(List<Kek> rows) {
         SortedMap<Integer, SecretKey> present = store.all();
         int bad = 0;
-        for (KekKeyRow row : rows) {
-            boolean good = matchesRegistry(row.kid, present.get(row.kid));
+        for (Kek row : rows) {
+            boolean good = matchesRegistry(row.kid(), present.get(row.kid()));
             bad += good ? 0 : 1;
-            out.println("kid " + row.kid + " : " + (row.status.equals("active") ? "actif" : "retiré")
-                    + (good ? ", KEK conforme au registre" : ", KEK ABSENTE OU DIFFÉRENTE : lancer key-restore"));
+            out.println("kid " + row.kid() + " : " + (row.active() ? "actif" : "retiré")
+                    + (good ? ", KEK conforme au registre" : ", KEK ABSENTE OU DIFFÉRENTE : lancer key-restore")
+                    + (row.exportedAt() == null ? ", JAMAIS EXPORTÉE : lancer key-export"
+                            : ", dernier export le " + row.exportedAt().truncatedTo(ChronoUnit.SECONDS)));
         }
         if (rows.isEmpty() || bad > 0) {
-            throw new Refusal(rows.isEmpty() ? "Aucune KEK pour cet établissement" : "Contrôle des KEK en échec");
+            throw new Refusal(rows.isEmpty() ? "Aucune KEK" : "Contrôle des KEK en échec");
         }
     }
 
@@ -321,8 +366,24 @@ final class ApiAdminService {
                 throw new Refusal("Relecture de l'export en échec");
             }
             audit(TenantIds.PLATFORM, EventType.KEY_REGISTRY_CHANGE, "kek_export");
+            // Datée seulement si elle est la bonne : l'export d'une KEK fausse ne permettrait aucune restauration.
+            Integer[] good = keks.entrySet().stream().filter(e -> matchesRegistry(e.getKey(), e.getValue()))
+                    .map(Map.Entry::getKey).toArray(Integer[]::new);
             OwnerOnlyFiles.writeNew(file, archive);
+            try {
+                sessions.inTransaction(TenantIds.PLATFORM, s -> {
+                    new KeyRepository_(s).exported(good);
+                    return null;
+                });
+            } catch (RuntimeException e) {
+                discard(file); // écrit à l'instant par cette commande : sans date, il ne compte pas
+                throw new Refusal("Date de l'export impossible à enregistrer : fichier retiré");
+            }
             out.println("Export écrit : " + keks.size() + " KEK, kid " + keks.keySet() + ".");
+            if (good.length < keks.size()) {
+                out.println("ATTENTION : " + (keks.size() - good.length) + " KEK sans clé publique correspondante au registre, non "
+                        + "datée. Lancer keys et platform-keys.");
+            }
             out.println("À faire : copier le fichier hors du serveur, garder la phrase de passe ailleurs que le fichier, "
                     + "puis supprimer le fichier du serveur.");
         } finally {
@@ -360,10 +421,28 @@ final class ApiAdminService {
         }
     }
 
-    /** Vrai si la clé publique de W dérivée de cette KEK est celle du registre pour ce kid. */
+    private static void discard(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            throw new Refusal("Date de l'export impossible à enregistrer, et fichier impossible à retirer : le supprimer à la main");
+        }
+    }
+
+    /** Clé publique d'ancrage de la chaîne de la plateforme : identifie sa KEK au registre. */
+    private static byte[] platformAnchorKey(int kid, SecretKey kek) {
+        return Ed25519.rawPublicKey(NewKek.crypto(kid, kek).chainKeyPair(kid, TenantIds.PLATFORM).getPublic());
+    }
+
+    /** Vrai si la clé publique dérivée de cette KEK est celle du registre pour ce kid : établissement ou plateforme. */
     private boolean matchesRegistry(int kid, SecretKey kek) {
         if (kek == null) {
             return false;
+        }
+        Optional<KeyRepository.PlatformKek> platform = sessions.inTransaction(TenantIds.PLATFORM,
+                s -> new KeyRepository_(s).platformKeks()).stream().filter(row -> row.kid() == kid).findFirst();
+        if (platform.isPresent()) {
+            return Arrays.equals(platform.get().publicKey(), platformAnchorKey(kid, kek));
         }
         byte[] derived = Ed25519.rawPublicKey(NewKek.crypto(kid, kek).publicKey(kid));
         return sessions.inTransaction(TenantIds.PLATFORM, s -> new KeyRepository_(s).lookup(kid))

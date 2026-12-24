@@ -30,5 +30,9 @@ public enum AlertRule {
      */
     SAME_ORIGIN_ACTIVATION,
     /** Établissement sans clé utilisable : import ou émission refusé. */
-    SERVICE_NOT_CONFIGURED
+    SERVICE_NOT_CONFIGURED,
+    /** Fichiers chiffrés qu'aucune ligne ne désigne ; inscrite dans la chaîne de la plateforme. */
+    ORPHAN_FILES,
+    /** Clé active sans export hors ligne : la perte du serveur rendrait ses fichiers illisibles. */
+    KEY_NOT_EXPORTED
 }

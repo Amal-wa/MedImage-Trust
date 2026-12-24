@@ -41,15 +41,19 @@ public final class ApiAdmin {
     private static final Pattern LABEL = Pattern.compile("[^\\p{Cntrl}]{1,128}");
     private static final Pattern LOGIN = Pattern.compile("[a-z0-9._-]{3,64}");
 
-    /** Commandes : mot, options attendues, aide. Toutes prennent --tenant, sauf l'export, la restauration et la
-     * vérification du journal. */
+    /** Commandes : mot, options attendues, aide. Toutes prennent --tenant, sauf l'export, la restauration, la clé de la
+     * plateforme et la vérification du journal. */
     enum Command {
         ISSUER("issuer", "Déclare l'établissement comme émetteur (numéro de 4 octets porté par W).",
                 "--tenant", "--label"),
         KEY_NEW("key-new", "Crée une KEK et son kid, qui devient actif ; l'ancien ne sert plus qu'à lire et vérifier.",
                 "--tenant"),
         KEYS("keys", "Liste les kid de l'établissement et contrôle chaque KEK du magasin.", "--tenant"),
-        KEY_EXPORT("key-export", "Écrit toutes les KEK dans un fichier chiffré par une phrase de passe.", "--file"),
+        PLATFORM_KEY_NEW("platform-key-new", "Crée la KEK de la plateforme : elle ancre les journaux sans clé d'établissement ; "
+                + "l'ancienne ne sert plus qu'à vérifier."),
+        PLATFORM_KEYS("platform-keys", "Liste les kid de la plateforme et contrôle chaque KEK du magasin."),
+        KEY_EXPORT("key-export", "Écrit toutes les KEK, plateforme comprise, dans un fichier chiffré par une phrase de passe, "
+                + "et enregistre la date de l'export.", "--file"),
         KEY_RESTORE("key-restore", "Remet dans le magasin les KEK d'un export, contrôlées par le registre des clés.",
                 "--file"),
         POLICY("policy", "Autorise (on) ou interdit (off) l'émission dégradée.", "--tenant", "--degraded"),

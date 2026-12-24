@@ -8,7 +8,7 @@ Une KEK par établissement et par kid. Toutes les autres clés en sont dérivée
 |---|---|
 | Octets des KEK | credential store Elytron `/opt/medimage/api/kek-store.cs` (PKCS#12, 600), alias `mit-kek-<kid>` ; ressource `medimage-api-keks` |
 | Mot de passe du magasin | masqué (`MASK-…`) dans `/opt/medimage/api/kek-store.cs.mask` (600) et dans `standalone.xml` ; jamais écrit en clair |
-| Numéros, appartenance, état | table `kek_key` |
+| Numéros, appartenance, état, date du dernier export | table `kek_key` ; plateforme : `platform_kek` |
 | Clés publiques | table `signing_key` |
 
 `KekStore` lit le fichier et le relit quand il change. `TenantKeyProvider` n'accorde une KEK qu'après avoir vérifié en
@@ -17,6 +17,9 @@ base que son kid appartient à l'établissement : le kid d'un autre est refusé 
 
 KEK absente : **503** « service non configuré », sans `Retry-After`, avec un événement d'audit et une alerte. La réponse ne
 dit pas ce qui manque ; le journal le dit (`kek_active`, `kek_magasin`, `kek_destinataire`, `emetteur`).
+
+**KEK de la plateforme** (`api-admin.sh platform-key-new`) : même magasin, même séquence de kid, même export. Elle signe les ancrages des
+journaux sans clé d'établissement ([`audit.md`](audit.md)) et ne chiffre aucun fichier.
 
 Une KEK n'est jamais remplacée ni supprimée. Rotation : `api-admin.sh key-new` ou l'écran Clés crée un kid ; l'ancien ne
 sert plus qu'à lire et à vérifier. **Un nouvel export hors ligne est à faire après chaque nouvelle clé.**
@@ -39,6 +42,11 @@ iam garde son key-store PKCS#12 et son mot de passe dans un fichier 600.
 Sans export, la perte du serveur rend **tous** les fichiers et toutes les copies émises illisibles. L'export est un
 fichier chiffré par une phrase de passe : Argon2id (256 Mio, 3 passes), puis AES-256-GCM (`KekArchive`). La restauration
 dérive la clé publique de chaque KEK et la compare au registre : une KEK fausse est refusée, rien n'est écrit.
+La base garde la date du dernier export de chaque KEK, jamais son contenu (`exported_at`, écrite par `kek_exported()`, réservée à
+l'outil). Une KEK absente du registre ou différente n'est pas datée. Date impossible à écrire : l'export est retiré et refusé. Une clé
+active sans date lève `KEY_NOT_EXPORTED` chaque jour. Une base restaurée d'une sauvegarde plus ancienne que l'export peut avoir perdu la
+date : refaire l'export.
+
 Procédure : `docs/mise-en-production.md`, « KEK ». Tests : `KekArchiveTest`, `ApiAdminPostgresTest.exportAndRestore`, et
 le banc `e2e-iam`, qui restaure dans un magasin vide.
 
@@ -57,7 +65,10 @@ Chaque jour, api relit tous les originaux et les compare à leur empreinte ([`au
 
 Les fichiers temporaires de plus d'une heure sont supprimés au démarrage d'api.
 
-Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne : sans danger, et jamais relevé en v1. Aucune suppression ni durée de conservation en v1 : écart noté dans `docs/revue-coherence.md`, section 16.
+Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne. Contrôle quotidien (`DailyChecks`) : les fichiers complets de plus de
+24 heures que ni une image, ni une émission, ni une réception ne désigne sont comptés (`ORPHANS_CHECKED`, `orphans:<contrôlés>.<orphelins>`)
+et chaque nouveau est inscrit une seule fois avec son identifiant (`ORPHAN_FILE`, 100 par jour au plus). Alerte `ORPHAN_FILES` tant qu'il
+en reste. **Aucun n'est supprimé.** Un fichier plus récent est ignoré : un import peut être en cours. Aucune suppression ni durée de conservation en v1 : écart noté dans `docs/revue-coherence.md`, section 16.
 
 ## Mémoire et file
 

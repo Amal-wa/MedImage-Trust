@@ -42,10 +42,11 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `prod/add-account.sh --tenant <uuid> --login <id> --etab <code> --roles <rôles>` | prod, en deploy, dans un terminal : compte ajouté à un tenant existant (`CreateAccount --tenant`), mêmes règles que `create-first-admin.sh` ; refus précis (format, rôle, tenant inconnu ou suspendu, identifiant pris) |
 | `prod/disable-account.sh --tenant <uuid> --login <id> [--enable]` | prod, en deploy, dans un terminal : compte désactivé (connexion, échange, rafraîchissement, ré-authentification refusés ; famille présentée révoquée) ou réactivé ; audit `ACCOUNT_ADMIN` d'abord (`AccountAdmin`) |
 | `prod/reset-mfa.sh --tenant <uuid> --login <id>` | prod, en deploy, dans un terminal : nouveau secret TOTP en attente et 10 nouveaux codes de secours, affichés une fois ; audit `ACCOUNT_ADMIN` (`mfa_reset`) |
-| `prod/prepare-api.sh` | prod, en deploy, avant le premier déploiement qui apporte V7 à V10, idempotent : magasin des KEK (dossier, mot de passe, Elytron), répertoire de données, tas mémoire explicite, HTTP/2 désactivé (`limits.cli`) ; redémarre WildFly si quelque chose a changé |
+| `prod/prepare-api.sh` | prod, en deploy, avant le premier déploiement qui apporte V7 et les suivantes, idempotent : magasin des KEK (dossier, mot de passe, Elytron), répertoire de données, tas mémoire explicite, HTTP/2 désactivé (`limits.cli`) ; redémarre WildFly si quelque chose a changé |
 | `prod/api-admin.sh <commande>` | prod, en deploy, dans un terminal : établissement émetteur, KEK (`key-new`, `keys`, `key-export`, `key-restore`), émission dégradée, validation par une deuxième personne, relations d'échange, annuaire, protocoles, habilitations, vérification du journal et des ancrages (`journal-verify`) (`ApiAdmin`) ; audit d'abord ; `--help` |
 | `wildfly/api-keys.cli` | credential store Elytron `medimage-api-keks` (lecture seule, mot de passe masqué), propriétés `medimage.api.credential-store.path` et `medimage.data.path` |
 | `wildfly/KekStoreInit.java` | crée le magasin des KEK, vide, et son mot de passe masqué (600) ; ne remplace jamais un magasin ; appelé par `prepare_api` |
+| `wildfly/WildflySettings.java` | relève, remet et compare les réglages d'une instance (`update-wildfly.sh`) ; nomme les réglages, jamais leur valeur ; testé par `ci/update-wildfly-test.sh` |
 | `lib/tool.sh`, `lib/iam-tool.sh`, `lib/api-tool.sh` | contrôles communs (deploy, terminal, version active, base à jour) et lancement des outils Java d'iam et d'api |
 | `lib/db.sh` | migrations des bases par l'outil `db-migrate` (module Maven `middleware/db`, livré avec chaque version, lancé par le java du serveur ou du runner) : `validate`, `migrate`, `info`, aucune commande `clean` ; configuration `middleware/db/flyway.conf`, connexion par fichier (600), jamais en argument |
 | `ci/check-migrations-immutable.sh <référence>` | CI : migrations publiées inchangées, noms, versions uniques et croissantes |
@@ -64,7 +65,7 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `prod/smoke-public.sh <domaine>` | test de fumée de prod par internet (runner ou poste), tableau markdown des résultats |
 | `install-wildfly.sh <env>` | installation et configuration complète |
 | `deploy.sh <env>` | migration du magasin de clés d'iam si besoin, déploiement des WAR et de la PWA, rechargement, test de fumée |
-| `update-wildfly.sh <env>` | mise à jour automatique de WildFly, avec retour arrière |
+| `update-wildfly.sh <env>` | mise à jour automatique de WildFly, réglages propres au serveur conservés, avec retour arrière |
 | `check-fournis.sh` | échoue si un script de `wildfly/fournis/` a changé (CI) |
 | `ci/maven-preload.sh` | précharge le dépôt Maven local pour le cache commun de la CI et du CD (`.github/actions/maven-cache`) : ensuite, les jobs Maven tournent hors ligne ; voir [`docs/ci-cd.md`](../docs/ci-cd.md) |
 
@@ -92,7 +93,7 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
    des comptes de base (aléatoires en dev ; aucun en prod : `prod/bootstrap-postgres.sh` les met dans le magasin
    d'identifiants Elytron), `iam.env`
    lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
-   `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ; prépare api : `$MIT_BASE/api`
+   `org.postgresql` (jar du build, `middleware/db/target/lib/`, sans téléchargement ; somme SHA-256 de `versions.properties`) ; prépare api : `$MIT_BASE/api`
    (magasin des KEK `kek-store.cs`, mot de passe masqué `kek-store.cs.mask`), `$MIT_BASE/data` (700), tas `-Xms1g -Xmx2560m` ;
 5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin), `hsts.cli`,
    les en-têtes de la PWA sur www (`frontend/security/www-headers.<env>.cli` ; prod : `@MIT_DOMAIN@` remplacé par
@@ -136,6 +137,19 @@ téléchargement, contrôle de la somme SHA-1 publiée par le projet (seule somm
 reporter dans `versions.properties` ; installation à côté de l'ancienne ; arrêt de l'ancienne, démarrage de la
 nouvelle, **réapplication de toute la configuration par les `.cli`** ; `deploy.sh` et son test de fumée. Si tout
 passe, le lien `/opt/medimage/wildfly` bascule ; sinon la nouvelle instance est arrêtée et l'ancienne redémarrée.
+
+Réglages propres au serveur (`wildfly/WildflySettings.java`) : relevés avant l'arrêt de l'ancienne instance, qui doit donc être
+démarrée, puis comparés avant la bascule et après le dernier démarrage. Un réglage perdu annule la mise à jour ; le journal
+contient « réglage perdu : », suivi de son nom, jamais de sa valeur.
+
+| Réglage | Origine dans la nouvelle instance |
+|---|---|
+| Propriétés système absentes du dépôt (`medimage.anchors.copy.path`…) | reprises de l'ancienne |
+| Magasins d'identifiants, dont `medimage-db` (son mot de passe n'est que dans la configuration de WildFly) | repris de l'ancienne |
+| Tas, ports, lignes ajoutées après le premier bloc du projet dans `bin/standalone.conf` | repris de l'ancienne, sauf `MIT_HEAP_*` et `MIT_HTTP*_PORT` donnés |
+| Magasin des KEK, sources de données, HTTP/2, CORS, en-têtes, HSTS, TLS, limites | `.cli` du dépôt ; présence contrôlée. HTTP/2 réactivé : perte. Autre valeur différente d'avant : écrite dans le journal |
+
+Non repris : un réglage changé à la main ailleurs dans WildFly (niveaux de journalisation, comptes d'administration).
 Journal : `/opt/medimage/logs/update-wildfly.log`.
 
 ## TLS 1.3 et `cipher-suite-names`

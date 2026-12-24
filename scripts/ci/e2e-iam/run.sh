@@ -79,19 +79,24 @@ up() {
     in_tools account e2e-premier --create-tenant "Hopital E2E 1" --login e2e-premier --etab E2E-1 --roles clinicien
     t1="$(tenant_of e2e-premier)"
     [[ -n "$t1" ]] || die "tenant du premier compte introuvable"
-    in_tools account e2e-attente --tenant "$t1" --login e2e-attente --etab E2E-1 --roles clinicien
-    in_tools account e2e-generique --tenant "$t1" --login e2e-generique --etab E2E-1 --roles clinicien
     in_tools account e2e-autre --create-tenant "Hopital E2E 2" --login e2e-autre --etab E2E-2 --roles clinicien
     t2="$(tenant_of e2e-autre)"
     [[ -n "$t2" ]] || die "tenant du second compte introuvable"
-    in_tools account e2e-specialiste --tenant "$t2" --login e2e-specialiste --etab E2E-2 --roles specialiste
-    in_tools account e2e-chercheur --tenant "$t2" --login e2e-chercheur --etab E2E-2 --roles chercheur
-    in_tools account e2e-securite --tenant "$t1" --login e2e-securite --etab E2E-1 --roles responsable_securite
-    in_tools account e2e-admin --tenant "$t1" --login e2e-admin --etab E2E-1 --roles administrateur
+    # Comptes indépendants, créés ensemble ; un seul échec arrête le banc.
+    pids=()
+    in_tools account e2e-attente --tenant "$t1" --login e2e-attente --etab E2E-1 --roles clinicien & pids+=("$!")
+    in_tools account e2e-generique --tenant "$t1" --login e2e-generique --etab E2E-1 --roles clinicien & pids+=("$!")
+    in_tools account e2e-specialiste --tenant "$t2" --login e2e-specialiste --etab E2E-2 --roles specialiste & pids+=("$!")
+    in_tools account e2e-chercheur --tenant "$t2" --login e2e-chercheur --etab E2E-2 --roles chercheur & pids+=("$!")
+    in_tools account e2e-securite --tenant "$t1" --login e2e-securite --etab E2E-1 --roles responsable_securite & pids+=("$!")
+    in_tools account e2e-admin --tenant "$t1" --login e2e-admin --etab E2E-1 --roles administrateur & pids+=("$!")
+    for pid in "${pids[@]}"; do wait "$pid" || die "création d'un compte de test en échec"; done
     in_tools account e2e-sans-cle --create-tenant "Hopital E2E 3" --login e2e-sans-cle --etab E2E-3 --roles clinicien
     t3="$(tenant_of e2e-sans-cle)"
     [[ -n "$t3" ]] || die "tenant du troisième compte introuvable"
-    log "KEK des établissements 1 et 2 (ApiAdmin) ; l'établissement 3 reste sans clé"
+    log "KEK de la plateforme et des établissements 1 et 2 (ApiAdmin) ; l'établissement 3 reste sans clé"
+    in_tools platform
+    in_tools unkeyed "$t3" "Hopital E2E 3"
     in_tools keys "$t1" "Hopital E2E 1"
     in_tools keys "$t2" "Hopital E2E 2"
     in_tools exchange "$t1" "$t2" e2e-specialiste

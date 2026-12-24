@@ -31,4 +31,8 @@ public class KekKeyRow {
 
     @Column(name = "retired_at", insertable = false)
     public Instant retiredAt;
+
+    /** Dernier export hors ligne de cette KEK ; {@code null} : jamais exportée. */
+    @Column(name = "exported_at", insertable = false, updatable = false)
+    public Instant exportedAt;
 }

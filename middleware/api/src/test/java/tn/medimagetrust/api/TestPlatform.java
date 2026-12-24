@@ -15,6 +15,7 @@ import tn.medimagetrust.audit.InMemoryAlertSink;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.security.MedImagePrincipal;
+import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.db.testsupport.PostgresSupport;
 
 import java.nio.file.Files;
@@ -102,11 +103,40 @@ public final class TestPlatform implements AutoCloseable {
 
     /** Commande de l'outil d'administration pour cet établissement. */
     public void admin(UUID tenant, String... command) throws Exception {
+        List<String> args = new ArrayList<>(List.of(command));
+        args.addAll(List.of("--tenant", tenant.toString()));
+        tool(args);
+    }
+
+    /** Chaîne de la plateforme vide et KEK de la plateforme neuve, dans le magasin de ce test. */
+    public void platformKey() throws Exception {
+        sql("SET session_replication_role = replica; DELETE FROM audit_log WHERE tenant_id = ?", TenantIds.PLATFORM);
+        tool(List.of("platform-key-new"));
+    }
+
+    /** Nouvelle KEK de la plateforme ; la chaîne et l'ancienne clé restent. */
+    public void replacePlatformKey() throws Exception {
+        tool(List.of("platform-key-new"));
+    }
+
+    /** Export hors ligne de toutes les KEK. */
+    public void export() throws Exception {
+        tool(List.of("key-export", "--file", dir.resolve(UUID.randomUUID() + ".kek").toString()));
+    }
+
+    /** Magasin de KEK vide : panne, ou serveur neuf avant la restauration. */
+    public void emptyStore() {
+        Path store = dir.resolve("vide-" + UUID.randomUUID() + ".cs");
+        StoreMasks.write(store, UUID.randomUUID().toString());
+        keks = new KekStore(Map.of(KekStore.PATH_PROPERTY, store.toString())::get, Clock.systemUTC());
+    }
+
+    private void tool(List<String> command) throws Exception {
         Path pass = dir.resolve("db.pass");
         Files.writeString(pass, db.password() + "\n");
         permissions(pass, "rw-------");
-        List<String> args = new ArrayList<>(List.of(command));
-        args.addAll(List.of("--tenant", tenant.toString(), "--jdbc-url", db.jdbcUrl(), "--db-user", db.user("admin"),
+        List<String> args = new ArrayList<>(command);
+        args.addAll(List.of("--jdbc-url", db.jdbcUrl(), "--db-user", db.user("admin"),
                 "--db-password-file", pass.toString()));
         AdminRuns.run(keks, args.toArray(String[]::new));
     }

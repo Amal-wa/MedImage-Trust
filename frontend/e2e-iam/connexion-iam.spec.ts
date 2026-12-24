@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './observation'
 import {
   ETAB_2, account, currentStep, expectRefused, expectSession, submit, totp, totpConfirmed, type Attempt,
 } from './comptes'

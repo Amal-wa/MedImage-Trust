@@ -2,7 +2,7 @@ package tn.medimagetrust.audit;
 
 /**
  * Types d'événements journalisés (SEC07). Liste fermée : aucun type libre. C'est la seule liste des types de la chaîne :
- * le {@code CHECK} de {@code audit_log} (V1, étendu par V9, V10 et V14) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
+ * le {@code CHECK} de {@code audit_log} (V1, remplacé par V9, V10, V14 et V15) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
  * core ({@code AuditEventType}) y a une image fixée et testée ({@code AuditChainSink}, {@code AuditAdaptersTest}).
  */
 public enum EventType {
@@ -49,6 +49,10 @@ public enum EventType {
     CHAIN_VERIFIED,
     /** Contrôle quotidien des originaux : {@code originals:<contrôlés>.<altérés>}. */
     ORIGINALS_CHECKED,
+    /** Fichier chiffré qu'aucune ligne ne désigne : son identifiant technique, écrit une seule fois. */
+    ORPHAN_FILE,
+    /** Contrôle quotidien des fichiers orphelins : {@code orphans:<contrôlés>.<orphelins>}. */
+    ORPHANS_CHECKED,
     /** Établissement sans clé utilisable : opération refusée (503), déclenche une alerte du même nom. */
     SERVICE_NOT_CONFIGURED,
     /** Alerte levée par le moteur de règles, inscrite dans la chaîne pour qu'on ne puisse pas la masquer (CA15). */

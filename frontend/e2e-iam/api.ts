@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { request as httpsRequest } from 'node:https'
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { nav } from '../e2e/fixtures'
+import { noter } from './observation'
 
 /**
  * Fichier DICOM synthétique (CT, 12 bits, Explicit VR Little Endian) : fond bruité vers 200, ellipse claire vers 2000.
@@ -104,12 +105,13 @@ export function direct(
         const parts: Buffer[] = []
         response.on('data', (d: Buffer) => parts.push(d))
         response.on('error', reject)
-        response.on('end', () =>
-          resolve({
-            status: response.statusCode ?? 0, ms: Math.round(performance.now() - start),
-            retryAfter: response.headers['retry-after'], type: response.headers['content-type'], body: Buffer.concat(parts),
-          }),
-        )
+        response.on('end', () => {
+          const status = response.statusCode ?? 0
+          const type = response.headers['content-type']
+          const received = Buffer.concat(parts)
+          noter({ methode: method, url: `${API}${path}`, status, type, corps: type?.includes('json') || !received.length ? received.toString('utf8') : undefined })
+          resolve({ status, ms: Math.round(performance.now() - start), retryAfter: response.headers['retry-after'], type, body: received })
+        })
       },
     )
     request.on('timeout', () => request.destroy(new Error('délai dépassé')))

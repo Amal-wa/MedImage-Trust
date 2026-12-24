@@ -264,6 +264,7 @@ download_verified() {
 # sortie standard. Utilisée par install-wildfly.sh et update-wildfly.sh.
 install_version() {
     local version="$1" url="$2" sha256="$3" home="${MIT_BASE}/wildfly-$1" archive
+    jdbc_driver > /dev/null # absent : arrêt avant tout téléchargement et toute suppression
     if [[ -d "$home" ]]; then
         [[ "${MIT_FORCE:-0}" == "1" ]] || die "$home existe déjà (MIT_FORCE=1 pour le remplacer)"
         log "suppression de l'installation existante $home (MIT_FORCE=1)"
@@ -466,16 +467,40 @@ api_prepared() {
         && grep -q '^# >>> medimage-api' "$1/bin/standalone.conf"
 }
 
-# Installe dans l'instance $1 le module org.postgresql (pilote JDBC des sources MedImageDS et MedImageIamDS) : jar de
-# Maven Central, somme SHA-256 de versions.properties vérifiée (arrêt sinon).
+# Écrit le chemin du pilote PostgreSQL de versions.properties : build ou version livrée, sinon cache Maven. Absent : arrêt.
+jdbc_driver() {
+    local version name jar
+    version="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_JDBC_VERSION)"
+    name="postgresql-${version}.jar"
+    for jar in "${MIT_REPO}/middleware/db/target/lib/${name}" \
+        "${HOME:-/nonexistent}/.m2/repository/org/postgresql/postgresql/${version}/${name}"; do
+        if [[ -f "$jar" ]]; then
+            printf '%s\n' "$jar"
+            return
+        fi
+    done
+    die "pilote PostgreSQL ${version} absent : middleware/db/target/lib/${name} (version livrée, ou mvn -B -f middleware/pom.xml -pl db package)"
+}
+
+# Installe dans l'instance $1 le module org.postgresql (pilote JDBC des sources MedImageDS et MedImageIamDS). Aucun
+# téléchargement : le jar vient du build (middleware/db/target/lib, livré avec chaque version) ou, à défaut, du cache Maven
+# du poste. Sa somme SHA-256 est comparée à celle de versions.properties avant l'installation (arrêt sinon).
 install_jdbc_module() {
-    local home="$1" versions="${MIT_CLI_DIR}/versions.properties" version url sha256 dir
+    local home="$1" versions="${MIT_CLI_DIR}/versions.properties" version sha256 dir name jar
     version="$(read_prop "$versions" POSTGRESQL_JDBC_VERSION)"
-    url="$(read_prop "$versions" POSTGRESQL_JDBC_URL)"
     sha256="$(read_prop "$versions" POSTGRESQL_JDBC_SHA256)"
+    jar="$(jdbc_driver)"
+    name="$(basename "$jar")"
     dir="${home}/modules/org/postgresql/main"
     mkdir -p "$dir"
-    download_verified "$url" "${dir}/postgresql-${version}.jar" "$sha256"
+    # La copie est vérifiée, pas la source : c'est elle que WildFly chargera.
+    cp -f "$jar" "${dir}/${name}.part"
+    if ! printf '%s  %s\n' "$sha256" "${dir}/${name}.part" | sha256sum -c --status; then
+        rm -f "${dir}/${name}.part"
+        die "somme SHA-256 incorrecte pour ${name} : pilote non installé"
+    fi
+    mv -f "${dir}/${name}.part" "${dir}/${name}"
+    log "pilote PostgreSQL ${version} : somme SHA-256 vérifiée"
     cat > "${dir}/module.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <module xmlns="urn:jboss:module:1.9" name="org.postgresql">

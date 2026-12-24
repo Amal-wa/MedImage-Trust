@@ -1039,13 +1039,13 @@ registre des clés, paramètres, journal, alertes, ancrage quotidien, contrôle 
 | 210 | Moyen | contrat `POST /cles` | Le contrat faisait coller une clé publique et envoyer une date de révocation. Une date fournie par le client pouvait antidater une révocation, donc choisir quelles copies restent valables. | **Contrat et PWA corrigés** : aucun corps, clé tirée sur le serveur, date de la base, motif d'une liste fermée. | `OversightResourceTest`, `keys.test.tsx`, banc | Corrigé |
 | 211 | Info | contrat journal, alertes | Pagination par numéro de page : les pages glissent quand le journal grandit. | Curseur, numéro d'entrée. | `OversightPostgresTest.reading` | Corrigé |
 | 212 | Moyen | révocation | Révoquer la clé active bloque l'import et l'émission jusqu'à une nouvelle clé. | Voulu (échec fermé). Ordre des gestes écrit. | `OversightPostgresTest.revocation` | Documenté |
-| 213 | Moyen | export des KEK | Une clé créée à l'écran n'est dans aucun export tant qu'il n'est pas refait à la main. Serveur perdu entre-temps : les fichiers de cette clé sont illisibles. | Rappel à l'écran et dans la procédure. Rien ne le vérifie. | `keys.test.tsx` | Risque résiduel |
+| 213 | Moyen | export des KEK | Une clé créée à l'écran n'est dans aucun export tant qu'il n'est pas refait à la main. Serveur perdu entre-temps : les fichiers de cette clé sont illisibles. | Rappel à l'écran et dans la procédure. Rien ne le vérifie. | `keys.test.tsx` | Réduit : alerte quotidienne, section 24 |
 | 214 | Moyen | ancrages | Les deux volumes sont sur le même disque tant qu'un second n'est pas réglé, et la clé d'ancrage vient d'une KEK du même serveur. | Propriété `medimage.anchors.copy.path` ; empreinte de tête aussi dans le journal du serveur. | banc : deux volumes identiques | Risque résiduel |
-| 215 | Faible | ancrages | Une chaîne sans KEK (plateforme, laboratoire non déclaré) n'a pas de clé pour signer. | Vérifiée chaque jour, non ancrée. | `OversightPostgresTest.unanchoredChains` | À valider |
+| 215 | Faible | ancrages | Une chaîne sans KEK (plateforme, laboratoire non déclaré) n'a pas de clé pour signer. | Vérifiée chaque jour, non ancrée. | `OversightPostgresTest` | Corrigé, section 24 |
 | 216 | Faible | ancrages | Effacer un ancrage des deux volumes ne se voyait pas. | L'ancrage est inscrit au journal ; son absence lève une alerte (`ANCHOR_MISSING`). | `OversightPostgresTest.truncatedChainOrErasedAnchors` | Corrigé |
 | 217 | Faible | `scripts/lib/tool.sh` | L'outil aurait cherché la copie des ancrages au mauvais endroit si elle était sur un autre disque : fausse anomalie. | L'emplacement est lu dans la configuration de WildFly. | ShellCheck ; **non essayé sur un serveur** | Corrigé |
 | 218 | Info | `AccessMatrixTest` | Les classes factices `MatrixStubs` ne servaient qu'en attendant les endpoints. | Remplacées par les vraies ressources ; mêmes vérifications, aucun test retiré. | `AccessMatrixTest` | Fait |
-| 219 | Info | stockage | Un arrêt brutal peut laisser un fichier chiffré sans ligne en base. `stockage.md` prévoyait de le relever ici. | Non fait : sans danger, il occupe seulement du disque. | — | À valider |
+| 219 | Info | stockage | Un arrêt brutal peut laisser un fichier chiffré sans ligne en base. `stockage.md` prévoyait de le relever ici. | Non fait : sans danger, il occupe seulement du disque. | — | Corrigé, section 24 |
 | 220 | Faible | `GET /alertes` | Qualifier une alerte (CU10) n'est toujours pas prévu : lecture seule. | Écart E7 du frontend, inchangé. | — | À valider |
 | 221 | Info | consignes | Aucune consigne détaillée pour la version des rôles ni pour la remise du code n'était disponible. | Choix faits selon le constat 199 et le constat 196 ; à relire. | — | À valider |
 
@@ -1063,3 +1063,67 @@ registre des clés, paramètres, journal, alertes, ancrage quotidien, contrôle 
 
 Au premier passage, deux scénarios nouveaux du banc ont échoué par leur propre faute : code de secours avant la première connexion (refus
 voulu), puis une attente contraire au retour à la connexion après un refus. Scénarios corrigés ; application inchangée.
+
+## 24. Ancrage de la plateforme, fichiers orphelins, date d'export et phase 5, constats 222 à 236
+
+Trois compléments à la phase 4b (V15), puis la phase 5 : comparaison du contrat de la PWA et du serveur réel, contrôle de `iss`, pilote
+PostgreSQL sans téléchargement, pic du tas sur 5 passages. Ni commit ni push.
+
+### 24.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| SEC09 : toute chaîne d'audit ancrée, celle de la plateforme comprise | V15 (`platform_kek`), `PlatformKeyProvider`, `ChainKeys`, `CryptoService.chainKeyPair`, `platform-key-new` | `OversightPostgresTest.platformAnchors`, `.rewrittenPlatformChain`, `.anchorOfAnotherChain`, `.missingPlatformKey` ; `KeyHierarchyTest` ; SQL api `007` ; banc |
+| Fichiers chiffrés orphelins signalés, jamais supprimés | `DailyChecks.orphans`, `EncryptedFileStore.olderThan`, `orphan_files` (V15) | `OversightPostgresTest.orphans`, `EncryptedFileStoreTest.olderThan`, SQL api `007` |
+| Clé active sans export : alerte | `kek_exported` (V15), `ApiAdminService`, `DailyChecks.exports` | `OversightPostgresTest.exportAlert`, `ApiAdminPostgresTest.exportDates` et `.exportNotDated`, SQL api `007` |
+| RFC 9207 : `iss` vérifié au retour d'iam | `completeLogin` (`frontend/src/auth/session.ts`) | `auth.test.ts` (absent, vide, faux, répété), banc |
+| Contrat de la PWA identique au serveur réel | `frontend/e2e-iam/contrat.ts`, `observation.ts`, `zz-contrat-iam.spec.ts` ; OpenAPI de WildFly sur le banc seulement | `contrat-serveur.test.ts`, banc (job `e2e-iam`) |
+| Pilote PostgreSQL sans téléchargement par le CD | `jdbc_driver`, `install_jdbc_module` (`scripts/lib/common.sh`) | banc ; essai local : jar du build, cache Maven, somme fausse, absent |
+
+### 24.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 222 | Moyen | ancrages | Clôture du 215. Une chaîne sans clé d'établissement pouvait être réécrite en entier sans trace. | KEK propre à la plateforme ; une paire d'ancrage par chaîne. | voir 24.1 | Corrigé |
+| 223 | Faible | ancrages | La clé de la plateforme est dans le même magasin que les autres : la prise du compte `deploy` donne aussi celle-ci. | Même réserve qu'au 214 : copie des ancrages hors du serveur (`medimage.anchors.copy.path`), empreinte de tête dans le journal du serveur. | — | Risque résiduel |
+| 224 | Faible | alertes | Aucun compte n'appartient à la plateforme : ses alertes ne sont dans aucun écran. | `journal-verify` montre celles des 7 derniers jours. À lancer chaque semaine. | `ApiAdminPostgresTest.journalVerify` | À valider |
+| 225 | Faible | stockage | Clôture du 219. Un orphelin peut être le seul exemplaire d'un original, si la base a été restaurée d'une sauvegarde plus ancienne. | Signalé, jamais supprimé ; avertissement dans la procédure. | `OversightPostgresTest.orphans` | Corrigé |
+| 226 | Info | export des KEK | La date dit que le fichier d'export a été écrit, pas qu'il a été mis à l'abri. | Écrit dans la procédure. | — | Documenté |
+| 227 | Moyen | PWA, retour de connexion | `iss` était envoyé par iam et ignoré par la PWA. | Une seule valeur exigée, égale à l'origine d'iam ; sinon refus, sans échange du code. | `auth.test.ts` | Corrigé |
+| 228 | Info | contrat | Les ressources rendent du JSON déjà écrit : WildFly ne peut déduire ni les codes ni les schémas des réponses. | Seconde comparaison, sur les réponses réelles des scénarios. Un code prévu au contrat et jamais rencontré n'est pas prouvé. | banc | Limite connue |
+| 229 | Info | contrat | WildFly ne sait pas qu'un paramètre lu par le code est obligatoire. | Présence comparée, pas le caractère obligatoire ; celui-ci est testé dans les ressources. | tests des ressources | Limite connue |
+| 230 | Faible | première installation | `install-wildfly.sh` lancé depuis un simple clone n'a plus le pilote. | Refus avant toute action, message explicite ; procédure mise à jour (artefact `wars`). | essai local | Documenté |
+| 231 | Faible | `update-wildfly.sh` | Il repart d'une installation neuve : `medimage.anchors.copy.path` était perdu à chaque mise à jour de WildFly. | Réglages relevés avant l'arrêt, remis, puis comparés avant la bascule et après le dernier démarrage (`WildflySettings.java`). Perte : échec, réglage nommé, retour à l'ancienne instance. | `scripts/ci/update-wildfly-test.sh` | Corrigé |
+| 232 | Élevé | `update-wildfly.sh prod` | Le magasin `medimage-db` n'est déclaré que dans `standalone.xml` : il manquait à la nouvelle instance, les sources de données n'étaient pas créées et le test de fumée de la base échouait. Une mise à jour de prod ne pouvait que revenir en arrière. | Magasin repris avant les `.cli`. | `update-wildfly-test.sh`, `reussite` | Corrigé |
+| 233 | Moyen | `update-wildfly.sh` | Une taille de tas propre au serveur (`MIT_HEAP_*` à l'installation), les ports d'essai et les lignes ajoutées à `bin/standalone.conf` revenaient aux valeurs du dépôt. | Repris de l'ancienne instance, puis comparés. | `update-wildfly-test.sh` : tas lu dans la JVM, ligne ajoutée | Corrigé |
+| 234 | Moyen | `iam-datasources-prod.cli` | Le contrôle du magasin lisait la ressource entière : `jboss-cli` affichait son mot de passe en clair, sur le terminal de `bootstrap-postgres.sh`. | Un seul attribut lu (`location`). Si une sortie de ce script a été gardée ou copiée, renouveler les mots de passe des deux comptes et le magasin. | `update-wildfly-test.sh` : aucun secret dans le journal | Corrigé, sortie passée à vérifier |
+| 235 | Faible | `update-wildfly.sh dev` | La confiance au certificat de dev n'était pas remise dans la nouvelle instance. | `tune_dev_trust`, comme à l'installation. | — | Corrigé, non testé |
+| 236 | Info | `update-wildfly.sh` | HTTP/2, CORS, en-têtes, HSTS, TLS et limites viennent du dépôt. Une valeur changée à la main est remplacée. | Présence contrôlée ; différence écrite dans le journal ; HTTP/2 réactivé : échec. Journalisation et comptes d'administration de WildFly : non contrôlés. | `update-wildfly-test.sh` : chaque sorte de réglage retirée est signalée | Limite connue |
+
+### 24.3 Pic du tas, 5 passages
+
+Banc complet, 5 fois de suite, base neuve à chaque fois, sans autre charge sur le poste. Tas maximal : 2 560 Mio. Objectif : sous 75 %,
+contrôlé à chaque passage par `check-load`.
+
+| Passage | Pic de l'ancienne génération | Part du tas | Mémoire résidente maximale de WildFly |
+|---|---|---|---|
+| 1 | 1 283 Mio | 50 % | 2 224 Mio |
+| 2 | 1 481 Mio | 57 % | 2 332 Mio |
+| 3 | 1 340 Mio | 52 % | 2 212 Mio |
+| 4 | 1 488 Mio | 58 % | 2 414 Mio |
+| 5 | 1 696 Mio | 66 % | 2 740 Mio |
+| **Maximum** | **1 696 Mio** | **66 %** | **2 740 Mio** |
+
+### 24.4 Vérifications
+
+| Suite | Résultat |
+|---|---|
+| `mvn clean verify` | db 22 (1 ignoré), core 270, api 717 (1 ignoré), iam 282 |
+| Groupe `postgres` | api 92, iam 44 |
+| SQL | api 219, iam 176 |
+| PWA | build, build des mocks, ESLint ; Vitest 210 ; Playwright 19 |
+| Banc de bout en bout | 32 sur 32, 5 passages |
+| Mise à jour de WildFly | `scripts/ci/update-wildfly-test.sh` : 2 scénarios sur 2, vrai WildFly, en conteneur ; systemd, GitHub et `deploy.sh` simulés |
+| Outils | ShellCheck, actionlint, gitleaks, migrations immuables, base vide (15 migrations), fenêtre de migration, version d'Hibernate |
+
+Réalisé sur un poste local. La CI n'a pas encore joué cet état.

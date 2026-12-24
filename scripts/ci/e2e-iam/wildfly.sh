@@ -3,7 +3,7 @@
 # scripts/lib/common.sh (mêmes réglages qu'install-wildfly.sh dev et deploy.sh dev, environnement dev).
 #
 # Usage (dans le conteneur, lancé par run.sh) : wildfly.sh <prepare|keys|start|check-api|publish|check-load>
-#   prepare : distribution de l'image (version vérifiée), standalone.conf, module PostgreSQL (Maven Central, somme
+#   prepare : distribution de l'image (version vérifiée), standalone.conf, module PostgreSQL (jar du build, somme
 #             SHA-256 vérifiée), magasin TLS de dev, secrets et magasin de clés d'iam, magasin des
 #             KEK et répertoire de données d'api, sites ;
 #   keys    : clés symétrique et HMAC du magasin d'iam (migrate_iam_keys, base déjà migrée) ;
@@ -66,10 +66,18 @@ case "${1:-}" in
         [[ "$(stat -c %a "$MIT_DATA_DIR")" == "700" ]] || die "répertoire de données : 700 attendu"
         http2="$(jboss_cli "$HOME_WF" --command="/subsystem=undertow/server=default-server/https-listener=https:read-attribute(name=enable-http2)")"
         grep -q '"result" => false' <<<"$http2" || die "HTTP/2 actif sur l'écouteur HTTPS (limits.cli)"
+        # Le document OpenAPI n'est servi que par le banc (publish) : la configuration du projet ne l'active nulle part.
+        ! jboss_cli "$HOME_WF" --command="/subsystem=microprofile-openapi-smallrye:read-resource" > /dev/null 2>&1 \
+            || die "sous-système OpenAPI présent dans la configuration du projet"
         [[ "$(tune_api_conf "$HOME_WF")" == "inchangé" ]] || die "bloc d'api de standalone.conf non idempotent"
         log "OK : KEK, tas et répertoire de données d'api"
         ;;
     publish)
+        # Banc seulement : WildFly déduit le document OpenAPI des classes déployées ; la suite le compare au contrat de la PWA.
+        openapi="microprofile-openapi-smallrye"
+        jboss_cli "$HOME_WF" --command="/extension=org.wildfly.extension.microprofile.openapi-smallrye:add" > /dev/null
+        jboss_cli "$HOME_WF" --command="/subsystem=${openapi}:add" > /dev/null
+        reload_wildfly "$HOME_WF"
         for war in /repo/middleware/api/target/api-1.0.war /repo/middleware/iam/target/iam-1.0.war; do
             [[ -f "$war" ]] || die "WAR absent : $war (mvn -B -f middleware/pom.xml -DskipTests package)"
             log "déploiement de $(basename "$war")"
@@ -111,11 +119,13 @@ case "${1:-}" in
         # Un fichier chiffré par image enregistrée, aucun fichier temporaire restant.
         [[ -z "$(find "$MIT_DATA_DIR" -type f -name '*.part' -print -quit)" ]] || die "fichier temporaire restant"
         log "OK : charge d'images sans mémoire épuisée"
-        # Ancrages du journal écrits par la tâche de WildFly : un par établissement avec clé, identiques sur les deux volumes.
-        anchors="$(find "${MIT_DATA_DIR}/anchors" -type f -name 'anchor-*.bin' | wc -l)"
-        ((anchors >= 2)) || die "ancrages du journal : ${anchors} trouvés, 2 attendus au moins"
+        # Ancrages du journal écrits par la tâche de WildFly : un par chaîne, celle de la plateforme et celle de l'établissement
+        # sans clé comprises, identiques sur les deux volumes.
+        anchors="$(find "${MIT_DATA_DIR}/anchors" -type f -name 'anchor-*.bin' -printf '%h\n' | sort -u | wc -l)"
+        ((anchors >= 4)) || die "ancrages du journal : ${anchors} chaînes ancrées, 4 attendues au moins"
+        [[ -d "${MIT_DATA_DIR}/anchors/00000000-0000-0000-0000-000000000000" ]] || die "chaîne de la plateforme non ancrée"
         diff -r "${MIT_DATA_DIR}/anchors" "${MIT_DATA_DIR}/anchors-copy" > /dev/null || die "ancrages différents entre les deux volumes"
-        log "OK : ${anchors} ancrages du journal, identiques sur les deux volumes"
+        log "OK : ${anchors} chaînes du journal ancrées, identiques sur les deux volumes"
         ;;
     *)
         die "usage : $0 <prepare|keys|start|check-api|publish|check-load>"

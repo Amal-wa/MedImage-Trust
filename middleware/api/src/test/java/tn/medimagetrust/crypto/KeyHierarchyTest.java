@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.DisplayName;
@@ -110,6 +111,21 @@ class KeyHierarchyTest {
     }
 
     @Test
+    @DisplayName("Clé d'ancrage de la plateforme : une paire par chaîne et par kid, distincte de K_log")
+    void clesDeChaine() {
+        InMemoryKeyProvider keys = new InMemoryKeyProvider();
+        keys.registerNewKek(7);
+        keys.registerNewKek(8);
+        CryptoService crypto = new CryptoService(keys);
+        UUID chain = new UUID(1, 2);
+        assertEquals(crypto.chainKeyPair(7, chain).getPublic(), crypto.chainKeyPair(7, chain).getPublic());
+        assertEquals(5, Set.of(crypto.chainKeyPair(7, chain).getPublic(), crypto.chainKeyPair(7, new UUID(2, 1)).getPublic(),
+                crypto.chainKeyPair(7, new UUID(0, 0)).getPublic(), crypto.chainKeyPair(8, chain).getPublic(),
+                crypto.logKeyPair(7).getPublic()).size());
+        assertThrows(IllegalArgumentException.class, () -> crypto.chainKeyPair(9, chain));
+    }
+
+    @Test
     @DisplayName("Étiquettes de domaine exactes (v2.4 §8.2)")
     void etiquettes() {
         assertEquals("MIT-KTOK-v1", KeyDerivation.K_TOK);
@@ -119,6 +135,8 @@ class KeyHierarchyTest {
         assertEquals("MIT-UID-v1", KeyDerivation.UID_SUBKEY);
         assertEquals("MIT-SIG-v1", KeyDerivation.SIG_SEED);
         assertEquals("MIT-LOG-v1", KeyDerivation.LOG_SEED);
+        assertEquals("MIT-KCHAIN-v1", KeyDerivation.K_CHAIN);
+        assertEquals("MIT-CHAIN-v1", KeyDerivation.CHAIN_SEED);
         assertArrayEquals("MIT-S-v1".getBytes(StandardCharsets.US_ASCII),
                 KeyDerivation.S_SUBKEY.getBytes(StandardCharsets.US_ASCII));
     }

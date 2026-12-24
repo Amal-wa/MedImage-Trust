@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:https'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from '@playwright/test'
+import { expect, test } from './observation'
 import { direct } from './api'
 import { HOSTS, verifyServer } from './tls'
 
@@ -38,6 +38,7 @@ test.describe('Certificat du serveur', () => {
   test('certificat de dev : accepté par Node et par le navigateur', async ({ page }) => {
     for (const host of HOSTS) await verifyServer(host)
     expect((await direct('GET', '/images', {})).status).toBe(401)
+    expect((await direct('GET', '/health', {})).status).toBe(200)
     expect((await page.goto('/'))?.status()).toBe(200)
   })
 

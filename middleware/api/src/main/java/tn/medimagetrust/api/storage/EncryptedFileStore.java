@@ -12,6 +12,7 @@ import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -26,11 +27,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Fichiers DICOM au repos (dossier v2.4, §8.2) : un fichier chiffré par objet, dans le répertoire de données
@@ -66,6 +71,7 @@ public class EncryptedFileStore {
 
     private static final Set<String> FORBIDDEN_PARENTS = Set.of("releases", "current", "previous", "sites", "deployments");
     private static final String TMP = ".part";
+    private static final Pattern NAME = Pattern.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
 
     private final Function<String, String> properties;
     private volatile Path files;
@@ -239,6 +245,36 @@ public class EncryptedFileStore {
             SafeLog.warn("Nettoyage des fichiers temporaires incomplet ({0})", e.getClass().getSimpleName());
         }
         return deleted;
+    }
+
+    /**
+     * Donne les identifiants des fichiers complets écrits avant {@code limit}, par paquets d'au plus un sous-répertoire. Un
+     * fichier temporaire ou d'un autre nom est ignoré. Lecture seule.
+     *
+     * @throws IllegalStateException répertoire illisible : le parcours n'est pas complet
+     */
+    public void olderThan(Instant limit, Consumer<List<UUID>> batch) {
+        try (DirectoryStream<Path> prefixes = Files.newDirectoryStream(files(), "[0-9a-f][0-9a-f]")) {
+            for (Path prefix : prefixes) {
+                List<UUID> ids = new ArrayList<>();
+                try (DirectoryStream<Path> names = Files.newDirectoryStream(prefix)) {
+                    for (Path file : names) {
+                        String name = file.getFileName().toString();
+                        if (NAME.matcher(name).matches() && name.startsWith(prefix.getFileName().toString())
+                                && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                                && Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toInstant().isBefore(limit)) {
+                            ids.add(UUID.fromString(name));
+                        }
+                    }
+                }
+                if (!ids.isEmpty()) {
+                    batch.accept(ids);
+                }
+            }
+        } catch (IOException | DirectoryIteratorException e) {
+            SafeLog.warn("Parcours des fichiers chiffrés en échec ({0})", e.getClass().getSimpleName());
+            throw new IllegalStateException("Répertoire de données illisible");
+        }
     }
 
     /**

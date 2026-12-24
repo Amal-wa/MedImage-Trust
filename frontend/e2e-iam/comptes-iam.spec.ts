@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { expect, test, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { expect, test } from './observation'
 import { nav } from '../e2e/fixtures'
 import { account, currentStep, ETAB_1, expectRefused, expectSession, sql, submit, totp } from './comptes'
 
@@ -81,9 +82,13 @@ test.describe.serial('Comptes contre le vrai iam', () => {
     await admin.getByRole('form', { name: 'Créer un compte' }).getByRole('checkbox', { name: 'Clinicien' }).check()
     await admin.getByLabel('Unité (facultatif)').fill('Radio-2')
     await admin.getByRole('button', { name: 'Créer le compte' }).click()
-    const code = await lireCode(admin)
-    secrets.push(code, code.replaceAll('-', ''))
+    const premier = await lireCode(admin)
     await expect(ligne(admin)).toContainText('à activer')
+    // Code perdu avant l'activation : un nouveau, l'ancien est fermé.
+    await ligne(admin).getByRole('button', { name: 'Nouveau code' }).click()
+    const code = await lireCode(admin)
+    expect(code === premier).toBe(false)
+    secrets.push(...[premier, code].flatMap((c) => [c, c.replaceAll('-', '')]))
     await expect(ligne(admin)).toContainText('Radio-2')
     expect(sql(`SELECT password_phc IS NULL AND totp_secret_enc IS NULL FROM account WHERE login = '${CREE}'`)).toBe('t')
     expect(sql(`SELECT count(*) FROM account_activation v JOIN account a ON a.id = v.account_id
@@ -203,7 +208,7 @@ test.describe.serial('Comptes contre le vrai iam', () => {
   test('journal d’audit complet ; aucun secret dans le journal du serveur', () => {
     const id = sql(`SELECT id FROM account WHERE login = '${CREE}'`)
     const events = sql(`SELECT resource FROM audit_log WHERE type = 'ROLE_CHANGE' AND resource LIKE '%${id}%' ORDER BY seq`).split('\n')
-    expect(events.map((r) => r.slice(r.lastIndexOf('.') + 1))).toEqual(['new', 'acl', 'act', 'mfa', 'act', 'pwd', 'act', 'off'])
+    expect(events.map((r) => r.slice(r.lastIndexOf('.') + 1))).toEqual(['new', 'acl', 'cod', 'act', 'mfa', 'act', 'pwd', 'act', 'off'])
     // Administrateur et titulaire sur le même poste : une alerte à chaque activation, sans adresse.
     const alertes = sql(`SELECT resource FROM audit_log WHERE type = 'ALERT_RAISED' AND resource LIKE '%${id}%' ORDER BY seq`).split('\n')
     expect(alertes).toEqual(Array(3).fill(`SAME_ORIGIN_ACTIVATION:${id}.ip`))

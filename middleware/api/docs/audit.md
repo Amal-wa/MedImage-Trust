@@ -39,14 +39,15 @@ ancrage     = "MIT-LOG-v1" ‖ 0x00 ‖ 0x01 ‖ kid(2) ‖ jour(4) ‖ lastSeq(
 | Élément | Classe | Rôle |
 |---|---|---|
 | Stockage de la chaîne | `api.data.AuditRepository`, schéma [`audit-schema.md`](audit-schema.md) | ajout sous verrou, lecture par pages, `INSERT` et `SELECT` seulement |
-| Clé d'ancrage | graine K_log = HKDF(KEK, « MIT-LOG-v1 », kid), puis Ed25519 | KEK dans un credential store Elytron ([`stockage.md`](stockage.md)) |
+| Clé d'ancrage | `api.journal.ChainKeys` | établissement avec une KEK active : K_log, dérivée d'elle ; sinon clé propre à cette chaîne, dérivée de la KEK de la plateforme (« MIT-KCHAIN-v1 », puis « MIT-CHAIN-v1 ») |
 | Deux volumes | `api.journal.AnchorVolumes` | `<données>/anchors/<tenant>` ; copie : `medimage.anchors.copy.path`, sinon `<données>/anchors-copy/<tenant>` ; 700 et 600 |
 | Vérification, ancrage | `api.journal.JournalService` | à la demande (`POST /journal/verification`, une à la fois, sinon 503) et chaque jour |
 | Tâches quotidiennes | `api.journal.DailyChecks` | passage toutes les heures ; chaque contrôle une fois par jour (UTC), d'après le journal lui-même |
 | Outil | `ApiAdmin`, `journal-verify` | toutes les chaînes, code 3 en cas d'anomalie |
 
 Ordre de chaque jour : vérifier, puis ancrer. **Une chaîne en anomalie n'est jamais ancrée** : l'ancrage ne doit pas valider une chaîne
-modifiée. Puis chaque original est relu, un par un, et comparé à son empreinte (`INTEGRITY_FAILURE`, alerte A6).
+modifiée. Puis chaque original est relu, un par un, et comparé à son empreinte (`INTEGRITY_FAILURE`, alerte A6). Enfin, l'export hors
+ligne de la clé active et les fichiers orphelins ([`stockage.md`](stockage.md)). Un contrôle en échec n'empêche pas les suivants.
 
 | Alerte | Cause |
 |---|---|
@@ -54,6 +55,8 @@ modifiée. Puis chaque original est relu, un par un, et comparé à son empreint
 | `ANCHOR_FAILURE` | ancrage du jour impossible |
 | `VERIFICATION_STALE` | plus de 26 heures sans vérification réussie ou non |
 | A6 | original altéré ou illisible |
+| `KEY_NOT_EXPORTED` | clé active sans export hors ligne ; chaîne de l'établissement, ou de la plateforme pour sa clé |
+| `ORPHAN_FILES` | fichiers chiffrés sans ligne en base ; chaîne de la plateforme |
 
 Chacune est levée une fois par jour au plus et par règle. L'inscription `CHAIN_ANCHORED` au journal rend visible un ancrage effacé des
 deux volumes.
@@ -62,8 +65,13 @@ deux volumes.
 La base rend cette genèse pour ce seul tenant (`audit_chain_genesis()`) ; les entrées ne sont ni réécrites ni recalculées, et la chaîne
 entière se vérifie et s'ancre comme les autres. Test : `OversightPostgresTest.legacyChain`.
 
-**Chaînes sans KEK** (plateforme, laboratoire ou établissement non déclaré) : vérifiées chaque jour, mais **non ancrées**, faute de clé pour
-signer.
+**Chaînes sans clé d'établissement** (plateforme, laboratoire ou établissement non déclaré) : ancrées comme les autres, avec la KEK de la
+plateforme (`api-admin.sh platform-key-new`). Une paire par chaîne : l'ancrage d'une chaîne ne vaut pour aucune autre. Le kid écrit dans
+l'ancrage dit quelle clé l'a signé : un ancien ancrage reste valide quand l'établissement reçoit sa propre clé. Une clé absente du magasin
+n'est jamais remplacée par l'autre. Sans KEK de plateforme : alerte `ANCHOR_FAILURE` chaque jour. Tests : `OversightPostgresTest`
+(`platformAnchors`, `rewrittenPlatformChain`, `anchorOfAnotherChain`, `missingPlatformKey`).
+
+Aucun compte n'appartient à la plateforme : ses alertes ne sont pas dans la PWA. `journal-verify` montre celles des 7 derniers jours.
 
 ## Limites assumées
 
@@ -71,6 +79,6 @@ signer.
 * Un attaquant qui obtient K_log **et** l'accès aux deux volumes peut forger un historique : K_log doit rester hors de portée
   de l'administrateur (SEC10).
 * Les deux volumes sont sur le même disque tant que `medimage.anchors.copy.path` n'est pas réglé (`docs/mise-en-production.md`).
-* La clé K_log est dérivée d'une KEK présente sur le même serveur : la prise du compte `deploy` donne la base **et** la clé. La trace qui
+* Les clés d'ancrage sont dérivées de KEK présentes sur le même serveur : la prise du compte `deploy` donne la base **et** la clé. La trace qui
   reste est l'empreinte de tête écrite chaque jour dans le journal du serveur, si elle est recopiée ailleurs.
 * Une chaîne sans KEK n'est protégée que par la base : sa réécriture complète n'est pas détectable.

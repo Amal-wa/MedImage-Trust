@@ -94,6 +94,8 @@ export const REGLES_ALERTE: Record<RegleAlerte, string> = {
   DEGRADED_EMISSION: 'Copie non marquée émise',
   SAME_ORIGIN_ACTIVATION: 'Compte activé depuis le poste de l’administrateur',
   SERVICE_NOT_CONFIGURED: 'Import ou émission refusé : établissement sans clé utilisable',
+  ORPHAN_FILES: 'Fichiers chiffrés sans ligne en base',
+  KEY_NOT_EXPORTED: 'Clé active sans export hors ligne',
 }
 
 /** Fin de l'identifiant technique : distingue deux images de même modalité et de mêmes dimensions. */

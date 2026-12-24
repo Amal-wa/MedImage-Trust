@@ -66,7 +66,7 @@ tests/unit/   Vitest            e2e/   Playwright
 - **Connexion** : OAuth 2.1, code + PKCE S256 vers iam, `state` et `tenant` (établissement), puis mot de passe +
   TOTP (ou code de secours). Le mot de passe part tel que saisi, dans le corps d'un formulaire POST, sous TLS ; iam
   applique Argon2id et sa politique. Longueur 12–128 contrôlée avant (confort) ; jamais journalisé, stocké ni placé
-  dans une URL. Un refus d'iam revient par redirection (`error`, `state`, `iss`) : la PWA vérifie le `state`, efface
+  dans une URL. Un refus d'iam revient par redirection (`error`, `state`, `iss`) : la PWA vérifie le `state` et l'`iss`, efface
   le transit PKCE et affiche un message générique.
 - **Origines** : api et iam déduites de l'hôte (`www.` → `api.`, `iam.`), toujours en `https:` hors du mode mock ;
   une origine `http:` configurée est refusée.
@@ -157,7 +157,7 @@ iam (`middleware/iam`) est la référence ; ce tableau est repris dans [`../midd
 | `password` | tel que saisi ; seul contrôle : champ requis | 12 à 128 points de code après NFKC ; hors bornes : refus sans Argon2id | contrôle de longueur retiré de la PWA (iam seul juge) |
 | `totp` | 6 chiffres | `[0-9]{6}` ; champ présent, même vide : seul le TOTP est vérifié | aucun |
 | `recovery_code` | forme canonique (`canonicalRecoveryCode`) : majuscules, sans espace ni tiret | 10 caractères de `ABCDEFGHJKMNPQRSTUVWXYZ23456789` ; refusé tant que le TOTP n'est pas confirmé | la PWA refusait un code saisi avec espaces ; rien ne disait qu'une première connexion exige un TOTP, et le mock acceptait un code de secours en première connexion → texte fixe à l'écran, mock aligné (compte `nouveau` en attente) |
-| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus | aucun ; la PWA vérifie `state`, pas encore `iss` (un seul serveur d'autorisation) |
+| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus | aucun ; la PWA vérifie `state` puis `iss` (RFC 9207 : une seule valeur, égale à l'origine d'iam) |
 | `POST /oauth/token` (code) | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, `client_id` ; `credentials: include` | idem ; pose `__Host-mit-refresh` (iam) et `__Secure-Fgp` (`Domain=<domaine>`) | aucun |
 | `POST /oauth/token` (rafraîchissement) | `grant_type=refresh_token`, `client_id`, cookie | cookie `__Host-mit-refresh` seul (jamais dans le corps), `Origin` www | aucun |
 | `POST /oauth/revoke` | Bearer, `credentials: include` | `Origin` www exigée ; révoque le jeton et la famille, efface les cookies | aucun |
@@ -255,6 +255,7 @@ Versions exactes (`.npmrc` : `save-exact=true`), verrouillées par `package-lock
 | @types/react | 19.3.3 | MIT | développement |
 | @types/react-dom | 19.3.0 | MIT | développement |
 | @vitejs/plugin-react | 6.3.1 | MIT | développement |
+| ajv | 8.20.0 | MIT | développement (corps des réponses du vrai serveur comparés aux schémas du contrat) |
 | eslint | 9.39.5 | MIT | développement |
 | eslint-plugin-jsx-a11y | 6.10.2 | MIT | développement |
 | eslint-plugin-react | 7.37.5 | MIT | développement |
@@ -268,6 +269,7 @@ Versions exactes (`.npmrc` : `save-exact=true`), verrouillées par `package-lock
 | vite | 8.4.2 | MIT | développement |
 | vite-plugin-pwa | 2.0.0 | MIT | développement (génère le service worker) |
 | vitest | 5.1.2 | MIT | développement |
+| yaml | 2.9.1 | ISC | développement (lecture du contrat OpenAPI) |
 
 Notes : ESLint reste en 9 (eslint-plugin-react et jsx-a11y ne prennent pas encore ESLint 10) ; TypeScript en 6.0
 (typescript-eslint exige < 6.1). jsdom 31 demande Node ≥ 24.15 : `engines` et `engine-strict=true` l'imposent (la

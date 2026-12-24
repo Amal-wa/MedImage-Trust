@@ -19,6 +19,7 @@ import tn.medimagetrust.api.keys.KeyRegistryService.KeyLimitException;
 import tn.medimagetrust.api.keys.NewKek;
 import tn.medimagetrust.api.keys.RevocationReason;
 import tn.medimagetrust.api.keys.ServiceNotConfiguredException;
+import tn.medimagetrust.api.keys.TenantKeyProvider;
 import tn.medimagetrust.api.policy.PolicyService;
 import tn.medimagetrust.api.policy.TenantParameter;
 import tn.medimagetrust.api.rest.ImageCalls;
@@ -34,6 +35,7 @@ import tn.medimagetrust.common.log.Correlation;
 import tn.medimagetrust.common.security.MedImagePrincipal;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.tenant.TenantIds;
+import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.crypto.Ed25519;
 import tn.medimagetrust.dicom.DicomPipelineSupport;
 import tn.medimagetrust.embedding.PipelineSupport;
@@ -207,7 +209,8 @@ class OversightPostgresTest {
         VerificationReport report = at(Duration.ofDays(1)).verify(tenant, "u-1");
         assertTrue(report.ok(), report.problems().toString());
         assertEquals(2, report.anchorsChecked());
-        assertEquals(List.of(), entries(tenant, EventType.ALERT_RAISED).stream().filter(a -> !a.startsWith("A5")).toList());
+        assertEquals(List.of("KEY_NOT_EXPORTED SUCCESS", "KEY_NOT_EXPORTED SUCCESS"), entries(tenant, EventType.ALERT_RAISED).stream()
+                .filter(a -> !a.startsWith("A5")).toList(), "clé jamais exportée : une alerte par jour, et rien d'autre");
     }
 
     @Test
@@ -266,15 +269,148 @@ class OversightPostgresTest {
     }
 
     @Test
-    @DisplayName("Établissement sans clé, et plateforme : chaîne vérifiée chaque jour, sans ancrage")
-    void unanchoredChains() throws Exception {
-        List<UUID> tenants = List.of(platform.bareSite(), TenantIds.PLATFORM);
+    @DisplayName("Établissement sans clé, et plateforme : chaîne vérifiée et ancrée chaque jour avec la clé de la plateforme")
+    void platformAnchors() throws Exception {
+        platform.platformKey();
+        UUID bare = platform.bareSite();
+        List<UUID> tenants = List.of(bare, TenantIds.PLATFORM);
         tenants.forEach(t -> write(t, EventType.AUTH_FAILURE, "u-1", "-", "corr-1"));
         daily(Duration.ZERO);
         for (UUID tenant : tenants) {
             assertTrue(entries(tenant, EventType.CHAIN_VERIFIED).getLast().endsWith(".0 SUCCESS"));
-            assertEquals(List.of(), entries(tenant, EventType.CHAIN_ANCHORED));
+            assertEquals(1, entries(tenant, EventType.CHAIN_ANCHORED).size());
+            assertArrayEquals(Files.readAllBytes(anchor("anchors", tenant)), Files.readAllBytes(anchor("anchors-copy", tenant)));
+            VerificationReport report = journal.verify(tenant, "u-1");
+            assertTrue(report.ok(), report.problems().toString());
+            assertEquals(1, report.anchorsChecked());
         }
+        // L'établissement reçoit sa clé, et la clé de la plateforme change : les anciens ancrages restent valides.
+        platform.admin(bare, "issuer", "--label", "Site");
+        platform.admin(bare, "key-new");
+        platform.replacePlatformKey();
+        daily(Duration.ofDays(1));
+        for (UUID tenant : tenants) {
+            VerificationReport report = at(Duration.ofDays(1)).verify(tenant, "u-1");
+            assertTrue(report.ok(), report.problems().toString());
+            assertEquals(2, report.anchorsChecked());
+        }
+    }
+
+    @Test
+    @DisplayName("Chaîne de la plateforme entièrement réécrite, avec un chaînage exact : révélée par son ancrage")
+    void rewrittenPlatformChain() throws Exception {
+        platform.platformKey();
+        write(TenantIds.PLATFORM, EventType.AUTH_FAILURE, "u-1", "-", "corr-1");
+        daily(Duration.ZERO);
+        assertTrue(journal.verify(TenantIds.PLATFORM, "u-1").ok());
+
+        List<AuditEntry> original = chain(TenantIds.PLATFORM);
+        byte[] previous = store(TenantIds.PLATFORM).genesis();
+        for (AuditEntry e : original) {
+            AuditEvent event = e.event().actor().equals("u-1") && e.event().type() == EventType.AUTH_FAILURE
+                    ? new AuditEvent(e.event().timestamp(), EventType.AUTH_SUCCESS, "u-faux", "-", Result.SUCCESS, "corr-1")
+                    : e.event();
+            AuditEntry forged = AuditChain.build(e.seq(), event, previous);
+            platform.sql(FORCED + "UPDATE audit_log SET type = ?, actor = ?, result = ?, prev_hash = ?, entry_hash = ? "
+                            + "WHERE tenant_id = ? AND seq = ?", event.type().name(), event.actor(), event.result().name(),
+                    forged.prevHash(), forged.entryHash(), TenantIds.PLATFORM, forged.seq());
+            previous = forged.entryHash();
+        }
+        assertTrue(chain(TenantIds.PLATFORM).stream().anyMatch(e -> e.event().actor().equals("u-faux")));
+        assertEquals(List.of(ProblemKind.ANCHOR_HEAD_MISMATCH), kinds(journal.verify(TenantIds.PLATFORM, "u-1")),
+                "la chaîne seule paraît intègre");
+        assertTrue(entries(TenantIds.PLATFORM, EventType.ALERT_RAISED).contains("A7 SUCCESS"));
+        daily(Duration.ofDays(1));
+        assertEquals(1, entries(TenantIds.PLATFORM, EventType.CHAIN_ANCHORED).size(), "la chaîne falsifiée n'est pas ancrée");
+    }
+
+    @Test
+    @DisplayName("Ancrage d'une chaîne recopié pour une autre, sous la même clé de plateforme : signature refusée")
+    void anchorOfAnotherChain() throws Exception {
+        platform.platformKey();
+        UUID one = platform.bareSite();
+        UUID two = platform.bareSite();
+        List.of(one, two).forEach(t -> write(t, EventType.AUTH_FAILURE, "u-1", "-", "corr-1"));
+        daily(Duration.ZERO);
+        for (String volume : List.of("anchors", "anchors-copy")) {
+            Files.write(anchor(volume, two), Files.readAllBytes(anchor(volume, one)));
+        }
+        assertEquals(List.of(ProblemKind.ANCHOR_SIGNATURE_INVALID), kinds(journal.verify(two, "u-1")));
+    }
+
+    @Test
+    @DisplayName("Clé de la plateforme absente du magasin : aucun ancrage, alerte chaque jour ; clé d'établissement : pas de secours")
+    void missingPlatformKey() throws Exception {
+        platform.platformKey();
+        UUID bare = platform.bareSite();
+        write(bare, EventType.AUTH_FAILURE, "u-1", "-", "corr-1");
+        platform.emptyStore();
+        daily(Duration.ZERO);
+        daily(Duration.ZERO);
+        for (UUID tenant : List.of(bare, TenantIds.PLATFORM, officer.tid())) {
+            assertEquals(List.of(), entries(tenant, EventType.CHAIN_ANCHORED));
+            assertEquals(1, entries(tenant, EventType.ALERT_RAISED).stream().filter("ANCHOR_FAILURE SUCCESS"::equals).count());
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------- exports des clés
+
+    @Test
+    @DisplayName("Clé active sans export : alerte une fois par jour, établissement et plateforme, jusqu'à l'export")
+    void exportAlert() throws Exception {
+        platform.platformKey();
+        String alert = "KEY_NOT_EXPORTED SUCCESS";
+        List<UUID> tenants = List.of(officer.tid(), TenantIds.PLATFORM);
+        daily(Duration.ZERO);
+        daily(Duration.ZERO);
+        tenants.forEach(t -> assertEquals(1, entries(t, EventType.ALERT_RAISED).stream().filter(alert::equals).count()));
+        daily(Duration.ofDays(1));
+        tenants.forEach(t -> assertEquals(2, entries(t, EventType.ALERT_RAISED).stream().filter(alert::equals).count()));
+
+        platform.export();
+        daily(Duration.ofDays(2));
+        tenants.forEach(t -> assertEquals(2, entries(t, EventType.ALERT_RAISED).stream().filter(alert::equals).count()));
+
+        KeyRegistryService keys = new KeyRegistryService(platform.api, platform.keks);
+        keys.create(officer, Optional.of(keys.list(officer).keys().getFirst().kid));
+        daily(Duration.ofDays(3));
+        assertEquals(3, entries(officer.tid(), EventType.ALERT_RAISED).stream().filter(alert::equals).count(),
+                "la nouvelle clé n'est pas dans l'ancien export");
+        assertEquals(2, entries(TenantIds.PLATFORM, EventType.ALERT_RAISED).stream().filter(alert::equals).count());
+    }
+
+    // ------------------------------------------------------------------------------------------- fichiers orphelins
+
+    @Test
+    @DisplayName("Fichiers orphelins : comptés et nommés une fois, alerte chaque jour, jamais supprimés ; fichier récent ignoré")
+    void orphans() throws Exception {
+        platform.platformKey();
+        ProcessingQueue queue = new ProcessingQueue(Runnable::run);
+        ImageCalls http = new ImageCalls(new ImageService(platform.api, platform.keks, platform.files(), queue,
+                platform.chain(), Clock.systemUTC()), queue, platform.chain());
+        MedImagePrincipal clinician = TestPlatform.principal(officer.tid(), Roles.CLINICIEN);
+        assertEquals(201, http.as(clinician).post(DicomPipelineSupport.fichier(PipelineSupport.normalImage())).getStatus());
+        CryptoService crypto = new CryptoService(new TenantKeyProvider(platform.api, officer.tid(), platform.keks));
+        UUID orphan = platform.files().store(crypto, crypto.activeKid(), new byte[] {1, 2, 3});
+        Path temporary = platform.storedFiles().stream().filter(f -> f.endsWith(orphan.toString())).findFirst().orElseThrow()
+                .resolveSibling(UUID.randomUUID().toString().replaceFirst("^..", orphan.toString().substring(0, 2)) + ".part");
+        Files.write(temporary, new byte[1]);
+
+        daily(Duration.ofHours(23));
+        assertEquals(List.of(), entries(TenantIds.PLATFORM, EventType.ORPHANS_CHECKED), "fichiers récents : import en cours possible");
+        assertEquals(List.of(), entries(TenantIds.PLATFORM, EventType.ORPHAN_FILE));
+
+        List<Path> before = platform.storedFiles().stream().filter(f -> f.toString().contains("files")).toList();
+        daily(Duration.ofHours(49));
+        daily(Duration.ofHours(49));
+        assertEquals(List.of("orphans:2.1 FAILURE"), entries(TenantIds.PLATFORM, EventType.ORPHANS_CHECKED));
+        assertEquals(List.of(orphan + " FAILURE"), entries(TenantIds.PLATFORM, EventType.ORPHAN_FILE));
+        daily(Duration.ofHours(73));
+        assertEquals(2, entries(TenantIds.PLATFORM, EventType.ORPHANS_CHECKED).size());
+        assertEquals(1, entries(TenantIds.PLATFORM, EventType.ORPHAN_FILE).size(), "nommé une seule fois");
+        assertEquals(2, entries(TenantIds.PLATFORM, EventType.ALERT_RAISED).stream().filter("ORPHAN_FILES SUCCESS"::equals).count());
+        assertEquals(before, platform.storedFiles().stream().filter(f -> f.toString().contains("files")).toList(), "rien n'est supprimé");
+        assertEquals(List.of(), entries(officer.tid(), EventType.ORPHAN_FILE));
     }
 
     @Test

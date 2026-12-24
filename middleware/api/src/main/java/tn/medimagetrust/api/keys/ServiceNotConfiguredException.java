@@ -19,6 +19,8 @@ public final class ServiceNotConfiguredException extends IllegalStateException {
         STORED_KEK("kek_magasin"),
         /** Établissement destinataire sans KEK utilisable. */
         RECIPIENT_KEK("kek_destinataire"),
+        /** Aucune KEK de la plateforme : les chaînes sans clé d'établissement ne sont pas ancrées. */
+        PLATFORM_KEK("kek_plateforme"),
         /** Établissement sans numéro d'émetteur. */
         ISSUER("emetteur");
 

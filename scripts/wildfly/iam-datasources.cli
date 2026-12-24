@@ -5,7 +5,7 @@
 #   java:jboss/datasources/MedImageIamDS  iam : compte membre de iam_app et de app_role (comptes, jetons, audit,
 #                                         écriture dans revoked_token)
 #
-# Pilote : module org.postgresql installé par install-wildfly.sh (jar de Maven Central, somme SHA-256 de
+# Pilote : module org.postgresql installé par install-wildfly.sh (jar du build, somme SHA-256 de
 # versions.properties). Propriétés : db.url, db.api.user, db.iam.user (<env>.properties) ; db.api.password et
 # db.iam.password (fichier temporaire de install-wildfly.sh, jamais dans le dépôt), comme tls.cli. Les connexions ne
 # sont ouvertes qu'à la première requête : une base absente fait refuser les jetons, sans bloquer le démarrage.

@@ -210,11 +210,25 @@ Sur le serveur, en `<admin>`, une fois. Aucun mot de passe de base ici : la base
 sudo -iu deploy
 git clone --depth 1 https://github.com/<dépôt>.git /opt/medimage/install-src
 cd /opt/medimage/install-src
+mkdir -p middleware/db/target/lib && mv /tmp/postgresql-*.jar middleware/db/target/lib/   # pilote PostgreSQL, ci-dessous
 export MIT_DOMAIN=medimage-trust.dev
 bash scripts/install-wildfly.sh prod
 systemctl status medimage-wildfly --no-pager
 exit
 ```
+
+Le pilote PostgreSQL n'est jamais téléchargé par les scripts : il vient du build, et sa somme SHA-256 est comparée à celle de
+`scripts/wildfly/versions.properties`. Avant l'installation, depuis le poste, le prendre dans l'artefact `wars` d'un passage du CD :
+
+```powershell
+gh run download <numéro du passage> -n wars -D wars
+scp (Get-ChildItem wars -Recurse -Filter "postgresql-*.jar").FullName <admin>@<IP>:/tmp/
+```
+
+Serveur déjà en service : rien à faire, chaque version livrée contient ce jar (`middleware/db/target/lib/`). Lancer alors
+`update-wildfly.sh` depuis `/opt/medimage/current`, pas depuis un clone, WildFly démarré. Les réglages propres au serveur sont gardés
+(ancrages hors du serveur, magasin des sources de données, tas) : voir `scripts/README.md`. Un réglage perdu annule la mise à jour. Avant
+de relancer après un échec : `MIT_FORCE=1`, pour remplacer la nouvelle version déjà extraite.
 
 `install-wildfly.sh prod` vérifie la somme de WildFly, reprend le magasin TLS préparé par `bootstrap-server.sh`, prépare iam, applique les `.cli`
 (dont `hsts.cli`), puis confie WildFly au service systemd. Sans base de données, iam refuse les connexions, mais santé
@@ -248,7 +262,7 @@ d'audit, registre des tenants, iam) ; schémas appliqués par **Flyway** au dép
 | Mots de passe d'api et d'iam (`medimage_api`, `medimage_iam`) | magasin d'identifiants Elytron `medimage-db` (`/opt/medimage/iam/db-credentials.cs`), lu par les sources de données | idem |
 | Magasin des KEK (credential store Elytron), son mot de passe masqué, répertoire de données | `/opt/medimage/api` (deploy, 700), `/opt/medimage/data` (deploy, 700) | `scripts/prod/prepare-api.sh` (deploy) |
 | Copie des fichiers chiffrés et des ancrages du journal, sans les KEK | `/var/backups/medimage-files` (deploy, 700), `medimage-files-backup.service` | `bootstrap-postgres.sh` |
-| Schémas (migrations `V1` à `V14`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
+| Schémas (migrations `V1` à `V15`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
 
 Les mots de passe sont tirés sur le serveur (`openssl rand`, 32 octets), jamais affichés, jamais passés en argument,
 et **ne sortent jamais du serveur**. WildFly ne peut pas lire `/etc/medimage` (`InaccessiblePaths` dans le service
@@ -353,7 +367,7 @@ livraison) arrive avec la version et tourne avec le java du serveur. `activate.s
 Une migration en échec arrête tout avant la bascule : la fenêtre est refermée, la version active reste en service,
 la base est inchangée (transaction annulée). Ensuite seulement : bascule, redéploiement, test de fumée (serveur et
 internet), avec les contrôles de base décrits plus bas. Journal attendu : `OK : base à jour, fenêtre de migration
-refermée : 14 migrations appliquées, dernière version V14`. Journal système :
+refermée : 15 migrations appliquées, dernière version V15`. Journal système :
 
 ```bash
 journalctl -t medimage-db-window -t medimage-activate --since today   # ouvertures, fermetures, version, résultat
@@ -400,7 +414,7 @@ d'authentification et un gestionnaire de mots de passe : ni message, ni ticket, 
 
 **Voie normale** : écran Administration de la PWA. L'administrateur crée le compte et remet un code d'activation (24 heures, une seule
 fois). La personne active son compte sur `https://www.<domaine>/activation`. Remise du code, à suivre
-pas à pas : `middleware/iam/docs/iam.md`, « Remettre un code d'activation ». Les outils ci-dessous servent au premier administrateur, à un administrateur bloqué et au secours.
+pas à pas : [Remettre un code d'activation](../middleware/iam/docs/iam.md#remettre-un-code-dactivation). Les outils ci-dessous servent au premier administrateur, à un administrateur bloqué et au secours.
 
 Sur le serveur, en `deploy`, dans un terminal interactif (les outils refusent de démarrer sans terminal). Chaque
 script vérifie que la base est à jour, puis lance l'outil Java de la version active (`/opt/medimage/current`). Codes
@@ -456,7 +470,7 @@ sudo -u postgres psql -d medimage -Atc "SELECT version, description, success FRO
 sudo -u postgres psql -d medimage -Atc "SELECT name, status FROM tenant ORDER BY name"
 ```
 
-Attendu : migrations 1 à 6, `success` à `t` ; le tenant plateforme, le tenant par défaut et le tenant créé à l'étape
+Attendu : migrations 1 à 15, `success` à `t` ; le tenant plateforme, le tenant par défaut et le tenant créé à l'étape
 3, `active`. Depuis un poste Linux ou WSL, le test de fumée public complet, dont le contrôle « base de données (iam) » :
 
 ```bash
@@ -467,14 +481,22 @@ Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne c
 
 ### Fonctions métier d'api : ordre des étapes
 
-À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V14. L'ordre compte.
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V15. L'ordre compte. La branche est d'abord fusionnée dans `main` : les étapes 1 et 2 clonent `main`. Le job `prod` reste en
+attente jusqu'à l'étape 3.
+
+Avant l'étape 1, vérifier qu'aucun compte ne cumule `administrateur` et un autre rôle. Aucune ligne attendue ; sinon s'arrêter, V11
+refuserait toutes les migrations :
+
+```bash
+sudo -u postgres psql -d medimage -Atc "SELECT tenant_id, id FROM account WHERE 'administrateur' = ANY (roles) AND cardinality(roles) > 1"
+```
 
 | # | Où | Commande | Si elle manque |
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés et des ancrages | la migration échoue, la base et la version active restent inchangées |
 | 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
-| 3 | poste | déploiement (étape 2) : V7 à V14, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée. Sans V12 et V13, les nouveaux WAR refusent tout jeton (échec fermé) |
-| 4 | serveur, deploy | `api-admin.sh` : `issuer`, `key-new`, `key-export` pour chaque établissement | aucune KEK : import et émission refusés en 503 « service non configuré », avec audit et alerte |
+| 3 | poste | déploiement (étape 2) : V7 à V15, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée. Sans V12 et V13, les nouveaux WAR refusent tout jeton (échec fermé) |
+| 4 | serveur, deploy | `api-admin.sh` : `platform-key-new` une fois, `issuer` et `key-new` pour chaque établissement, puis un seul `key-export` | sans KEK d'établissement : import et émission refusés en 503 « service non configuré », avec audit et alerte ; sans KEK de plateforme : alerte `ANCHOR_FAILURE` chaque jour ; sans export : alerte `KEY_NOT_EXPORTED` chaque jour |
 | 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires, protocoles, habilitations | aucun destinataire proposé ; copie non marquée, export de recherche et extraction du lien interdits |
 
 À la bascule qui apporte V13, chaque session déjà ouverte est refusée une fois : son jeton n'a pas de version des rôles. Les
@@ -501,12 +523,16 @@ exit
 ```bash
 sudo -iu deploy
 a=/opt/medimage/current/scripts/prod/api-admin.sh
+bash $a platform-key-new            # une fois : ancre le journal de la plateforme et des établissements sans clé
 bash $a issuer --tenant <uuid> --label "<libellé pseudonyme>"
 bash $a key-new --tenant <uuid>
 bash $a keys --tenant <uuid>        # attendu : « actif, KEK conforme au registre »
+bash $a platform-keys               # même contrôle pour la plateforme
 bash $a --help                      # politique, échanges, annuaire, protocoles, habilitations
 exit
 ```
+
+Puis l'export (« KEK » plus bas), une seule fois pour toutes les clés.
 
 Étape 5. Une relation d'échange va dans **un seul sens** ; les deux établissements ont déjà leur KEK :
 
@@ -543,7 +569,7 @@ Une VM de 8 Go donne environ 7 900 Mio au système. Pire cas, chaque ligne à so
 
 | Poste | Maximum | Origine du chiffre |
 |---|---|---|
-| WildFly, tas | 2 560 Mio | `-Xmx2560m` ; pic mesuré : 1 492 et 1 753 Mio (deux passages) |
+| WildFly, tas | 2 560 Mio | `-Xmx2560m` ; pic mesuré sur 5 passages : 1 283 à 1 696 Mio (66 %) ; 1 753 Mio au plus depuis le début des mesures |
 | WildFly, hors tas (classes, code compilé, piles, tampons) | 500 Mio | estimé ; processus entier mesuré à 2 916 Mio au plus |
 | PostgreSQL, cache partagé | 1 024 Mio | `shared_buffers` |
 | PostgreSQL, 50 connexions | 900 Mio | estimé : 10 Mio chacune, plus un `work_mem` de 8 Mio |
@@ -562,8 +588,10 @@ systemctl status medimage-wildfly --no-pager | grep Memory
 
 ### KEK : exporter, garder hors ligne, restaurer
 
-**À faire après chaque nouvelle clé** : `key-new` ici, « Renouveler » ou « Créer une clé » dans l'écran Clés de la
-PWA. L'écran le rappelle ; rien ne le vérifie. Le responsable sécurité prévient la personne qui garde l'export. Sans export, la perte du serveur rend tous les fichiers et toutes les copies émises
+**À faire après chaque nouvelle clé** : `key-new` ou `platform-key-new` ici, « Renouveler » ou « Créer une clé » dans l'écran
+Clés de la PWA. La base garde la date du dernier export de chaque KEK, jamais son contenu. Tant qu'une clé active n'en a pas,
+une alerte `KEY_NOT_EXPORTED` est levée chaque jour. `keys` et `platform-keys` montrent la date. Elle dit que le fichier a été
+écrit, pas qu'il a été mis à l'abri : les étapes 1 à 4 restent à la main. Le responsable sécurité prévient la personne qui garde l'export. Sans export, la perte du serveur rend tous les fichiers et toutes les copies émises
 illisibles, même avec les sauvegardes : elles ne contiennent jamais les KEK.
 
 Exporter, sur le serveur en `deploy` :
@@ -599,14 +627,19 @@ refaire l'essai avec le vrai export, sur une machine jetable.
 ### Journal d'audit : contrôles quotidiens et ancrages
 
 WildFly s'en charge, sans minuterie à installer : premier passage 10 minutes après le démarrage, puis toutes les heures. Chaque jour
-(UTC), pour chaque établissement :
+(UTC), pour chaque établissement et pour la plateforme :
 
 1. la chaîne du journal est vérifiée en entier ;
 2. si elle est intègre, l'empreinte de sa tête est signée et écrite hors de la base, dans `/opt/medimage/data/anchors/<uuid>` et
-   `/opt/medimage/data/anchors-copy/<uuid>` ;
-3. chaque original chiffré est relu et comparé à son empreinte.
+   `/opt/medimage/data/anchors-copy/<uuid>` ; la clé est celle de l'établissement, sinon celle de la plateforme ;
+3. chaque original chiffré est relu et comparé à son empreinte ;
+4. l'export hors ligne de la clé active est contrôlé.
 
-Un échec lève une alerte dans l'écran Alertes et une ligne dans le journal du serveur.
+Une fois par jour aussi, les fichiers chiffrés de plus de 24 heures qu'aucune ligne ne désigne sont comptés, et chaque nouveau est
+inscrit au journal de la plateforme avec son identifiant. **Aucun n'est supprimé.**
+
+Un échec lève une alerte dans l'écran Alertes et une ligne dans le journal du serveur. Les alertes de la **plateforme** (fichiers
+orphelins, sa clé, sa chaîne) n'ont pas d'écran : `journal-verify` montre celles des 7 derniers jours. La lancer chaque semaine.
 
 **À la main**, à tout moment et après chaque restauration, en `deploy` :
 
@@ -616,17 +649,32 @@ bash /opt/medimage/current/scripts/prod/api-admin.sh journal-verify   # code 0 :
 
 La commande contrôle toutes les chaînes, y compris celle de la plateforme et la chaîne historique du tenant par défaut.
 
-**Mettre la copie sur un autre disque.** Par défaut, les deux dossiers sont sur le même disque : qui le contrôle peut effacer les deux.
-Dès qu'un second disque est monté (propriétaire `deploy`, 700) :
+**Fichiers orphelins.** Un arrêt brutal pendant un import peut en laisser un. Avant toute décision, vérifier que la base n'a pas été
+restaurée d'une sauvegarde plus ancienne que ces fichiers : dans ce cas, ils sont peut-être les seuls exemplaires d'originaux.
+
+**Mettre la copie des ancrages hors du serveur : réglage `medimage.anchors.copy.path`.** Par défaut, les deux dossiers sont sur le
+disque du serveur : qui le contrôle peut effacer les deux. Un second disque de la même VM ne suffit pas. Il faut un support **hors du
+serveur**, monté dans un dossier : partage de fichiers d'un compte de stockage séparé, avec un accès différent de celui de la VM et des
+instantanés que la VM ne peut pas supprimer. Exemple : partage Azure Files, monté par `/etc/fstab` avec
+`uid=deploy,gid=deploy,dir_mode=0700,file_mode=0600,nosuid,nodev,noexec,_netdev` ; sa clé d'accès dans un fichier root, 600.
+
+Créer le point de montage en root, et le laisser à root (755) : si le partage n'est pas monté, `deploy` ne peut alors rien y écrire, et
+l'alerte `ANCHOR_FAILURE` est levée au lieu d'une copie silencieuse sur le disque du serveur. L'application exige un chemin absolu, un
+dossier de `deploy` fermé aux autres (700), et refuse un lien. Une fois le partage monté :
 
 ```bash
+mountpoint <dossier monté>          # doit répondre « is a mountpoint » : sinon la copie resterait sur le disque du serveur
 sudo -iu deploy
-cp -a /opt/medimage/data/anchors-copy/. <dossier du second disque>/
+mkdir -m 700 <dossier monté>/anchors-copy
+cp -r /opt/medimage/data/anchors-copy/. <dossier monté>/anchors-copy/
 /opt/medimage/wildfly/bin/jboss-cli.sh --connect \
-    --command='/system-property=medimage.anchors.copy.path:add(value=<dossier du second disque>)'
+    --command='/system-property=medimage.anchors.copy.path:add(value=<dossier monté>/anchors-copy)'
 bash /opt/medimage/current/scripts/prod/api-admin.sh journal-verify
 exit
 ```
+
+Le réglage vaut tout de suite, sans redémarrage. Cette procédure n'a pas encore été essayée sur un vrai partage. `update-wildfly.sh`
+garde ce réglage et contrôle qu'il est toujours là ; s'il manque, la mise à jour est annulée et l'ancienne version repart. La sauvegarde quotidienne ne copie plus ce dossier, déjà hors du serveur.
 
 L'empreinte de tête est aussi écrite dans le journal du serveur (`journalctl -u medimage-wildfly`), chaque jour : la recopier hors du
 serveur de temps en temps rend une réécriture du journal détectable même si le serveur entier est pris.
@@ -668,7 +716,7 @@ sudo -u postgres psql -d medimage_restore_test -Atc "SELECT (SELECT count(*) FRO
 sudo -u postgres dropdb medimage_restore_test
 ```
 
-Attendu : `8` (dernière migration), puis des nombres égaux à ceux de `medimage` au moment de la sauvegarde. Aucun
+Attendu : `15` (dernière migration), puis des nombres égaux à ceux de `medimage` au moment de la sauvegarde. Aucun
 compte d'application ne peut se connecter à `medimage_restore_test` (`pg_hba.conf` : base `medimage` seulement).
 
 ### Migrations : règles
@@ -744,8 +792,9 @@ Pendant l'arrêt, un job `deploy-prod` approuvé échoue (SSH injoignable) sans 
   attaquant) perd aussi les sauvegardes. À prévoir : Azure Backup de la VM, ou copie chiffrée vers un compte de
   stockage à rétention immuable.
 - Copie hors du serveur des fichiers chiffrés (`/var/backups/medimage-files`) : aucune, même risque.
-- Export des KEK après chaque nouvelle clé (outil ou écran Clés), et sa conservation hors ligne : à la main, « KEK ».
-- Copie des ancrages du journal sur un autre disque : à la main, « Journal d'audit ». Sans elle, les deux exemplaires et leur
+- Export des KEK après chaque nouvelle clé (outil ou écran Clés), et sa conservation hors ligne : à la main, « KEK ». Une alerte
+  quotidienne signale une clé active jamais exportée.
+- Copie des ancrages du journal hors du serveur (`medimage.anchors.copy.path`) : à la main, « Journal d'audit ». Sans elle, les deux exemplaires et leur
   sauvegarde sont sur le disque de la VM.
 - Suppression et durée de conservation des images : rien en v1 (`docs/revue-coherence.md`, section 16).
 - Lancement de `bootstrap-postgres.sh` (root, une fois, puis à chaque changement de `roles.conf`) et de

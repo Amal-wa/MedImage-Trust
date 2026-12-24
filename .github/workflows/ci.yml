@@ -441,7 +441,8 @@ jobs:
     # servie par WildFly. Comptes de test créés par l'outil réel CreateAccount pendant le job ; secrets TOTP et codes de
     # secours lus dans sa sortie (fichier hors du dépôt, $RUNNER_TEMP), jamais affichés ni publiés en artefact.
     # Scénarios Playwright : première connexion par TOTP (totp_confirmed), rejeu TOTP, codes de secours, refus
-    # génériques, déconnexion (famille révoquée). Images Docker épinglées par empreinte (compose.yml).
+    # génériques, déconnexion (famille révoquée). Contrat de la PWA (frontend/openapi/medimage.yaml) comparé au document
+    # OpenAPI de WildFly et à chaque réponse reçue : tout écart fait échouer le job. Images Docker épinglées par empreinte (compose.yml).
     name: iam de bout en bout (WildFly, PostgreSQL, Playwright)
     needs: maven-cache
     runs-on: ubuntu-latest
@@ -476,6 +477,28 @@ jobs:
         env:
           CI: 'true'
         run: bash scripts/ci/e2e-iam/run.sh all
+
+  update-wildfly:
+    # scripts/update-wildfly.sh prod, sans réseau, avec le vrai WildFly du banc (image épinglée) : aucun réglage propre au
+    # serveur perdu ; réglage perdu : échec et retour à l'ancienne instance (scripts/ci/update-wildfly-test.sh).
+    name: mise à jour de WildFly (réglages du serveur conservés)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Pilote PostgreSQL (middleware/db/target/lib, hors ligne)
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Mise à jour réussie, puis réglage perdu
+        run: bash scripts/ci/update-wildfly-test.sh
 
   attack-bench:
     name: banc de robustesse (attribution, PSNR, faux positifs)

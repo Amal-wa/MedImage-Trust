@@ -551,7 +551,7 @@ Une seule base, `medimage`, pour api et iam : les tables d'iam portent des clés
 compte et renouveler son second facteur), puis `iam/db/migration/V11__iam_account_api.sql` (comptes à activer, codes
 d'activation, droits de `iam_account_manager` ; V7 à V10 sont à api) et `iam/db/migration/V12__iam_sessions_password_reset.sql`
 (refus immédiat, mot de passe oublié, origine d'un code), puis `iam/db/migration/V13__iam_roles_version.sql` (version des rôles ;
-V14 est à api). V11 échoue, sans rien changer, si un compte cumule
+V14 et V15 sont à api). V11 échoue, sans rien changer, si un compte cumule
 `administrateur` et un autre rôle : retirer ce cumul avant.
 Configuration commune : `middleware/db/flyway.conf` ; règles (migrations immuables, retour arrière) :
 `docs/mise-en-production.md`, section « Base de données ».

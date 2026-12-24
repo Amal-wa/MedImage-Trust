@@ -8,6 +8,7 @@ import java.security.KeyPair;
 import java.security.PublicKey;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.UnaryOperator;
 import javax.crypto.SecretKey;
 
@@ -104,6 +105,15 @@ public final class CryptoService {
      */
     public KeyPair logKeyPair(int kid) {
         return Ed25519.keyPairFromSeed(KeyDerivation.logSeed(keyProvider, kid));
+    }
+
+    /**
+     * Paire Ed25519 d'ancrage d'une seule chaîne d'audit, dérivée de la KEK de la plateforme. Une signature faite pour une
+     * chaîne n'est valide pour aucune autre. Même réserve que {@link #logKeyPair(int)}.
+     */
+    public KeyPair chainKeyPair(int kid, UUID chain) {
+        return Ed25519.keyPairFromSeed(KeyDerivation.chainSeed(keyProvider, kid, ByteBuffer.allocate(ID_BYTES)
+                .putLong(chain.getMostSignificantBits()).putLong(chain.getLeastSignificantBits()).array()));
     }
 
     // ---------------------------------------------------------------------------------------------- jeton S (K_tok)

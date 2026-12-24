@@ -168,6 +168,8 @@ export type RegleAlerte =
   | 'DEGRADED_EMISSION'
   | 'SAME_ORIGIN_ACTIVATION'
   | 'SERVICE_NOT_CONFIGURED'
+  | 'ORPHAN_FILES'
+  | 'KEY_NOT_EXPORTED'
 
 export interface Alerte {
   id: string

@@ -19,6 +19,8 @@ import javax.crypto.spec.SecretKeySpec;
  *   <tr><td>K_uid</td><td>{@code MIT-KUID-v1}</td><td>pseudonymes des UID des exports de recherche (HMAC)</td></tr>
  *   <tr><td>graine SK</td><td>{@code MIT-SIG-v1}</td><td>clé de signature Ed25519 (W)</td></tr>
  *   <tr><td>graine K_log</td><td>{@code MIT-LOG-v1}</td><td>signature Ed25519 des ancrages du journal</td></tr>
+ *   <tr><td>K_chain</td><td>{@code MIT-KCHAIN-v1}</td><td>KEK de la plateforme seulement : graines d'ancrage, une par
+ *   chaîne d'audit</td></tr>
  * </table>
  *
  * <p>Sous-clés par objet : {@code HKDF(clé parente, info = étiquette ASCII ‖ 0x00 ‖ identifiant de 16 octets)}.
@@ -32,12 +34,15 @@ final class KeyDerivation {
     static final String K_UID = "MIT-KUID-v1";
     static final String SIG_SEED = "MIT-SIG-v1";
     static final String LOG_SEED = "MIT-LOG-v1";
+    static final String K_CHAIN = "MIT-KCHAIN-v1";
     /** Sous-clé du jeton S, par émission. */
     static final String S_SUBKEY = "MIT-S-v1";
     /** Sous-clé des pseudonymes, par protocole de recherche. */
     static final String UID_SUBKEY = "MIT-UID-v1";
     /** Sous-clé d'un fichier au repos. */
     static final String FILE_SUBKEY = "MIT-FILE-v1";
+    /** Graine d'ancrage d'une chaîne d'audit, par tenant. */
+    static final String CHAIN_SEED = "MIT-CHAIN-v1";
 
     static final int KEY_BYTES = 32;
     static final int ID_BYTES = 16;
@@ -102,6 +107,16 @@ final class KeyDerivation {
 
     static byte[] logSeed(KeyProvider keys, int kid) {
         return fromKek(keys, LOG_SEED, kid);
+    }
+
+    /** Graine d'ancrage d'une chaîne : {@code HKDF(K_chain, info = "MIT-CHAIN-v1" ‖ 0x00 ‖ tenant)}. */
+    static byte[] chainSeed(KeyProvider keys, int kid, byte[] chain16) {
+        byte[] parent = fromKek(keys, K_CHAIN, kid);
+        try {
+            return Hkdf.derive(parent, null, idInfo(CHAIN_SEED, chain16), KEY_BYTES);
+        } finally {
+            java.util.Arrays.fill(parent, (byte) 0);
+        }
     }
 
     /** Sous-clé AES-256 d'un objet : {@code HKDF(parent, info = étiquette ‖ 0x00 ‖ id16)}. */

@@ -16,6 +16,7 @@ import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 @DisplayName("Fichiers chiffrés : rien en clair sur le disque, noms aléatoires, liés à leur identifiant, droits")
 class EncryptedFileStoreTest {
@@ -204,6 +206,29 @@ class EncryptedFileStoreTest {
         assertEquals(1, store.cleanTemporaries(now));
         assertTrue(Files.exists(recent));
         assertArrayEquals(DATA, store.read(crypto, 1, id));
+    }
+
+    @Test
+    @DisplayName("Parcours : fichiers complets assez vieux seulement ; temporaire, autre nom, mauvais sous-répertoire ignorés")
+    void olderThan() throws IOException {
+        EncryptedFileStore store = store(root);
+        store.olderThan(Instant.now(), ids -> fail("aucun fichier"));
+        Instant now = Instant.now();
+        UUID old = store.store(crypto, 1, DATA);
+        Path complete = files().getFirst();
+        String prefix = old.toString().substring(0, 2);
+        String misplaced = (prefix.equals("00") ? "11" : "00") + UUID.randomUUID().toString().substring(2);
+        for (String name : List.of(old.toString().replaceFirst("....$", "zzzz"), old + ".part", "notes.txt", misplaced)) {
+            Files.createFile(complete.resolveSibling(name));
+        }
+        for (Path f : files()) {
+            Files.setLastModifiedTime(f, FileTime.from(now.minusSeconds(100)));
+        }
+        store.store(crypto, 1, DATA);
+        List<UUID> seen = new ArrayList<>();
+        store.olderThan(now.minusSeconds(50), seen::addAll);
+        assertEquals(List.of(old), seen);
+        store.olderThan(now.minusSeconds(150), ids -> fail("trop récents"));
     }
 
     @Test

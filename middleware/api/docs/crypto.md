@@ -23,6 +23,7 @@ La KEK (32 octets, une par `kid`) est la **seule** clé stockée. Toutes les aut
 | graine SK | `MIT-SIG-v1` | clé de signature Ed25519 de la preuve W (et des JSON signés) |
 | K_uid | `MIT-KUID-v1` | pseudonymes des UID d'un export de recherche (puis sous-clé par protocole) |
 | graine K_log | `MIT-LOG-v1` | clé de signature Ed25519 des ancrages quotidiens du journal d'audit |
+| K_chain | `MIT-KCHAIN-v1` | KEK de la plateforme seulement : une graine d'ancrage par chaîne sans clé d'établissement (`MIT-CHAIN-v1` et tenant) |
 
 ### Format exact des dérivations
 

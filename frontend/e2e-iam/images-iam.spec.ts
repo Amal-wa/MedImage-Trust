@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test } from './observation'
 import { nav } from '../e2e/fixtures'
 import { bearer, call, dicomSynthetique, direct } from './api'
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'

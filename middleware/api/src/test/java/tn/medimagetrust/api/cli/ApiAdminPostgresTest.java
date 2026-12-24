@@ -272,6 +272,68 @@ class ApiAdminPostgresTest {
     }
 
     @Test
+    @DisplayName("Date d'export : aucune avant, une par KEK exportée, plateforme comprise ; jamais pour une KEK fausse")
+    void exportDates() throws Exception {
+        KekStore store = store("h.p12");
+        UUID tenant = ready(store, "compte-h");
+        ok(store, "platform-key-new");
+        String t = tenant.toString();
+        assertTrue(ok(store, "keys", "--tenant", t).text().contains("JAMAIS EXPORTÉE"));
+        assertTrue(ok(store, "platform-keys").text().contains("JAMAIS EXPORTÉE"));
+        String phrase = secret();
+        assertEquals(ApiAdmin.REFUSED, run(store, List.of(phrase, secret()), "key-export", "--file",
+                dir.resolve("refus.kek").toString()).code());
+        assertTrue(ok(store, "keys", "--tenant", t).text().contains("JAMAIS EXPORTÉE"), "export refusé : aucune date");
+
+        String export = dir.resolve("h.kek").toString();
+        assertEquals(ApiAdmin.DONE, run(store, List.of(phrase, phrase), "key-export", "--file", export).code());
+        assertTrue(ok(store, "keys", "--tenant", t).text().contains("dernier export le "));
+        assertTrue(ok(store, "platform-keys").text().contains("dernier export le "));
+
+        ok(store, "platform-key-new");
+        String platform = ok(store, "platform-keys").text();
+        assertTrue(Pattern.compile("kid \\d+ : retiré, KEK conforme au registre, dernier export le ").matcher(platform).find(), platform);
+        assertTrue(Pattern.compile("kid \\d+ : actif, KEK conforme au registre, JAMAIS EXPORTÉE").matcher(platform).find(), platform);
+
+        // KEK de la plateforme restaurée comme les autres sur un serveur neuf.
+        String second = dir.resolve("h2.kek").toString();
+        assertEquals(ApiAdmin.DONE, run(store, List.of(phrase, phrase), "key-export", "--file", second).code());
+        KekStore fresh = store("h3.p12");
+        refused(fresh, "platform-keys");
+        assertEquals(ApiAdmin.DONE, run(fresh, List.of(phrase), "key-restore", "--file", second).code());
+        ok(fresh, "platform-keys");
+
+        UUID other = ready(store, "compte-h2");
+        KekStore forged = store("h4.p12");
+        forged.add(Map.of(new TenantKeyProvider(api, other, store).activeKid(), AesGcm.generateKey()));
+        Run warned = run(forged, List.of(phrase, phrase), "key-export", "--file", dir.resolve("h4.kek").toString());
+        assertTrue(warned.text().contains("ATTENTION : 1 KEK"), warned.text());
+        assertTrue(ok(store, "keys", "--tenant", other.toString()).text().contains("JAMAIS EXPORTÉE"));
+    }
+
+    @Test
+    @DisplayName("Date d'export impossible à écrire : fichier retiré, refus")
+    void exportNotDated() throws Exception {
+        KekStore store = store("i.p12");
+        ready(store, "compte-i");
+        String phrase = secret();
+        Path export = dir.resolve("i.kek");
+        sql("REVOKE EXECUTE ON FUNCTION kek_exported(INTEGER[]) FROM api_admin");
+        try {
+            assertEquals(ApiAdmin.REFUSED, run(store, List.of(phrase, phrase), "key-export", "--file", export.toString()).code());
+            assertFalse(Files.exists(export));
+        } finally {
+            sql("GRANT EXECUTE ON FUNCTION kek_exported(INTEGER[]) TO api_admin");
+        }
+    }
+
+    private static void sql(String fixed) throws Exception {
+        try (Connection c = db.admin(); PreparedStatement ps = c.prepareStatement(fixed)) {
+            ps.execute();
+        }
+    }
+
+    @Test
     @DisplayName("Restauration refusée si une KEK ne correspond pas au registre des clés publiques ; rien n'est écrit")
     void restoreChecksRegistry() throws Exception {
         KekStore store = store("d.p12");
@@ -378,6 +440,7 @@ class ApiAdminPostgresTest {
             Run r = ok(store, "journal-verify");
             assertTrue(r.text().contains(tenant + " : intègre"), r.text());
             assertTrue(r.text().contains(new UUID(0, 0) + " : intègre"), "plateforme comprise");
+            assertTrue(r.text().startsWith("Alertes de la plateforme depuis 7 jours"), r.text());
             assertTrue(trail(tenant).getLast().startsWith("CHAIN_VERIFIED chain:"));
             try (Connection c = db.admin(); PreparedStatement ps = c.prepareStatement("SET session_replication_role = replica; "
                     + "UPDATE audit_log SET actor = 'u-faux' WHERE tenant_id = ? AND seq = 1")) {

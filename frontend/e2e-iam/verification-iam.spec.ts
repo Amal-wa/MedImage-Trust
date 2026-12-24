@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { expect, test, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { expect, test } from './observation'
 import { nav } from '../e2e/fixtures'
 import { bearerFrom, dicomSynthetique, direct, envoyer, importer, post, session } from './api'
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'

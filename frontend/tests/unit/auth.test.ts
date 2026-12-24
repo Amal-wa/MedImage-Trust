@@ -119,6 +119,8 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
     expect(getAccessToken()).toBeNull()
   })
 
+  const ISS = encodeURIComponent(cfg.iamOrigin)
+
   async function pendingState(): Promise<string> {
     let state = ''
     await startLogin(
@@ -133,14 +135,28 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
   it('erreur renvoyée par iam avec le bon state : refus générique, transit PKCE effacé', async () => {
     const state = await pendingState()
     const seen = recordRequests()
-    expect(await completeLogin(`?error=access_denied&state=${state}&iss=x`)).toEqual({ ok: false, reason: 'refused' })
+    expect(await completeLogin(`?error=access_denied&state=${state}&iss=${ISS}`)).toEqual({ ok: false, reason: 'refused' })
     expect(sessionStorage.length).toBe(0)
     expect(seen.filter((s) => s.url.endsWith('/oauth/token'))).toHaveLength(0)
   })
 
   it('erreur temporarily_unavailable : « service saturé »', async () => {
     const state = await pendingState()
-    expect(await completeLogin(`?error=temporarily_unavailable&state=${state}`)).toEqual({ ok: false, reason: 'busy' })
+    expect(await completeLogin(`?error=temporarily_unavailable&state=${state}&iss=${ISS}`)).toEqual({ ok: false, reason: 'busy' })
+  })
+
+  it('iss absent, faux, vide ou répété (RFC 9207) : refus avec le bon state, aucun échange de code, transit effacé', async () => {
+    const autre = encodeURIComponent('https://iam.autre.example')
+    for (const iss of ['', '&iss=', `&iss=${autre}`, `&iss=${ISS}%2F`, `&iss=${ISS}&iss=${autre}`, `&iss=${ISS}&iss=${ISS}`]) {
+      for (const reponse of ['code=abc', 'error=temporarily_unavailable']) {
+        const state = await pendingState()
+        const seen = recordRequests()
+        expect(await completeLogin(`?${reponse}&state=${state}${iss}`), iss).toEqual({ ok: false, reason: 'state' })
+        expect(seen.filter((s) => s.url.endsWith('/oauth/token'))).toHaveLength(0)
+        expect(sessionStorage.length).toBe(0)
+      }
+    }
+    expect(getAccessToken()).toBeNull()
   })
 
   it('erreur avec un autre state ou sans state : écartée (contrôle du state), transit effacé', async () => {

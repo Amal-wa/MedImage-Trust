@@ -55,4 +55,10 @@ public interface ImageRepository {
     /** Texte incrusté signalé par une personne : 1, sinon 0. L'annotation déclarée par le fichier est dans l'image. */
     @Query("select count(this) from RoniDecision where imageId = :image and reason = 'texte_incruste'")
     long burnedText(UUID image);
+
+    /** Parmi ces fichiers chiffrés, ceux qu'aucune image, copie émise ni copie reçue ne désigne, tous établissements confondus. */
+    default List<UUID> orphanFiles(List<UUID> files) {
+        return session().createNativeQuery("SELECT f FROM orphan_files(:files) AS f", UUID.class)
+                .setParameter("files", files.toArray(UUID[]::new)).getResultList();
+    }
 }

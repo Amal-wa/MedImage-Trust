@@ -8,10 +8,11 @@ import tn.medimagetrust.api.data.ApiPersistence;
 import tn.medimagetrust.api.data.AuditLogRow;
 import tn.medimagetrust.api.data.AuditRepository;
 import tn.medimagetrust.api.data.AuditRepository_;
+import tn.medimagetrust.api.data.KeyRepository;
 import tn.medimagetrust.api.data.KeyRepository_;
 import tn.medimagetrust.api.data.PostgresAuditStore;
 import tn.medimagetrust.api.keys.KekStore;
-import tn.medimagetrust.api.keys.TenantKeyProvider;
+import tn.medimagetrust.api.keys.ServiceNotConfiguredException;
 import tn.medimagetrust.audit.AlertRule;
 import tn.medimagetrust.audit.AlertSink;
 import tn.medimagetrust.audit.Anchor;
@@ -20,7 +21,6 @@ import tn.medimagetrust.audit.AnchorStore;
 import tn.medimagetrust.audit.AuditEntry;
 import tn.medimagetrust.audit.AuditEvent;
 import tn.medimagetrust.audit.AuditVerifier;
-import tn.medimagetrust.audit.CryptoLogKeyProvider;
 import tn.medimagetrust.audit.EventType;
 import tn.medimagetrust.audit.ProblemKind;
 import tn.medimagetrust.audit.Result;
@@ -28,7 +28,7 @@ import tn.medimagetrust.audit.VerificationReport;
 import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.log.Correlation;
 import tn.medimagetrust.common.log.SafeLog;
-import tn.medimagetrust.crypto.CryptoService;
+import tn.medimagetrust.common.tenant.TenantIds;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -51,7 +51,8 @@ import java.util.function.Function;
  * <p>Lecture seule : aucune méthode ne modifie ni ne supprime une entrée. Une vérification et un ancrage <b>ajoutent</b>
  * chacun une entrée, avec leur résultat.</p>
  *
- * <p>Une chaîne dont la vérification échoue n'est jamais ancrée : l'ancrage signerait la falsification.</p>
+ * <p>Une chaîne dont la vérification échoue n'est jamais ancrée : l'ancrage signerait la falsification. Toute autre chaîne
+ * l'est, celle de la plateforme comprise ({@link ChainKeys}).</p>
  */
 @ApplicationScoped
 public class JournalService {
@@ -239,9 +240,33 @@ public class JournalService {
         return anchor;
     }
 
-    /** Vrai si l'établissement a, ou a eu, une clé d'ancrage. La chaîne de la plateforme n'en a pas. */
-    public boolean anchorable(UUID tenant) {
-        return sessions().inTransaction(tenant, s -> !new KeyRepository_(s).keks().isEmpty());
+    /** Vrai si cette chaîne a une clé d'ancrage : celle de l'établissement, sinon celle de la plateforme. */
+    boolean anchorable(UUID tenant) {
+        try {
+            keys(tenant).activeKid();
+            return true;
+        } catch (ServiceNotConfiguredException e) {
+            return false;
+        }
+    }
+
+    /** Vrai si la clé active qui protège cette chaîne n'a aucun export hors ligne. */
+    boolean exportMissing(UUID tenant) {
+        return sessions().inTransaction(tenant, s -> {
+            KeyRepository keys = new KeyRepository_(s);
+            return TenantIds.PLATFORM.equals(tenant)
+                    ? keys.platformKeks().stream().anyMatch(k -> k.active() && k.exportedAt() == null)
+                    : keys.activeKek().filter(k -> k.exportedAt == null).isPresent();
+        });
+    }
+
+    /** Inscrit un fichier orphelin dans la chaîne de la plateforme ; faux s'il y est déjà. */
+    boolean orphan(UUID file) {
+        if (in(TenantIds.PLATFORM, r -> r.countOf(EventType.ORPHAN_FILE.name(), file.toString())) > 0) {
+            return false;
+        }
+        write(TenantIds.PLATFORM, EventType.ORPHAN_FILE, SYSTEM, file.toString(), Result.FAILURE);
+        return true;
     }
 
     // ---------------------------------------------------------------------------------------------- écritures
@@ -281,8 +306,8 @@ public class JournalService {
         return new PostgresAuditStore(sessions(), tenant);
     }
 
-    private CryptoLogKeyProvider keys(UUID tenant) {
-        return new CryptoLogKeyProvider(new CryptoService(new TenantKeyProvider(sessions(), tenant, keks)));
+    private ChainKeys keys(UUID tenant) {
+        return new ChainKeys(sessions(), tenant, keks);
     }
 
     private <T> T in(UUID tenant, Function<AuditRepository, T> work) {

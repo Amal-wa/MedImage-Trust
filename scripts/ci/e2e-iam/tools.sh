@@ -8,12 +8,16 @@
 #   tools.sh account <fichier> <options de CreateAccount…>
 #       compte de test créé par l'outil réel CreateAccount, dans un terminal (« script ») : mot de passe tiré ici,
 #       saisi deux fois sans écho ; sortie gardée dans /opt/medimage/e2e/<fichier>.out (600), jamais affichée ;
+#   tools.sh platform
+#       KEK de la plateforme (ancrage de sa chaîne et de celles des établissements sans clé), par ApiAdmin ;
 #   tools.sh keys <tenant> <libellé>
 #       établissement émetteur, KEK, export et contrôle par l'outil réel ApiAdmin (api), dans un terminal ; la phrase de
 #       passe de l'export est tirée ici ; aucune sortie secrète ;
 #   tools.sh exchange <tenant émetteur> <tenant destinataire> <identifiant du destinataire>
 #       par ApiAdmin : relation d'échange clinique, destinataire de l'annuaire, mode dégradé autorisé, validation de la
 #       RONI par une deuxième personne exigée chez le destinataire ;
+#   tools.sh unkeyed <tenant> <libellé>
+#       par ApiAdmin : établissement enregistré, sans clé ; sa chaîne a un événement, que la clé de la plateforme doit ancrer ;
 #   tools.sh research <tenant émetteur> <tenant du laboratoire> <identifiant du chercheur> <identifiant du clinicien>
 #       par ApiAdmin : relation d'échange de recherche, laboratoire de l'annuaire, protocole qui autorise le jeton,
 #       habilitations du clinicien (export de recherche, extraction du lien) ;
@@ -62,7 +66,8 @@ api_admin() {
         command+=" '${arg}'"
     done
     command+=" --jdbc-url ${URL} --db-user medimage_admin --db-password-file ${MIT_IAM_DIR}/db-admin.pass"
-    { sleep 4; if [[ -n "$typed" ]]; then cat "$typed"; sleep 1; cat "$typed"; fi; } \
+    # Saisie différée, seulement s'il y en a une : l'écho du terminal est coupé avant.
+    { if [[ -n "$typed" ]]; then sleep 4; cat "$typed"; sleep 1; cat "$typed"; fi; } \
         | (umask 077 && script -qefc "$command" /dev/null > "$out") || status=$?
     (( status == 0 )) || { tail -n 5 "$out" >&2; die "ApiAdmin $1 : code ${status}"; }
 }
@@ -103,6 +108,11 @@ case "${1:-}" in
         grep -q '^otpauth://\|  otpauth://' "${E2E_DIR}/${name}.out" || die "CreateAccount : aucune URI otpauth"
         log "OK : compte de test « ${name} » créé par CreateAccount"
         ;;
+    platform)
+        api_admin "" platform-key-new
+        api_admin "" platform-keys
+        log "OK : KEK de la plateforme créée et contrôlée (ApiAdmin)"
+        ;;
     keys)
         tenant="${2:?tenant}"
         [[ "$tenant" =~ ^[0-9a-f-]{36}$ ]] || die "tenant refusé"
@@ -128,6 +138,10 @@ case "${1:-}" in
         api_admin "" policy --tenant "$from" --degraded on
         api_admin "" second-person --tenant "$to" --active on
         log "OK : relation d'échange, destinataire et politiques (ApiAdmin)"
+        ;;
+    unkeyed)
+        api_admin "" issuer --tenant "${2:?tenant}" --label "${3:?libellé}"
+        log "OK : établissement sans clé enregistré (ApiAdmin)"
         ;;
     research)
         from="${2:?tenant émetteur}" to="${3:?tenant du laboratoire}" login="${4:?identifiant}" clinician="${5:?identifiant}"
@@ -164,6 +178,6 @@ case "${1:-}" in
         printf '}\n'
         ;;
     *)
-        die "usage : $0 <migrate|account|keys|exchange|research|journal|secrets>"
+        die "usage : $0 <migrate|account|platform|keys|exchange|research|journal|secrets>"
         ;;
 esac

@@ -1,7 +1,8 @@
 # Schéma des données métier d'api
 
 Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql`,
-`V10__api_unmarked_copies_analysis.sql` et `V14__api_admin_keys_audit.sql`. Tests SQL : `db/test/003` à `006`.
+`V10__api_unmarked_copies_analysis.sql`, `V14__api_admin_keys_audit.sql` et `V15__api_platform_key_orphans_exports.sql`. Tests SQL :
+`db/test/003` à `007`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
@@ -21,6 +22,7 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | `tenant_policy` | émission dégradée autorisée, texte incrusté autorisé sans marque, copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout | outil, `tenant_policy_set` |
 | `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil, `kek_activate` |
 | `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil, `kek_activate`, `signing_key_revoke` |
+| `platform_kek` | KEK de la plateforme : kid, clé publique d'ancrage, active ou retirée, date du dernier export ; jamais un octet de clé | outil |
 | `kek_reservation` | numéro de clé réservé avant la création de la clé ; limite de 5 par 24 heures | `kek_reserve` |
 | `image` | image importée : empreinte, dimensions, état, fichier chiffré et son kid, masque RONI proposé | api |
 | `roni_decision` | une décision par image, liée à l'empreinte du masque ; absence de texte incrusté attestée | api |
@@ -54,6 +56,16 @@ Aucun droit de lecture directe sur les clés d'un autre établissement.
 
 Création d'une clé, en trois temps : réserver, écrire la KEK dans le magasin, activer. Un arrêt au milieu laisse au pire une KEK inutilisée
 dans le magasin : jamais un kid actif sans KEK.
+
+## Clé de la plateforme, exports, orphelins (V15)
+
+| Fonction | Effet | Réservée à |
+|---|---|---|
+| `kek_exported(kid…)` | date l'export de ces kid, établissements et plateforme ; un kid inconnu ou répété : tout est refusé | `api_admin` |
+| `orphan_files(fichiers…)` | parmi ces fichiers, ceux qu'aucune image, émission ni réception ne désigne, tous établissements confondus | `api_app` |
+
+`orphan_files` appartient à `platform_owner`, qui ne lit que la colonne `file_id` de ces trois tables. La base refuse un kid commun à la
+plateforme et à un établissement, une deuxième clé active, le retour d'une clé retirée et toute suppression.
 
 `audit_chain_tenants()` rend la liste des chaînes pour les contrôles quotidiens : des identifiants, rien d'autre.
 

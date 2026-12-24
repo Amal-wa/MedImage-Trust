@@ -82,6 +82,40 @@ public interface KeyRepository {
                 .setParameter("actor", actor).setParameter("corr", corr).getSingleResult();
     }
 
+    /**
+     * KEK de la plateforme.
+     *
+     * @param publicKey  clé d'ancrage de la chaîne de la plateforme
+     * @param exportedAt dernier export hors ligne ; {@code null} : jamais exportée
+     */
+    record PlatformKek(int kid, String status, byte[] publicKey, Instant exportedAt) {
+        public boolean active() {
+            return "active".equals(status);
+        }
+    }
+
+    /** Toutes les KEK de la plateforme, actives ou retirées. */
+    default List<PlatformKek> platformKeks() {
+        return session().createNativeQuery("SELECT kid, status, public_key, exported_at FROM platform_kek ORDER BY kid",
+                        PlatformKek.class)
+                .addScalar("kid", Integer.class).addScalar("status", String.class).addScalar("public_key", byte[].class)
+                .addScalar("exported_at", Instant.class).getResultList();
+    }
+
+    /** Remplace la KEK active de la plateforme (outil d'administration, session de la plateforme). */
+    default void replacePlatformKek(int kid, byte[] publicKey) {
+        session().createNativeMutationQuery("UPDATE platform_kek SET status = 'retired', retired_at = now() "
+                + "WHERE status = 'active'").executeUpdate();
+        session().createNativeMutationQuery("INSERT INTO platform_kek (kid, public_key) VALUES (:kid, :key)")
+                .setParameter("kid", kid).setParameter("key", publicKey).executeUpdate();
+    }
+
+    /** Date l'export de ces kid, tous établissements et plateforme ; un seul kid inconnu : tout est refusé. */
+    default void exported(Integer[] kids) {
+        session().createNativeQuery("SELECT kek_exported(:kids)", Integer.class).setParameter("kids", kids)
+                .getSingleResult();
+    }
+
     default int nextIssuerId() {
         return nextValue("tenant_issuer_seq");
     }

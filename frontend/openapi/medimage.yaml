@@ -29,8 +29,8 @@ info:
     `Access-Control-Expose-Headers` contient `retry-after`, `x-correlation-id` et `www-authenticate`.
 
     Points d'iam utilisés par la PWA (implémentés dans middleware/iam, rappelés ici pour mémoire, hôte iam) :
-    `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri avec `code`, ou avec
-    `error`, `state` et `iss` en cas de refus), `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token
+    `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri avec `code`, ou
+    `error` en cas de refus, et toujours `state` et `iss`, que la PWA vérifie : RFC 9207), `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token
     par cookie `__Host-mit-refresh`), `POST /oauth/revoke` (jeton présenté et cookie de rafraîchissement),
     `POST /reauth`. Les comptes (`/admin/comptes…`) et l'activation (`/activation/…`) sont décrits plus bas avec leur propre
     serveur : ils sont servis par l'hôte iam, pas par l'hôte api. Le champ `password` porte le mot de passe tel que saisi, dans le corps du POST, sous TLS (SEC02).
@@ -43,6 +43,20 @@ servers:
         default: medimage.localhost
 security:
   - bearer: []
+# Opérations servies par WildFly et absentes de `paths`. La CI refuse toute autre opération servie sans être décrite, et toute
+# ligne d'ici qui n'est plus servie (frontend/e2e-iam/contrat.ts).
+x-hors-contrat:
+  - { operation: iam POST /oauth/authorize, raison: contrat à part (frontend/contract/iam-authorize.json) }
+  - { operation: iam POST /oauth/token, raison: OAuth 2.1 (middleware/iam/docs/iam.md) }
+  - { operation: iam POST /oauth/revoke, raison: OAuth 2.1 (middleware/iam/docs/iam.md) }
+  - { operation: iam POST /reauth, raison: protocole d'iam (middleware/iam/docs/iam.md) }
+  - { operation: iam POST /logout, raison: 'non utilisé par la PWA, qui appelle /oauth/revoke' }
+  - { operation: iam POST /mfa/enroll, raison: non utilisé par la PWA }
+  - { operation: iam POST /mfa/confirm, raison: non utilisé par la PWA }
+  - { operation: iam GET /health, raison: supervision du déploiement }
+  - { operation: iam GET /.well-known/jwks.json, raison: lu par api }
+  - { operation: iam GET /.well-known/oauth-authorization-server, raison: métadonnées RFC 8414 }
+  - { operation: api GET /whoami, raison: contrôle de déploiement }
 tags:
   - name: santé
   - name: images
@@ -1524,7 +1538,7 @@ components:
     RegleAlerte:
       type: string
       enum: [A1, A1B, A2, A3, A4, A5, A6, A7, ANCHOR_FAILURE, VERIFICATION_STALE, DEGRADED_EMISSION,
-             SAME_ORIGIN_ACTIVATION, SERVICE_NOT_CONFIGURED]
+             SAME_ORIGIN_ACTIVATION, SERVICE_NOT_CONFIGURED, ORPHAN_FILES, KEY_NOT_EXPORTED]
     Alerte:
       type: object
       required: [id, regle, horodatage, gravite]
