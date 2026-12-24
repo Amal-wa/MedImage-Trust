@@ -6,6 +6,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import jakarta.persistence.EntityManagerFactory;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
@@ -13,6 +14,7 @@ import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.IamComponents;
+import tn.medimagetrust.iam.account.Activation;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
 import tn.medimagetrust.iam.mfa.Totp;
@@ -521,15 +523,243 @@ class PostgresRepositoriesTest {
                 assertArrayEquals(AuditChainFormat.genesis(tenantB), b.getBytes(9), "genèse propre au tenant B");
             }
         }
-        RepositoryAuditSink noRights = new RepositoryAuditSink(() -> revocationUnitWithAudit(db.user("api")));
+        RepositoryAuditSink noRights = new RepositoryAuditSink(() -> unitWithoutAuditRights(db.user("aucun")));
         assertThrows(IllegalStateException.class, () -> noRights.record(new AuditEvent(tenantA,
                 AuditEventType.LOGIN_SUCCESS, now(), "none", "u-1", null, AuditOutcome.SUCCESS, "x")),
                 "écriture refusée : exception, jamais silence");
     }
 
-    /** Fabrique de l'unité iam (entité d'audit comprise) sur le compte d'api, qui n'a aucun droit sur audit_log. */
-    private static EntityManagerFactory revocationUnitWithAudit(String user) {
+    /** Fabrique de l'unité iam (entité d'audit comprise) sur un compte sans aucun rôle, donc sans droit sur audit_log. */
+    private static EntityManagerFactory unitWithoutAuditRights(String user) {
         return IamPersistence.open(db.jdbcUrl(), user, db.password(), Map.of());
+    }
+
+    /** Requête constante refusée (42501) à la connexion de WildFly, telle quelle ou réduite à l'un de ses rôles ; valeurs liées. */
+    private static void refusedToWildFly(String role, String sql, Object... values) {
+        java.sql.SQLException e = assertThrows(java.sql.SQLException.class, () -> {
+            try (Connection c = java.sql.DriverManager.getConnection(db.jdbcUrl(), db.user("iam"), db.password())) {
+                try (PreparedStatement set = c.prepareStatement("SELECT set_config('medimage.tenant_id', ?, false)")) {
+                    set.setString(1, tenantA.toString());
+                    set.execute();
+                }
+                if (role != null) {
+                    PostgresSupport.setRole(c, role);
+                }
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    for (int i = 0; i < values.length; i++) {
+                        ps.setObject(i + 1, values[i]);
+                    }
+                    ps.execute();
+                }
+            }
+        }, sql);
+        assertEquals("42501", e.getSQLState(), sql);
+    }
+
+    private static Activation activation(UUID account, UUID by, Activation.Purpose purpose, Instant at) {
+        return new Activation(UUID.randomUUID(), account, purpose, PHC, by, at, at.plus(Activation.VALIDITY),
+                "0123456789abcdef");
+    }
+
+    @Test
+    @DisplayName("Comptes par l'API (V11) : compte à activer, code unique, activation, réinitialisation, liste cloisonnée")
+    void accountApiLifecycle() {
+        UUID by = newAccount("v11-emetteur");
+        UUID id = UUID.randomUUID();
+        Instant t = now();
+        Activation first = activation(id, by, Activation.Purpose.CREATION, t);
+        assertTrue(iam.createPendingAccount(tenantA, "v11-cible", List.of("clinicien", "specialiste"), "H1", first));
+        assertFalse(iam.createPendingAccount(tenantA, "v11-cible", List.of("clinicien"), "H1",
+                activation(UUID.randomUUID(), by, Activation.Purpose.CREATION, t)), "identifiant pris");
+        Account pending = iam.findAccount(tenantA, id).orElseThrow();
+        assertFalse(pending.activated());
+        assertEquals(List.of("clinicien", "specialiste"), pending.roles());
+        assertEquals(List.of(first), iam.openActivations(tenantA, List.of(id, by)));
+        assertEquals(List.of(), iam.openActivations(tenantB, List.of(id)), "autre tenant");
+        assertFalse(iam.issueActivation(tenantA, activation(id, by, Activation.Purpose.SECOND_FACTOR, t),
+                        IamStore.Reset.SECOND_FACTOR),
+                "jamais activé : aucune réinitialisation");
+
+        byte[] sealed = new byte[48];
+        sealed[0] = 3;
+        iam.setPendingTotp(tenantA, id, sealed);
+        assertFalse(iam.activatePendingTotp(tenantA, id, sealed, sealed, 5), "enrôlement par session impossible");
+        assertFalse(iam.completeActivation(tenantA, first, new byte[48], 5, PHC, List.of(PHC), t), "attente changée");
+        assertFalse(iam.completeActivation(tenantA, first, sealed, 5, PHC, List.of(PHC), first.expiresAt()), "échu");
+        assertFalse(iam.completeActivation(tenantB, first, sealed, 5, PHC, List.of(PHC), t), "autre tenant");
+        assertFalse(iam.findAccount(tenantA, id).orElseThrow().activated(), "rien n'est changé par un refus");
+        assertTrue(iam.completeActivation(tenantA, first, sealed, 5, PHC, List.of(PHC, PHC), t));
+        assertFalse(iam.completeActivation(tenantA, first, sealed, 5, PHC, List.of(PHC), t), "usage unique");
+        Account active = iam.findAccount(tenantA, id).orElseThrow();
+        assertTrue(active.activated() && active.totpConfirmed());
+        assertEquals(5, active.totpLastStep());
+        assertEquals(2, iam.unusedRecoveryCodes(tenantA, id).size());
+
+        Instant reset = t.plusSeconds(60);
+        Activation second = activation(id, by, Activation.Purpose.SECOND_FACTOR, reset);
+        assertTrue(iam.issueActivation(tenantA, second, IamStore.Reset.SECOND_FACTOR));
+        Account cleared = iam.findAccount(tenantA, id).orElseThrow();
+        assertFalse(cleared.activated() || cleared.totpConfirmed());
+        assertEquals(PHC, cleared.passwordPhc(), "mot de passe gardé");
+        assertEquals(reset, cleared.sessionsFrom());
+        assertTrue(iam.unusedRecoveryCodes(tenantA, id).isEmpty());
+        Activation third = activation(id, by, Activation.Purpose.SECOND_FACTOR, reset);
+        assertTrue(iam.issueActivation(tenantA, third, IamStore.Reset.NONE));
+        assertEquals(List.of(third), iam.openActivations(tenantA, List.of(id)), "l'ancien code est fermé");
+
+        assertTrue(iam.updateAccess(cleared, List.of("chercheur"), true, reset));
+        assertFalse(iam.updateAccess(cleared, List.of("clinicien"), false, reset), "état lu périmé");
+        assertFalse(iam.issueActivation(tenantA, activation(id, by, Activation.Purpose.SECOND_FACTOR, reset),
+                        IamStore.Reset.NONE),
+                "désactivé");
+        admin.createAccount(new Account(tenantA, UUID.randomUUID(), "v11-robot", PHC, new byte[48], false, null, 0,
+                List.of("service"), "H1", ThrottlePolicy.State.CLEAR));
+        List<String> logins = new ArrayList<>();
+        String after = "";
+        for (List<Account> page = iam.listAccounts(tenantA, after, 2); !page.isEmpty();
+                page = iam.listAccounts(tenantA, after, 2)) {
+            page.forEach(a -> logins.add(a.login()));
+            after = logins.getLast();
+        }
+        assertTrue(logins.containsAll(List.of("v11-cible", "v11-emetteur")));
+        assertFalse(logins.contains("v11-robot"), "compte de service absent de la liste");
+        assertEquals(logins.stream().distinct().count(), logins.size(), "aucun doublon entre les pages");
+        assertTrue(iam.listAccounts(tenantB, "", 100).stream().noneMatch(a -> a.login().startsWith("v11-")));
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> admin.createPendingAccount(tenantA, "v11-outil",
+                List.of("clinicien"), "H1", activation(UUID.randomUUID(), by, Activation.Purpose.CREATION, t)),
+                "iam_admin n'émet pas de code");
+    }
+
+    @Test
+    @DisplayName("État des sessions (V12) : api voit la désactivation dès la transaction finie ; ni compte inconnu, ni autre "
+            + "tenant ; base injoignable ou droit absent : fermée ; api ne lit rien d'autre du compte")
+    void sessionState() {
+        RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
+        UUID id = newAccount("v12-sessions");
+        String sub = id.toString();
+        Instant opened = now().minusSeconds(60);
+        assertFalse(reader.isSessionClosed(tenantA, sub, opened, 1));
+        assertTrue(reader.isSessionClosed(tenantB, sub, opened, 1), "autre tenant");
+        assertTrue(reader.isSessionClosed(tenantA, UUID.randomUUID().toString(), opened, 1), "compte inconnu");
+        assertTrue(reader.isSessionClosed(tenantA, "pas-un-uuid", opened, 1));
+
+        Account a = iam.findAccount(tenantA, id).orElseThrow();
+        Instant closing = now();
+        assertTrue(iam.updateAccess(a, a.roles(), true, closing));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "désactivé");
+        assertTrue(reader.isSessionClosed(tenantA, sub, closing.plusSeconds(1), 1), "désactivé, quelle que soit la session");
+        a = iam.findAccount(tenantA, id).orElseThrow();
+        assertTrue(iam.updateAccess(a, a.roles(), false, now()));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "réactivé : ancienne session fermée");
+        assertFalse(reader.isSessionClosed(tenantA, sub, closing, 1), "réactivé : nouvelle session");
+        for (String column : List.of("login", "roles", "etab", "password_phc", "totp_secret_enc")) {
+            java.sql.SQLException e = assertThrows(java.sql.SQLException.class, () -> {
+                try (Connection c = db.admin(); java.sql.Statement st = c.createStatement()) {
+                    st.execute("SET ROLE revocation_reader");
+                    st.execute("SELECT " + column + " FROM account");
+                }
+            }, column);
+            assertEquals("42501", e.getSQLState(), column);
+        }
+        assertTrue(new RepositoryTokenRevocationList(() -> {
+            throw new IllegalStateException("base injoignable");
+        }).isSessionClosed(tenantA, sub, closing, 1), "échec fermé");
+    }
+
+    @Test
+    @DisplayName("Version des rôles (V13) : +1 à chaque changement, jamais choisie par l'appelant ; api refuse aussitôt un jeton de "
+            + "l'ancienne version, même si le rôle retiré revient")
+    void rolesVersion() throws Exception {
+        RepositoryTokenRevocationList reader = new RepositoryTokenRevocationList(() -> apiUnit);
+        UUID id = newAccount("v13-roles");
+        String sub = id.toString();
+        Instant opened = now().minusSeconds(60);
+        Account a = iam.findAccount(tenantA, id).orElseThrow();
+        assertEquals(1, a.rolesVersion());
+        assertFalse(reader.isSessionClosed(tenantA, sub, opened, 1));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, null), "version absente");
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 2), "version jamais émise");
+
+        assertTrue(iam.updateAccess(a, List.of("chercheur"), false, now()));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "ancien jeton");
+        assertFalse(reader.isSessionClosed(tenantA, sub, opened, 2), "même session, nouveaux rôles");
+        a = iam.findAccount(tenantA, id).orElseThrow();
+        assertEquals(2, a.rolesVersion());
+        assertTrue(iam.updateAccess(a, List.of("clinicien"), false, now()));
+        assertTrue(reader.isSessionClosed(tenantA, sub, opened, 1), "rôle rendu : l'ancien jeton reste refusé");
+        a = iam.findAccount(tenantA, id).orElseThrow();
+        assertEquals(3, a.rolesVersion());
+        assertTrue(iam.updateAccess(a, a.roles(), false, now()));
+        assertEquals(3, iam.findAccount(tenantA, id).orElseThrow().rolesVersion(), "mêmes rôles : version gardée");
+    }
+
+    @Test
+    @DisplayName("Mot de passe oublié (V12) : même compte et même historique ; mot de passe et second facteur retirés par la seule "
+            + "fonction dédiée ; WildFly n'écrit jamais un mot de passe par iam_account_manager")
+    void forgottenPassword() throws Exception {
+        UUID by = newAccount("v12-emetteur");
+        UUID id = newAccount("v12-oubli");
+        iam.replaceRecoveryCodes(tenantA, id, List.of(PHC, PHC), now());
+        Account before = iam.findAccount(tenantA, id).orElseThrow();
+        Instant t = now();
+        assertFalse(iam.issueActivation(tenantB, activation(id, by, Activation.Purpose.PASSWORD, t), IamStore.Reset.PASSWORD),
+                "autre tenant");
+        Activation forgotten = activation(id, by, Activation.Purpose.PASSWORD, t);
+        assertTrue(iam.issueActivation(tenantA, forgotten, IamStore.Reset.PASSWORD));
+        Account after = iam.findAccount(tenantA, id).orElseThrow();
+        assertEquals(null, after.passwordPhc());
+        assertFalse(after.activated() || after.totpConfirmed());
+        assertEquals(t, after.sessionsFrom());
+        assertEquals(List.of(before.login(), before.roles(), before.etab()), List.of(after.login(), after.roles(), after.etab()));
+        assertTrue(iam.unusedRecoveryCodes(tenantA, id).isEmpty());
+        assertEquals(List.of(forgotten), iam.openActivations(tenantA, List.of(id)), "origine et usage relus");
+        assertFalse(iam.issueActivation(tenantA, activation(id, by, Activation.Purpose.PASSWORD, t), IamStore.Reset.PASSWORD),
+                "déjà retiré : le code se renouvelle");
+
+        byte[] sealed = new byte[48];
+        sealed[0] = 9;
+        iam.setPendingTotp(tenantA, id, sealed);
+        assertTrue(iam.completeActivation(tenantA, forgotten, sealed, 50, PHC, List.of(PHC), t));
+        Account renewed = iam.findAccount(tenantA, id).orElseThrow();
+        assertTrue(renewed.activated());
+        assertFalse(renewed.allowsSession(t.minusSeconds(1)), "session d'avant");
+        try (Connection c = db.admin(); PreparedStatement ps = c.prepareStatement(
+                "SELECT count(*) FROM recovery_code WHERE account_id = ?")) {
+            ps.setObject(1, id);
+            assertEquals(3, count(ps), "anciens codes gardés, inutilisables");
+        }
+        assertTrue(iam.setDisabled(tenantA, id, true, now()));
+        assertFalse(iam.issueActivation(tenantA, activation(id, by, Activation.Purpose.PASSWORD, t), IamStore.Reset.PASSWORD),
+                "désactivé");
+        refusedToWildFly("iam_account_manager", "UPDATE account SET password_phc = NULL");
+        refusedToWildFly("iam_account_manager", "UPDATE account SET password_phc = ?", PHC);
+        refusedToWildFly("iam_app", "SELECT iam_forget_password(?)", id);
+        assertThrows(RepositoryIamStore.IamStoreException.class, () -> admin.issueActivation(tenantA,
+                activation(by, id, Activation.Purpose.PASSWORD, t), IamStore.Reset.PASSWORD), "iam_admin n'émet pas de code");
+    }
+
+    @Test
+    @DisplayName("Un code d'activation présenté huit fois en même temps ne sert qu'une fois")
+    void activationIsSingleUseUnderConcurrency() throws Exception {
+        UUID by = newAccount("v11-emetteur-2");
+        UUID id = UUID.randomUUID();
+        Instant t = now();
+        Activation a = activation(id, by, Activation.Purpose.CREATION, t);
+        assertTrue(iam.createPendingAccount(tenantA, "v11-course", List.of("clinicien"), "H1", a));
+        byte[] sealed = new byte[48];
+        iam.setPendingTotp(tenantA, id, sealed);
+        List<Callable<Boolean>> tasks = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            tasks.add(() -> iam.completeActivation(tenantA, a, sealed, 7, PHC, List.of(PHC), t));
+        }
+        int won = 0;
+        try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+            for (Future<Boolean> r : pool.invokeAll(tasks)) {
+                won += r.get() ? 1 : 0;
+            }
+        }
+        assertEquals(1, won);
+        assertEquals(1, iam.unusedRecoveryCodes(tenantA, id).size());
     }
 
     @Test
@@ -543,7 +773,7 @@ class PostgresRepositoriesTest {
                 new tn.medimagetrust.iam.audit.data.RepositoryAuditSink(() -> adminUnit);
         tn.medimagetrust.iam.cli.AccountAdminAccess.disable(admin, audit, tenantA, "it-admin-cible");
         assertTrue(iam.findAccount(tenantA, id).orElseThrow().disabled(), "désactivé, vu par iam");
-        assertTrue(admin.setDisabled(tenantA, id, false));
+        assertTrue(admin.setDisabled(tenantA, id, false, now()));
         assertFalse(iam.findAccount(tenantA, id).orElseThrow().disabled(), "réactivé");
         // Nouveau second facteur : secret neuf non confirmé, anciens codes invalidés, nouveaux codes.
         assertTrue(iam.confirmTotp(tenantA, id, 10));
@@ -558,8 +788,17 @@ class PostgresRepositoriesTest {
         // Droits limités : iam_admin ne touche pas au mot de passe ; iam_app ne désactive pas.
         assertThrows(RepositoryIamStore.IamStoreException.class, () -> admin.updatePassword(tenantA, id, PHC),
                 "iam_admin sans UPDATE sur password_phc");
-        assertThrows(RepositoryIamStore.IamStoreException.class, () -> iam.setDisabled(tenantA, id, true),
-                "iam_app sans UPDATE sur disabled");
-        assertFalse(admin.setDisabled(tenantB, id, true), "autre tenant : compte invisible (sécurité au niveau des lignes)");
+        // La connexion de WildFly désactive un compte par le seul rôle iam_account_manager (V11), jamais par iam_app ;
+        // elle ne change ni l'unité, ni l'identifiant, et ne crée pas de compte avec un mot de passe.
+        refusedToWildFly("iam_app", "UPDATE account SET disabled = true");
+        refusedToWildFly("iam_app", "UPDATE account SET roles = '{administrateur}'");
+        refusedToWildFly(null, "UPDATE account SET etab = 'H9'");
+        refusedToWildFly(null, "UPDATE account SET login = 'autre-nom'");
+        refusedToWildFly(null, "DELETE FROM account");
+        refusedToWildFly(null, "INSERT INTO account (id, tenant_id, login, password_phc, roles, etab) VALUES "
+                + "(gen_random_uuid(), ?, 'it-avec-mdp', ?, '{clinicien}', 'H1')", tenantA, PHC);
+        assertTrue(iam.setDisabled(tenantA, id, true, now()));
+        assertTrue(iam.setDisabled(tenantA, id, false, now()));
+        assertFalse(admin.setDisabled(tenantB, id, true, now()), "autre tenant : compte invisible (sécurité au niveau des lignes)");
     }
 }

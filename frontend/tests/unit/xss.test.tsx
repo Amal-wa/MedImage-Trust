@@ -13,11 +13,11 @@ function files(dir: string): string[] {
 }
 
 describe('T-SEC-W01 T-SEC-D02 valeurs DICOM affichées comme texte, jamais comme HTML', () => {
-  it('description d’examen « <script>alert(1)</script> » affichée littéralement, sans exécution', async () => {
+  it('émetteur « <script>alert(1)</script> » affichés littéralement, sans exécution', async () => {
     const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
-    await loginAs('clinicien')
-    const { container } = renderAt('/images')
-    const cells = await screen.findAllByTestId('libelle')
+    await loginAs('specialiste')
+    const { container } = renderAt('/reception')
+    const cells = await screen.findAllByTestId('emetteur')
     expect(cells.map((c) => c.textContent)).toContain(XSS_LABEL)
     expect(container.querySelector('script')).toBeNull()
     expect(alert).not.toHaveBeenCalled()

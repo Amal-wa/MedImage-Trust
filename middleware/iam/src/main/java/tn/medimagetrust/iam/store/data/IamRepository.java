@@ -72,11 +72,12 @@ public interface IamRepository {
             + "and totpSecretEnc is not null and totpLastStep < :step")
     int confirmTotp(UUID id, long step);
 
+    /** Un compte dont le second facteur a été retiré n'enrôle que par un code d'activation, jamais par une session. */
     @Query("update Account set totpPendingEnc = :sealed where id = :id")
     int setPendingTotp(UUID id, byte[] sealed);
 
     @Query("update Account set totpSecretEnc = :active, totpPendingEnc = null, totpConfirmed = true, "
-            + "totpLastStep = :step where id = :id and totpPendingEnc = :expected")
+            + "totpLastStep = :step where id = :id and totpPendingEnc = :expected and totpSecretEnc is not null")
     int activatePendingTotp(UUID id, byte[] expected, byte[] active, long step);
 
     @Query("update Account set disabled = :disabled where id = :id")
@@ -85,6 +86,67 @@ public interface IamRepository {
     /** Nouveau secret TOTP en attente de confirmation (première connexion) ; enrôlement en cours abandonné. */
     @Query("update Account set totpSecretEnc = :sealed, totpConfirmed = false, totpPendingEnc = null where id = :id")
     int resetSecondFactor(UUID id, byte[] sealed);
+
+    @Query("update Account set sessionsFrom = :now where id = :id")
+    int closeSessions(UUID id, Instant now);
+
+    // ----------------------------------------------------------------- comptes gérés par l'API, activation
+
+    /** Page de comptes, par identifiant ; les comptes de service ne se gèrent pas ici. {@code function} : WildFly refuse toute fonction hors norme. */
+    default List<AccountEntity> accountsAfter(String login, int limit) {
+        return session().createSelectionQuery("select a from Account a where a.login > :login "
+                        + "and concat(',', function('array_to_string', a.roles, ','), ',') not like '%,service,%' "
+                        + "order by a.login", AccountEntity.class)
+                .setParameter("login", login)
+                .setMaxResults(limit)
+                .getResultList();
+    }
+
+    /**
+     * Compte sans mot de passe, par ses seules colonnes ouvertes à {@code iam_account_manager} ; 0 si l'identifiant est pris.
+     */
+    default int insertPending(UUID tenant, UUID id, String login, String[] roles, String etab) {
+        return session().createNativeMutationQuery("INSERT INTO account (id, tenant_id, login, roles, etab) "
+                        + "VALUES (:id, :tenant, :login, string_to_array(:roles, ','), :etab) "
+                        + "ON CONFLICT (tenant_id, login) DO NOTHING")
+                .setParameter("id", id)
+                .setParameter("tenant", tenant)
+                .setParameter("login", login)
+                .setParameter("roles", String.join(",", roles))
+                .setParameter("etab", etab)
+                .executeUpdate();
+    }
+
+    @Query("update Account set roles = :roles, disabled = :disabled where id = :id")
+    int setAccess(UUID id, String[] roles, boolean disabled);
+
+    @Query("update Account set totpSecretEnc = null, totpConfirmed = false, totpPendingEnc = null where id = :id")
+    int removeSecondFactor(UUID id);
+
+    /**
+     * Mot de passe et second facteur retirés par la fonction {@code iam_forget_password} (SECURITY DEFINER) :
+     * {@code iam_account_manager} n'a aucun droit d'écrire un mot de passe.
+     */
+    default boolean forgetPassword(UUID id) {
+        return session().createNativeQuery("SELECT iam_forget_password(:id)", Boolean.class).setParameter("id", id)
+                .getSingleResult();
+    }
+
+    @Query("update Account set totpSecretEnc = :active, totpPendingEnc = null, totpConfirmed = true, "
+            + "totpLastStep = :step, passwordPhc = :phc where id = :id")
+    int activate(UUID id, byte[] active, long step, String phc);
+
+    @Insert
+    void insert(AccountActivationEntity activation);
+
+    @Query("from AccountActivation where accountId in :accounts and closedAt is null")
+    List<AccountActivationEntity> openActivations(List<UUID> accounts);
+
+    @Query("update AccountActivation set closedAt = :now where accountId = :account and closedAt is null")
+    int closeActivations(UUID account, Instant now);
+
+    @Query("update AccountActivation set closedAt = :now where id = :id and closedAt is null and expiresAt > :now")
+    int useActivation(UUID id, Instant now);
 
     // ----------------------------------------------------------------- codes de secours
 

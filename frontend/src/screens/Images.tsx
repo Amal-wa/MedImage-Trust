@@ -1,28 +1,25 @@
 import { Link } from 'react-router'
-import type { Image } from '../api/types'
 import { hasRole, useSession } from '../auth/useSession'
-import { ErrorNotice } from '../ui/ErrorNotice'
-import { ETAT_IMAGE, MOTIF_NON_MARQUABLE, formatDate } from '../ui/libelles'
-import { Notice } from '../ui/Notice'
-import { useApi } from '../ui/useApi'
+import { ETAT_IMAGE, MOTIF_NON_MARQUABLE, formatDate, imageCourte } from '../ui/libelles'
+import { MorePages } from '../ui/MorePages'
+import { usePages } from '../ui/usePages'
+import { imagesOf } from './ImageSelect'
 
 /** Images de l'établissement : état, statut « non marquable » affiché tel quel (RM05), accès à la validation. */
 export function Images() {
-  const { state } = useApi<Image[]>('/images')
+  const pages = usePages('/images', imagesOf)
   const session = useSession()
   const clinicien = hasRole(session, ['clinicien'])
   return (
     <section aria-labelledby="images">
       <h1 id="images">Images de l’établissement</h1>
-      {state.status === 'loading' && <Notice kind="operation">Chargement…</Notice>}
-      {state.status === 'error' && <ErrorNotice error={state.error} />}
-      {state.status === 'ok' && state.data.length === 0 && <p>Aucune image.</p>}
-      {state.status === 'ok' && state.data.length > 0 && (
+      {!pages.loading && pages.error === null && pages.rows.length === 0 && <p>Aucune image.</p>}
+      {pages.rows.length > 0 && (
         <table>
           <caption>Images archivées</caption>
           <thead>
             <tr>
-              <th scope="col">Description</th>
+              <th scope="col">Image</th>
               <th scope="col">Modalité</th>
               <th scope="col">Dimensions</th>
               <th scope="col">Importée le</th>
@@ -31,9 +28,9 @@ export function Images() {
             </tr>
           </thead>
           <tbody>
-            {state.data.map((img) => (
+            {pages.rows.map((img) => (
               <tr key={img.id}>
-                <td data-testid="libelle">{img.libelle ?? '—'}</td>
+                <td data-testid="image-id">{imageCourte(img)}</td>
                 <td>{img.modalite}</td>
                 <td>
                   {img.colonnes} × {img.lignes}
@@ -57,6 +54,7 @@ export function Images() {
           </tbody>
         </table>
       )}
+      <MorePages pages={pages} label="Afficher plus d’images" />
     </section>
   )
 }

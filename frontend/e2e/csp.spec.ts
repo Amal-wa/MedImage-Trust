@@ -28,7 +28,7 @@ test('T-SEC-W01 Trusted Types : parcours complet sans violation, sans erreur de 
   })
   await login(page, 'clinicien')
   await nav(page, 'Images et RONI')
-  await expect(page.getByTestId('libelle').first()).toBeVisible()
+  await expect(page.getByTestId('image-id').first()).toBeVisible()
   await nav(page, 'Import')
   await nav(page, 'Émission clinique')
   await page.getByRole('button', { name: 'Se déconnecter' }).click()
@@ -38,7 +38,7 @@ test('T-SEC-W01 Trusted Types : parcours complet sans violation, sans erreur de 
   expect(failed).toEqual(['POST /oauth/token 400'])
 })
 
-test('T-SEC-W01 T-SEC-D02 libellé DICOM hostile affiché en texte, aucun script exécuté, aucune violation CSP', async ({ page }) => {
+test('T-SEC-W01 T-SEC-D02 texte hostile d’un autre établissement affiché en texte, aucun script exécuté, aucune violation CSP', async ({ page }) => {
   const dialogs: string[] = []
   const violations: string[] = []
   page.on('dialog', (d) => {
@@ -48,9 +48,9 @@ test('T-SEC-W01 T-SEC-D02 libellé DICOM hostile affiché en texte, aucun script
   page.on('console', (m) => {
     if (/Content Security Policy|Trusted Type/i.test(m.text())) violations.push(m.text())
   })
-  await login(page, 'clinicien')
-  await nav(page, 'Images et RONI')
-  await expect(page.getByTestId('libelle').filter({ hasText: '<script>alert(1)</script>' })).toBeVisible()
+  await login(page, 'specialiste')
+  await nav(page, 'Boîte de réception')
+  await expect(page.getByTestId('emetteur').filter({ hasText: '<script>alert(1)</script>' })).toBeVisible()
   expect(await page.locator('main script').count()).toBe(0)
   expect(dialogs).toEqual([])
   expect(violations).toEqual([])

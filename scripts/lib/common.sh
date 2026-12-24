@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fonctions communes à install-wildfly.sh, deploy.sh et update-wildfly.sh.
+# Fonctions communes à install-wildfly.sh, deploy.sh, update-wildfly.sh et aux scripts de scripts/prod.
 # Ce fichier est chargé par « source » : il ne s'exécute pas seul.
 # shellcheck shell=bash
 
@@ -15,6 +15,12 @@ MIT_TLS_DIR="${MIT_BASE}/tls"
 MIT_SITES_DIR="${MIT_BASE}/sites"
 # Secrets et magasin de clés d'iam (prompt 13) : dossier 700, fichiers 600, hors dépôt.
 MIT_IAM_DIR="${MIT_BASE}/iam"
+# Magasin des KEK d'api (dossier 700, fichiers 600) et fichiers DICOM chiffrés (700), hors de releases/ et des sites.
+MIT_API_DIR="${MIT_BASE}/api"
+MIT_DATA_DIR="${MIT_BASE}/data"
+# Tas de WildFly, explicite : VM de 8 Go partagée avec PostgreSQL (shared_buffers 1 Go, cache du système).
+MIT_HEAP_MIN="${MIT_HEAP_MIN:-1g}"
+MIT_HEAP_MAX="${MIT_HEAP_MAX:-2560m}"
 
 # Contrôleur de gestion : toujours l'interface « management » locale (127.0.0.1:9990), jamais l'interface publique.
 MIT_CONTROLLER="${MIT_CONTROLLER:-127.0.0.1:9990}"
@@ -155,37 +161,99 @@ jboss_cli() {
     "${home}/bin/jboss-cli.sh" --connect --controller="${MIT_CONTROLLER}" "$@"
 }
 
-# Attente partagée après tout démarrage, redémarrage ou rechargement de WildFly (install-wildfly.sh, update-wildfly.sh,
-# deploy.sh, scripts/prod/bootstrap-postgres.sh) : la console de gestion doit répondre et
-# « :read-attribute(name=server-state) » renvoyer « running ». Délai $1 secondes ; la suite ($2...) est la commande
-# jboss-cli déjà connectée de l'appelant (jboss_cli <home>, ou cli de bootstrap-postgres.sh), à qui « --command=... »
-# est ajouté. Sortie lue en texte (jamais comme du JSON) ; une sortie vide (console pas encore ouverte, connexion
-# refusée) n'est qu'un « pas encore ». Dépassement : arrêt avec le dernier état vu.
-wildfly_wait_ready() {
-    local timeout="$1" waited=0 out state="aucune réponse de la console ${MIT_CONTROLLER}"
+# --- Démarrage, rechargement et arrêt : seul l'état réel du serveur fait foi ------------------------------------------
+#
+# WildFly ferme sa console en rechargeant ou en s'arrêtant : jboss-cli perd parfois la réponse et sort en erreur alors que
+# l'opération a lieu (constats 241 et 242). Aucun script ne lit donc la réponse d'un rechargement ou d'un arrêt, et aucun
+# n'envoie « :reload » ou « :shutdown » lui-même : tous passent par les fonctions ci-dessous.
+
+# Délai maximal, en secondes, d'un démarrage, d'un rechargement ou d'un arrêt.
+MIT_WILDFLY_TIMEOUT="${MIT_WILDFLY_TIMEOUT:-300}"
+[[ "$MIT_WILDFLY_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "MIT_WILDFLY_TIMEOUT invalide : « $MIT_WILDFLY_TIMEOUT » (secondes)"
+
+# État du serveur (server-state) : running, reload-required, restart-required, starting, stopping. Vide : pas de réponse
+# (démarrage, rechargement en cours, serveur arrêté ou figé). $@ : commande jboss-cli connectée de l'appelant (jboss_cli
+# <home>, ou cli de bootstrap-postgres.sh). Sortie lue en texte, délais courts : un serveur figé ne bloque pas l'attente.
+wildfly_state() {
+    local out
+    out="$("$@" --timeout=5000 --command-timeout=20 --command=":read-attribute(name=server-state)" 2>/dev/null)" || true
+    sed -n 's/.*"result" => "\([^"]*\)".*/\1/p' <<<"$out" | head -n 1
+}
+
+# Amène WildFly à l'état « running » en $1 secondes au plus ($2... : commande jboss-cli). Attend un démarrage ou un
+# rechargement en cours ; recharge si le serveur l'attend (reload-required), et refait la demande s'il l'attend encore 30 s
+# plus tard. reload-required ne disparaît qu'après un vrai rechargement : une réponse perdue ne change rien. Dépassement, ou
+# redémarrage complet exigé : arrêt en erreur, avec le dernier état vu.
+wildfly_settle() {
+    local timeout="$1" state asked="" start="$SECONDS"
     shift
-    [[ "$timeout" =~ ^[0-9]+$ ]] || die "wildfly_wait_ready : délai invalide « $timeout »"
+    [[ "$timeout" =~ ^[0-9]+$ ]] || die "wildfly_settle : délai invalide « $timeout »"
     while :; do
-        out="$("$@" --command=":read-attribute(name=server-state)" 2>/dev/null || true)"
-        if [[ -n "$out" ]]; then
-            if grep -q '"result" => "running"' <<<"$out"; then
-                (( waited == 0 )) || log "WildFly prêt (server-state running) après ${waited} s"
+        state="$(wildfly_state "$@")"
+        case "$state" in
+            running)
+                log "WildFly prêt (server-state running) après $((SECONDS - start)) s"
                 return 0
-            fi
-            state="$(sed -n 's/.*"result" => "\([^"]*\)".*/\1/p' <<<"$out" | head -n 1)"
-            state="server-state ${state:-illisible}"
-        fi
-        if (( waited >= timeout )); then
-            die "WildFly n'est pas prêt après ${timeout} s (dernier état : ${state}) ; voir journalctl -u ${MIT_SERVICE} ou ${MIT_LOG_DIR}/console.log"
-        fi
-        sleep 3
-        waited=$(( waited + 3 ))
+                ;;
+            reload-required)
+                if [[ -z "$asked" ]] || (( SECONDS - asked >= 30 )); then
+                    log "rechargement de WildFly"
+                    asked="$SECONDS"
+                    "$@" --command-timeout=30 --command=":reload" >/dev/null 2>&1 \
+                        || log "réponse au rechargement perdue : l'état de WildFly est relu"
+                fi
+                ;;
+            restart-required)
+                die "WildFly demande un redémarrage complet (server-state restart-required) : redémarrer ${MIT_SERVICE}"
+                ;;
+        esac
+        (( SECONDS - start < timeout )) \
+            || die "WildFly n'est pas prêt après ${timeout} s (dernier état : ${state:-aucune réponse de la console ${MIT_CONTROLLER}}) ; voir journalctl -u ${MIT_SERVICE} ou ${MIT_LOG_DIR}/console.log"
+        sleep 1
     done
 }
 
-# Attend que l'instance $1 soit prête (délai $2 secondes, 180 par défaut) : wildfly_wait_ready.
+# Recharge WildFly même s'il ne l'attend pas (WAR ou propriétés système changés), en $1 secondes au plus. La demande est
+# d'abord confiée au serveur : un objet Elytron sans effet, ajouté puis retiré dans le même lot, le met en reload-required
+# sans changer sa configuration. Script interrompu ici : le prochain wildfly_settle finit le travail.
+wildfly_reload() {
+    local timeout="$1" state tries=0 start="$SECONDS" mark="/subsystem=elytron/constant-permission-mapper=medimage-reload"
+    shift
+    while state="$(wildfly_state "$@")"; [[ "$state" != "reload-required" && "$state" != "restart-required" ]]; do
+        if [[ "$state" == "running" ]]; then
+            (( tries < 3 )) || die "WildFly refuse la demande de rechargement (server-state running après ${tries} essais)"
+            tries=$((tries + 1))
+            "$@" --command-timeout=30 --commands="batch,${mark}:add,${mark}:remove,run-batch" >/dev/null 2>&1 || true
+        else
+            (( SECONDS - start < timeout )) \
+                || die "rechargement impossible : WildFly ne répond pas après ${timeout} s (dernier état : ${state:-aucune réponse de la console ${MIT_CONTROLLER}})"
+            sleep 1
+        fi
+    done
+    wildfly_settle "$timeout" "$@"
+}
+
+# Attend que l'instance $1 soit prête (délai $2 secondes, MIT_WILDFLY_TIMEOUT par défaut).
 wait_running() {
-    wildfly_wait_ready "${2:-180}" jboss_cli "$1"
+    wildfly_settle "${2:-$MIT_WILDFLY_TIMEOUT}" jboss_cli "$1"
+}
+
+# Recharge l'instance $1 et attend qu'elle soit de nouveau prête.
+reload_wildfly() {
+    wildfly_reload "$MIT_WILDFLY_TIMEOUT" jboss_cli "$1"
+}
+
+# Processus java de l'instance $1 (jboss.home.dir, liens résolus), un par ligne ; rien : elle est arrêtée.
+wildfly_pids() {
+    local home proc arg dir
+    home="$(readlink -f "$1")"
+    for proc in /proc/[0-9]*; do
+        dir=""
+        while IFS= read -r -d '' arg; do
+            [[ "$arg" != -Djboss.home.dir=* ]] || dir="${arg#*=}"
+        done 2>/dev/null < "${proc}/cmdline" || true
+        [[ -z "$dir" || "$(readlink -f "$dir")" != "$home" ]] || printf '%s\n' "${proc##*/}"
+    done
 }
 
 # Démarre l'instance $1 en arrière-plan ; l'adresse publique vient de MIT_BIND (127.0.0.1 en dev, 0.0.0.0 en prod).
@@ -199,23 +267,27 @@ start_wildfly() {
     wait_running "$home"
 }
 
-# Arrête proprement l'instance $1 si elle répond ; sans effet sinon.
+# Arrête l'instance $1 et attend la fin de son processus ; sans effet si elle est déjà arrêtée. L'arrêt est demandé à la
+# console ; sans effet au bout de 30 s (console muette, instance jamais prête), par SIGTERM, que WildFly traite comme un arrêt
+# propre. Toujours là après MIT_WILDFLY_TIMEOUT secondes : arrêt en erreur (deux instances se disputeraient les ports).
 stop_wildfly() {
-    local home="$1"
-    if jboss_cli "$home" --command=":read-attribute(name=server-state)" >/dev/null 2>&1; then
-        log "arrêt de WildFly ($home)"
-        jboss_cli "$home" --command=":shutdown" >/dev/null 2>&1 || true
-        sleep 5
-    fi
-}
-
-# Recharge l'instance $1 et attend qu'elle soit de nouveau prête.
-reload_wildfly() {
-    local home="$1"
-    log "rechargement de la configuration"
-    jboss_cli "$home" --command=":reload" >/dev/null
-    sleep 3
-    wait_running "$home"
+    local home="$1" pids start="$SECONDS" signaled=""
+    pids="$(wildfly_pids "$home")"
+    [[ -n "$pids" ]] || return 0
+    log "arrêt de WildFly ($home)"
+    jboss_cli "$home" --timeout=5000 --command-timeout=30 --command=":shutdown" >/dev/null 2>&1 || true
+    while pids="$(wildfly_pids "$home")"; [[ -n "$pids" ]]; do
+        if [[ -z "$signaled" ]] && (( SECONDS - start >= 30 )); then
+            log "WildFly ne s'arrête pas par sa console : SIGTERM"
+            # shellcheck disable=SC2086
+            kill -TERM $pids 2>/dev/null || true
+            signaled=1
+        fi
+        (( SECONDS - start < MIT_WILDFLY_TIMEOUT )) \
+            || die "WildFly ($home) n'est pas arrêté après ${MIT_WILDFLY_TIMEOUT} s (processus ${pids//$'\n'/ })"
+        sleep 1
+    done
+    log "WildFly arrêté après $((SECONDS - start)) s"
 }
 
 # Service systemd de prod (créé par scripts/prod/bootstrap-server.sh). L'utilisateur de déploiement n'a pas de sudo
@@ -258,6 +330,7 @@ download_verified() {
 # sortie standard. Utilisée par install-wildfly.sh et update-wildfly.sh.
 install_version() {
     local version="$1" url="$2" sha256="$3" home="${MIT_BASE}/wildfly-$1" archive
+    jdbc_driver > /dev/null # absent : arrêt avant tout téléchargement et toute suppression
     if [[ -d "$home" ]]; then
         [[ "${MIT_FORCE:-0}" == "1" ]] || die "$home existe déjà (MIT_FORCE=1 pour le remplacer)"
         log "suppression de l'installation existante $home (MIT_FORCE=1)"
@@ -290,9 +363,10 @@ iam_host_properties() {
 # en-têtes de la PWA sur www (frontend/security/www-headers.<env>.cli : CSP, Referrer-Policy, Permissions-Policy, COOP,
 # CORP ; filtre existant mis à jour), add-api.cli deux fois (api-host pour api.<domaine>, puis iam-host pour iam.<domaine> : deux hôtes distincts),
 # cors.cli (valeurs CORS de la PWA sur api et iam), api-properties.cli, sources de données (dev : iam-datasources.cli ; prod : iam-datasources-prod.cli, mots de passe
-# dans le magasin d'identifiants Elytron de bootstrap-postgres.sh), iam-keys.cli, iam-properties.cli, rechargement.
+# dans le magasin d'identifiants Elytron de bootstrap-postgres.sh), api-keys.cli, iam-keys.cli, iam-properties.cli, rechargement.
 configure_wildfly() {
     local home="$1" env="$2" props iam_props tmpdir secret secrets=(keystore.pass) datasources=iam-datasources.cli
+    prepare_api "$home"
     if [[ "$env" == "dev" ]]; then
         secrets+=(db-api.pass db-iam.pass)
     else
@@ -308,6 +382,7 @@ configure_wildfly() {
         [[ -s "${MIT_IAM_DIR}/${secret}" ]] || { rm -rf "$tmpdir"; die "secret d'iam absent (${MIT_IAM_DIR}/${secret})"; }
     done
     printf 'iam.keystore.password=%s\n' "$(cat "${MIT_IAM_DIR}/keystore.pass")" >> "$props"
+    printf 'api.credential-store.mask=%s\n' "$(cat "${MIT_API_DIR}/kek-store.cs.mask")" >> "$props"
     if [[ "$env" == "dev" ]]; then
         {
             printf 'db.api.password=%s\n' "$(cat "${MIT_IAM_DIR}/db-api.pass")"
@@ -326,6 +401,8 @@ configure_wildfly() {
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
+        # Le « reload » qui terminait default-host.cli : fait ici, sur l'état réel du serveur.
+        [[ "$step" != "default-host.cli" ]] || ( reload_wildfly "$home" ) || { rm -rf "$tmpdir"; exit 1; }
     done
     # En-têtes de sécurité de la PWA (SEC-W01) sur l'hôte par défaut (www), domaine de l'environnement.
     local www_cli="${tmpdir}/www-headers.cli"
@@ -345,7 +422,7 @@ configure_wildfly() {
     log "jboss-cli : cors.cli (origine https://www.$(domain_for "$env") seulement sur api et iam)"
     jboss_cli "$home" --file="${MIT_CLI_DIR}/cors.cli" --properties="$props" \
         || { rm -rf "$tmpdir"; die "échec de cors.cli"; }
-    for step in api-properties.cli ${datasources} iam-keys.cli iam-properties.cli; do
+    for step in api-properties.cli api-keys.cli ${datasources} iam-keys.cli iam-properties.cli; do
         log "jboss-cli : $step"
         jboss_cli "$home" --file="${MIT_CLI_DIR}/${step}" --properties="$props" \
             || { rm -rf "$tmpdir"; die "échec de $step"; }
@@ -378,18 +455,120 @@ tune_standalone_conf() {
             log "attention : ports ${http_port}/${https_port} au lieu de 80/443 (essai local) ; redirection ou HSTS inactifs"
         fi
     fi
+    tune_api_conf "$1" > /dev/null
 }
 
-# Installe dans l'instance $1 le module org.postgresql (pilote JDBC des sources MedImageDS et MedImageIamDS) : jar de
-# Maven Central, somme SHA-256 de versions.properties vérifiée (arrêt sinon).
+# Bloc d'api dans bin/standalone.conf de l'instance $1 : tas explicite. Bloc à part, réécrit s'il diffère : une instance
+# installée avant lui le reçoit aussi. Écrit « modifié » ou « inchangé » sur la sortie standard ; une modification ne prend effet
+# qu'au redémarrage.
+tune_api_conf() {
+    [[ "$MIT_HEAP_MIN" =~ ^[1-9][0-9]*[mg]$ && "$MIT_HEAP_MAX" =~ ^[1-9][0-9]*[mg]$ ]] \
+        || die "MIT_HEAP_MIN et MIT_HEAP_MAX : nombre suivi de m ou g attendu"
+    # $JAVA_OPTS est écrit tel quel ; les dernières options -Xms et -Xmx l'emportent sur celles de WildFly.
+    # shellcheck disable=SC2016
+    conf_block "$1" medimage-api tune_api_conf \
+        "$(printf 'JAVA_OPTS="$JAVA_OPTS -Xms%s -Xmx%s -XX:+ExitOnOutOfMemoryError"' "$MIT_HEAP_MIN" "$MIT_HEAP_MAX")"
+}
+
+# Dev seulement, après prepare_tls dev : la JVM de l'instance $1 fait confiance au certificat autosigné de dev, et à lui
+# seul. Sans cela, api ne peut pas lire les clés publiques d'iam en https et refuse tous les jetons (échec fermé). En
+# prod, le certificat Let's Encrypt est déjà reconnu : cette fonction n'est jamais appelée.
+tune_dev_trust() {
+    local store="${MIT_TLS_DIR}/truststore.p12"
+    [[ -s "$store" ]] || die "magasin de confiance de dev absent : $store"
+    # Mot de passe public : le magasin ne contient qu'un certificat public (prepare_tls).
+    # shellcheck disable=SC2016
+    conf_block "$1" medimage-dev-trust tune_dev_trust \
+        "$(printf 'JAVA_OPTS="$JAVA_OPTS -Djavax.net.ssl.trustStore=%s -Djavax.net.ssl.trustStorePassword=changeit"' "$store")"
+}
+
+# Écrit la ligne $4 dans le bloc $2 de bin/standalone.conf de l'instance $1 ($3 : fonction appelante) ; bloc réécrit s'il
+# diffère. « modifié » ou « inchangé » sur la sortie standard.
+conf_block() {
+    local conf="$1/bin/standalone.conf" begin="# >>> $2" end="# <<< $2" block current tmp
+    [[ -f "$conf" ]] || die "fichier introuvable : $conf"
+    block="$(printf '%s (scripts/lib/common.sh, %s)\n%s\n%s\n' "$begin" "$3" "$4" "$end")"
+    current="$(sed -n "/^${begin}/,/^${end}/p" "$conf")"
+    if [[ "$current" == "$block" ]]; then
+        echo "inchangé"
+        return 0
+    fi
+    tmp="$(mktemp "${conf}.XXXXXX")"
+    { sed "/^${begin}/,/^${end}/d" "$conf"; printf '%s\n' "$block"; } > "$tmp"
+    chmod --reference="$conf" "$tmp"
+    mv -f "$tmp" "$conf"
+    echo "modifié"
+}
+
+# Bibliothèques Elytron de l'instance WildFly $1 (chemin de classes de java), à la version du serveur.
+elytron_classpath() {
+    local base="$1/modules/system/layers/base/org"
+    compgen -G "${base}/wildfly/security/elytron-base/main/wildfly-elytron-credential-store-*.jar" > /dev/null \
+        || die "bibliothèques Elytron absentes de $1"
+    printf '%s' "${base}/wildfly/security/elytron-base/main/*:${base}/wildfly/common/main/*:${base}/jboss/logging/main/*"
+}
+
+# Prépare le magasin des KEK d'api (vide, avec son mot de passe masqué, tiré par KekStoreInit.java) et le répertoire de
+# données, avant le démarrage et avant les migrations ; $1 : instance WildFly installée. Idempotent : rien d'existant
+# n'est remplacé. Aucune KEK ici : elle appartient à un établissement et porte un numéro (kid) tiré par
+# la base, donc créée après les migrations (scripts/prod/api-admin.sh key-new).
+prepare_api() {
+    local home="$1" store="${MIT_API_DIR}/kek-store.cs" old_umask
+    old_umask="$(umask)"
+    umask 077
+    mkdir -p "$MIT_API_DIR" "$MIT_DATA_DIR"
+    chmod 700 "$MIT_API_DIR" "$MIT_DATA_DIR"
+    if [[ ! -e "$store" && ! -e "${store}.mask" ]]; then
+        "${JAVA_HOME:+${JAVA_HOME}/bin/}java" -cp "$(elytron_classpath "$home")" "${MIT_CLI_DIR}/KekStoreInit.java" "$store" \
+            || die "création du magasin des KEK en échec"
+        log "magasin des KEK créé, vide (${store})"
+    fi
+    [[ -s "$store" && -s "${store}.mask" ]] \
+        || die "magasin des KEK incomplet (${store} et ${store}.mask) : ne rien recréer, voir docs/mise-en-production.md"
+    chmod 600 "$store" "${store}.mask"
+    umask "$old_umask"
+}
+
+# Vrai si l'instance $1 est prête pour api : magasin des KEK, répertoire de données et bloc de standalone.conf.
+api_prepared() {
+    [[ -s "${MIT_API_DIR}/kek-store.cs" && -s "${MIT_API_DIR}/kek-store.cs.mask" && -d "$MIT_DATA_DIR" ]] \
+        && grep -q '^# >>> medimage-api' "$1/bin/standalone.conf"
+}
+
+# Écrit le chemin du pilote PostgreSQL de versions.properties : build ou version livrée, sinon cache Maven. Absent : arrêt.
+jdbc_driver() {
+    local version name jar
+    version="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_JDBC_VERSION)"
+    name="postgresql-${version}.jar"
+    for jar in "${MIT_REPO}/middleware/db/target/lib/${name}" \
+        "${HOME:-/nonexistent}/.m2/repository/org/postgresql/postgresql/${version}/${name}"; do
+        if [[ -f "$jar" ]]; then
+            printf '%s\n' "$jar"
+            return
+        fi
+    done
+    die "pilote PostgreSQL ${version} absent : middleware/db/target/lib/${name} (version livrée, ou mvn -B -f middleware/pom.xml -pl db package)"
+}
+
+# Installe dans l'instance $1 le module org.postgresql (pilote JDBC des sources MedImageDS et MedImageIamDS). Aucun
+# téléchargement : le jar vient du build (middleware/db/target/lib, livré avec chaque version) ou, à défaut, du cache Maven
+# du poste. Sa somme SHA-256 est comparée à celle de versions.properties avant l'installation (arrêt sinon).
 install_jdbc_module() {
-    local home="$1" versions="${MIT_CLI_DIR}/versions.properties" version url sha256 dir
+    local home="$1" versions="${MIT_CLI_DIR}/versions.properties" version sha256 dir name jar
     version="$(read_prop "$versions" POSTGRESQL_JDBC_VERSION)"
-    url="$(read_prop "$versions" POSTGRESQL_JDBC_URL)"
     sha256="$(read_prop "$versions" POSTGRESQL_JDBC_SHA256)"
+    jar="$(jdbc_driver)"
+    name="$(basename "$jar")"
     dir="${home}/modules/org/postgresql/main"
     mkdir -p "$dir"
-    download_verified "$url" "${dir}/postgresql-${version}.jar" "$sha256"
+    # La copie est vérifiée, pas la source : c'est elle que WildFly chargera.
+    cp -f "$jar" "${dir}/${name}.part"
+    if ! printf '%s  %s\n' "$sha256" "${dir}/${name}.part" | sha256sum -c --status; then
+        rm -f "${dir}/${name}.part"
+        die "somme SHA-256 incorrecte pour ${name} : pilote non installé"
+    fi
+    mv -f "${dir}/${name}.part" "${dir}/${name}"
+    log "pilote PostgreSQL ${version} : somme SHA-256 vérifiée"
     cat > "${dir}/module.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <module xmlns="urn:jboss:module:1.9" name="org.postgresql">

@@ -16,8 +16,8 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * Refus diagnosticables côté serveur. Chaque refus de {@code /oauth/authorize}, {@code /reauth} et
- * {@code /oauth/token} écrit :
+ * Refus diagnosticables côté serveur. Chaque refus de {@code /oauth/authorize}, {@code /reauth},
+ * {@code /oauth/token} et {@code /activation} écrit :
  * <ul>
  *   <li>une ligne de journal ({@link SafeLog}, préfixe {@code [corr=…]}) : point d'accès, code de raison, tenant
  *       déclaré et identifiant saisi (échappés par SafeLog), pseudonyme de l'adresse IP (HMAC du magasin de
@@ -26,7 +26,7 @@ import java.util.function.Supplier;
  *       {@code LOGIN_REFUSED} ou {@code TOKEN_REFUSED}, motif = code en minuscules, acteur = {@code sub} si le compte
  *       est connu.</li>
  * </ul>
- * Jamais de mot de passe, de code TOTP, de code de secours, de jeton ni d'adresse IP en clair. La réponse au client
+ * Jamais de mot de passe, de code TOTP, de code de secours, de code d'activation, de jeton ni d'adresse IP en clair. La réponse au client
  * ne dépend pas de la raison.
  */
 public final class RefusalLog {
@@ -35,7 +35,8 @@ public final class RefusalLog {
     public enum Endpoint {
         AUTHORIZE("/oauth/authorize", AuditEventType.LOGIN_REFUSED),
         REAUTH("/reauth", AuditEventType.LOGIN_REFUSED),
-        TOKEN("/oauth/token", AuditEventType.TOKEN_REFUSED);
+        TOKEN("/oauth/token", AuditEventType.TOKEN_REFUSED),
+        ACTIVATION("/activation", AuditEventType.LOGIN_REFUSED);
 
         private final String path;
         private final AuditEventType auditType;

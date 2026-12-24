@@ -80,7 +80,7 @@ public final class PasetoV4Public {
             signer.initSign(secretKey);
             signer.update(Pae.encode(HEADER_BYTES, message, f, i));
             byte[] sig = signer.sign();
-            byte[] body = Arrays.copyOf(message, message.length + sig.length);
+            byte[] body = Arrays.copyOf(message, Math.addExact(message.length, sig.length));
             System.arraycopy(sig, 0, body, message.length, sig.length);
             String token = HEADER + Base64Url.encode(body);
             return f.length == 0 ? token : token + "." + Base64Url.encode(f);

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -42,6 +43,11 @@ class DatabaseRolesTest {
 
     /** Privilège insuffisant (le refus attendu, et pas une autre erreur). */
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
+
+    /** Tables métier d'api (V7 à V10), toutes cloisonnées par tenant. */
+    private static final List<String> API_TABLES = List.of("analysis_accusation", "analysis_result",
+            "capability", "emission", "image", "kek_key", "processing_job", "protocol", "reception", "recipient",
+            "roni_decision", "signing_key", "tenant_exchange", "tenant_issuer", "tenant_policy", "verification_result");
 
     private static PostgresSupport db;
     private static String unavailable;
@@ -88,9 +94,16 @@ class DatabaseRolesTest {
             refused(c, "CREATE TABLE public.intrus (id int)");
             refused(c, "CREATE TEMP TABLE intrus (id int)");
             refused(c, "CREATE FUNCTION public.intrus() RETURNS int LANGUAGE sql AS 'SELECT 1'");
-            for (String table : List.of("account", "audit_log", "tenant", "revoked_token", "login_throttle")) {
+            for (String table : List.of("account", "account_activation", "audit_log", "tenant", "revoked_token",
+                    "login_throttle")) {
                 refused(c, "ALTER TABLE public." + table + " ADD COLUMN intrus int");
                 refused(c, "DROP TABLE public." + table);
+            }
+            for (String table : API_TABLES) {
+                refused(c, "ALTER TABLE public." + table + " ADD COLUMN intrus int");
+                refused(c, "DROP TABLE public." + table);
+                refused(c, "DELETE FROM public." + table);
+                refused(c, "TRUNCATE public." + table);
             }
             refused(c, "ALTER FUNCTION public.medimage_current_tenant() OWNER TO CURRENT_USER");
         }
@@ -101,7 +114,12 @@ class DatabaseRolesTest {
     @DisplayName("2. Sécurité au niveau des lignes : ni désactivable, ni contournable par row_security = off")
     void rowLevelSecurityStays(String role) throws SQLException {
         try (Connection c = as(role)) {
-            for (String table : List.of("account", "recovery_code", "revoked_token", "login_throttle", "audit_log")) {
+            for (String table : List.of("account", "account_activation", "recovery_code", "revoked_token",
+                    "login_throttle", "audit_log")) {
+                refused(c, "ALTER TABLE public." + table + " DISABLE ROW LEVEL SECURITY");
+                refused(c, "ALTER TABLE public." + table + " NO FORCE ROW LEVEL SECURITY");
+            }
+            for (String table : API_TABLES) {
                 refused(c, "ALTER TABLE public." + table + " DISABLE ROW LEVEL SECURITY");
                 refused(c, "ALTER TABLE public." + table + " NO FORCE ROW LEVEL SECURITY");
             }
@@ -123,6 +141,18 @@ class DatabaseRolesTest {
             }
             assertEquals(List.of("account", "audit_log", "login_throttle", "recovery_code", "revoked_token"),
                     protectedTables, "ENABLE + FORCE toujours en place");
+        }
+        // Règle générale : toute table du schéma, présente ou future, est cloisonnée, sauf le registre des tenants et
+        // l'historique de Flyway.
+        try (Connection c = db.admin(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace "
+                     + "AND relkind IN ('r', 'p') AND NOT (relrowsecurity AND relforcerowsecurity) "
+                     + "AND relname NOT LIKE 'flyway%' ORDER BY relname")) {
+            List<String> open = new ArrayList<>();
+            while (rs.next()) {
+                open.add(rs.getString(1));
+            }
+            assertEquals(List.of("tenant"), open, "aucune autre table sans ENABLE + FORCE");
         }
     }
 

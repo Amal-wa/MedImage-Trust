@@ -72,7 +72,11 @@ public final class Digests {
         md.update(MASK_LABEL.getBytes(StandardCharsets.US_ASCII));
         md.update(int32(profile.rows()));
         md.update(int32(profile.cols()));
-        md.update(profile.packedMask());
+        byte[] chunk = new byte[64 * 1024];
+        int pixels = profile.rows() * profile.cols();
+        for (int from = 0; from < pixels; from += chunk.length * 8) {
+            md.update(chunk, 0, profile.packedMask(from, chunk));
+        }
         return md.digest();
     }
 

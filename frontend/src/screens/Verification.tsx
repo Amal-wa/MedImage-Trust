@@ -58,6 +58,7 @@ export function Verification() {
           </p>
           <p>
             Motif reçu : <code data-testid="motif-code">{result.motif ?? '(absent)'}</code>
+            {result.verdict === 'non_conforme' && !result.motif && ' — le serveur ne donne pas d’autre détail'}
             {result.motif && MOTIF_VERIFICATION[result.motif] ? ` — ${MOTIF_VERIFICATION[result.motif]}` : ''}
           </p>
         </Notice>

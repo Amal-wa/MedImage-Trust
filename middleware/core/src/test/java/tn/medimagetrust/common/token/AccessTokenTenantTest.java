@@ -29,7 +29,7 @@ class AccessTokenTenantTest {
     private final TestTokens tokens = new TestTokens();
     private final InMemoryRevocationList revocations = new InMemoryRevocationList();
     private final AccessTokenVerifier verifier = AccessTokenVerifier.ofTenants(TestTokens.ISSUER, TestTokens.AUDIENCE,
-            tokens::lookup, (tid, id) -> revocations.isRevoked(UUID.fromString(tid), id),
+            tokens::lookup, revocations.forVerifier(),
             Clock.fixed(TestTokens.NOW, ZoneOffset.UTC));
 
     private void assertRejected(String token) {
@@ -78,6 +78,79 @@ class AccessTokenTenantTest {
         assertRejected(tokenB);
         revocations.revoke(TestTokens.TENANT_ID, a.jti, a.exp);
         assertRejected(tokenA);
+    }
+
+    @Test
+    @DisplayName("Sessions d'un compte fermées : tout jeton d'une authentification antérieure est refusé, quelle que soit sa "
+            + "famille ; une authentification postérieure, un autre compte et un autre tenant ne sont pas touchés")
+    void closedSessions() {
+        TestTokens.Claims a = TestTokens.claims();
+        a.authTime = TestTokens.NOW.minusSeconds(60);
+        String first = tokens.sign(a);
+        a.fam = "famille-0000000002";
+        a.jti = "autre-jeton-000000001";
+        String second = tokens.sign(a);
+        TestTokens.Claims without = TestTokens.claims();
+        without.authTime = null; // à défaut : instant d'émission
+        String undated = tokens.sign(without);
+
+        revocations.closeSessions(UUID.fromString(OTHER), a.sub, java.time.Instant.MAX);
+        revocations.closeSessions(TestTokens.TENANT_ID, "u-autre", java.time.Instant.MAX);
+        revocations.closeSessions(TestTokens.TENANT_ID, a.sub, a.authTime);
+        assertEquals(a.sub, verifier.verify(first).sub(), "authentifié à l'instant de la fermeture ou après");
+        revocations.closeSessions(TestTokens.TENANT_ID, a.sub, a.authTime.plusSeconds(1));
+        assertRejected(first);
+        assertRejected(second);
+        revocations.closeSessions(TestTokens.TENANT_ID, a.sub, java.time.Instant.MAX);
+        assertRejected(undated);
+        AccessTokenVerifier down = AccessTokenVerifier.ofTenants(TestTokens.ISSUER, TestTokens.AUDIENCE, tokens::lookup,
+                new AccessTokenVerifier.Revocations() {
+                    @Override
+                    public boolean isRevoked(String tid, String id) {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean isSessionClosed(String tid, String sub, java.time.Instant authTime,
+                                                   Integer rolesVersion) {
+                        throw new IllegalStateException("base injoignable");
+                    }
+                }, Clock.fixed(TestTokens.NOW, ZoneOffset.UTC));
+        assertThrows(InvalidTokenException.class, () -> down.verify(first), "échec fermé");
+    }
+
+    @Test
+    @DisplayName("Rôles changés depuis l'émission : refus immédiat, même si le rôle retiré revient ; version absente ou future : refus ; "
+            + "autre compte et autre tenant : sans effet")
+    void rolesChanged() {
+        TestTokens.Claims a = TestTokens.claims();
+        String token = tokens.sign(a);
+        assertEquals(1, verifier.verify(token).rolesVersion());
+        revocations.setRolesVersion(UUID.fromString(OTHER), a.sub, 2);
+        revocations.setRolesVersion(TestTokens.TENANT_ID, "u-autre", 2);
+        verifier.verify(token);
+        revocations.setRolesVersion(TestTokens.TENANT_ID, a.sub, 2);
+        assertRejected(token);
+        a.rolesVersion = 2;
+        assertEquals(2, verifier.verify(tokens.sign(a)).rolesVersion());
+        revocations.setRolesVersion(TestTokens.TENANT_ID, a.sub, 3); // rôle rendu : la version ne revient jamais
+        assertRejected(token);
+        for (Integer bad : new Integer[] {null, 1, 2, 4, Integer.MAX_VALUE}) {
+            a.rolesVersion = bad;
+            assertRejected(tokens.sign(a));
+        }
+    }
+
+    @Test
+    @DisplayName("roles_version d'un autre type, nulle, négative, à virgule ou trop grande : jeton refusé")
+    void rolesVersionMalformed() {
+        String good = new String(TestTokens.claims().build().toJson(), java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(1, verifier.verify(tokens.sign(good.getBytes(java.nio.charset.StandardCharsets.UTF_8))).rolesVersion());
+        for (String bad : java.util.List.of("\"1\"", "0", "-1", "1.5", "2147483648", "4294967297", "true", "null", "[1]")) {
+            String json = good.replace("\"roles_version\":1", "\"roles_version\":" + bad);
+            org.junit.jupiter.api.Assertions.assertNotEquals(good, json);
+            assertRejected(tokens.sign(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
     }
 
     @Test

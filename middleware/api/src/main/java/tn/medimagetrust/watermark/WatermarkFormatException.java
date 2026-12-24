@@ -12,6 +12,7 @@ public final class WatermarkFormatException extends IllegalArgumentException {
         VERSION_NON_SUPPORTEE,
         KID_HORS_PLAGE,
         LONGUEUR_INVALIDE,
+        DATE_HORS_PLAGE,
         TYPE_DE_FLUX_INCONNU
     }
 

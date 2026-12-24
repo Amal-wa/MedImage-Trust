@@ -29,12 +29,18 @@ export function PreviewImage(props: { path: string; alt: string; overlayPath?: s
   useEffect(() => {
     let live = true
     const made: string[] = []
+    // Démonté pendant le chargement : l'URL est révoquée aussitôt et le masque n'est pas demandé.
+    const load = async (p: string): Promise<string | undefined> => {
+      if (!live) return undefined
+      const url = await loadPng(p)
+      if (live) made.push(url)
+      else revokeObjectUrl(url)
+      return url
+    }
     void (async () => {
       try {
-        const image = await loadPng(path)
-        made.push(image)
-        const overlay = overlayPath ? await loadPng(overlayPath) : undefined
-        if (overlay) made.push(overlay)
+        const image = await load(path)
+        const overlay = overlayPath ? await load(overlayPath) : undefined
         if (live) setLoaded({ key, image, overlay })
       } catch (error) {
         if (live) setLoaded({ key, error })

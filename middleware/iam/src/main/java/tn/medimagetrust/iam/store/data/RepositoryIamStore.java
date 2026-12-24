@@ -4,12 +4,15 @@ import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.StatelessSession;
 import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.tenant.TenantIds;
+import tn.medimagetrust.iam.account.Activation;
 import tn.medimagetrust.iam.store.Account;
+import tn.medimagetrust.iam.store.FailureOrigin;
 import tn.medimagetrust.iam.store.IamStore;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -41,8 +44,16 @@ public final class RepositoryIamStore implements IamStore {
 
     /** Erreur d'accès aux données, sans détail. */
     public static final class IamStoreException extends RuntimeException {
-        IamStoreException() {
+        private final String origin;
+
+        IamStoreException(RuntimeException failure) {
             super("Base de données d'iam indisponible", null, false, false);
+            this.origin = FailureOrigin.of(failure);
+        }
+
+        /** Origine technique, pour le journal seulement. */
+        public String origin() {
+            return origin;
         }
     }
 
@@ -50,7 +61,7 @@ public final class RepositoryIamStore implements IamStore {
         try {
             return sessions.inTransaction(tenant, (StatelessSession s) -> work.apply(new IamRepository_(s)));
         } catch (RuntimeException e) {
-            throw new IamStoreException();
+            throw new IamStoreException(e);
         }
     }
 
@@ -105,8 +116,16 @@ public final class RepositoryIamStore implements IamStore {
     }
 
     @Override
-    public boolean setDisabled(UUID tenant, UUID id, boolean disabled) {
-        return tx(tenant, r -> r.setDisabled(id, disabled)) == 1;
+    public boolean setDisabled(UUID tenant, UUID id, boolean disabled, Instant now) {
+        return tx(tenant, r -> {
+            if (r.setDisabled(id, disabled) != 1) {
+                return false;
+            }
+            if (disabled) {
+                r.closeSessions(id, now);
+            }
+            return true;
+        });
     }
 
     @Override
@@ -122,6 +141,95 @@ public final class RepositoryIamStore implements IamStore {
             }
             r.invalidateRecoveryCodes(id, now);
             r.insertAll(fresh);
+            r.closeActivations(id, now);
+            r.closeSessions(id, now);
+            return true;
+        });
+    }
+
+    // ----------------------------------------------------------------- comptes gérés par l'API, activation
+
+    @Override
+    public List<Account> listAccounts(UUID tenant, String after, int limit) {
+        return tx(tenant, r -> r.accountsAfter(after, limit).stream().map(RepositoryIamStore::account).toList());
+    }
+
+    @Override
+    public List<Activation> openActivations(UUID tenant, List<UUID> accounts) {
+        if (accounts.isEmpty()) {
+            return List.of();
+        }
+        return tx(tenant, r -> r.openActivations(accounts).stream().map(AccountActivationEntity::toActivation).toList());
+    }
+
+    @Override
+    public boolean createPendingAccount(UUID tenant, String login, List<String> roles, String etab,
+                                        Activation activation) {
+        return tx(tenant, r -> {
+            if (r.insertPending(tenant, activation.account(), login, roles.toArray(String[]::new), etab) != 1) {
+                return false;
+            }
+            r.insert(new AccountActivationEntity(activation));
+            return true;
+        });
+    }
+
+    @Override
+    public boolean updateAccess(Account expected, List<String> roles, boolean disabled, Instant now) {
+        UUID id = expected.id();
+        return tx(expected.tenant(), r -> {
+            AccountEntity current = r.lockedAccount(id).orElse(null);
+            if (current == null || current.disabled != expected.disabled()
+                    || !List.of(current.roles).equals(expected.roles())) {
+                return false;
+            }
+            r.setAccess(id, roles.toArray(String[]::new), disabled);
+            if (disabled && !current.disabled) {
+                r.closeSessions(id, now);
+            }
+            return true;
+        });
+    }
+
+    @Override
+    public boolean issueActivation(UUID tenant, Activation activation, Reset reset) {
+        UUID id = activation.account();
+        Instant now = activation.createdAt();
+        return tx(tenant, r -> {
+            Account current = r.lockedAccount(id).map(RepositoryIamStore::account).orElse(null);
+            if (current == null || current.disabled()
+                    || !(reset == Reset.PASSWORD ? current.passwordPhc() != null
+                            : current.activated() == (reset == Reset.SECOND_FACTOR))) {
+                return false;
+            }
+            if (reset != Reset.NONE) {
+                if (reset == Reset.SECOND_FACTOR) {
+                    r.removeSecondFactor(id);
+                } else if (!r.forgetPassword(id)) {
+                    return false;
+                }
+                r.invalidateRecoveryCodes(id, now);
+                r.closeSessions(id, now);
+            }
+            r.closeActivations(id, now);
+            r.insert(new AccountActivationEntity(activation));
+            return true;
+        });
+    }
+
+    @Override
+    public boolean completeActivation(UUID tenant, Activation activation, byte[] expectedPending, long step,
+                                      String passwordPhc, List<String> recoveryPhcs, Instant now) {
+        UUID id = activation.account();
+        return tx(tenant, r -> {
+            AccountEntity current = r.lockedAccount(id).orElse(null);
+            if (current == null || current.disabled || !Arrays.equals(current.totpPendingEnc, expectedPending)
+                    || r.useActivation(activation.id(), now) != 1) {
+                return false;
+            }
+            r.activate(id, expectedPending, step, passwordPhc != null ? passwordPhc : current.passwordPhc);
+            r.invalidateRecoveryCodes(id, now);
+            r.insertAll(recoveryPhcs.stream().map(phc -> new RecoveryCodeEntity(id, phc)).toList());
             return true;
         });
     }
@@ -225,6 +333,7 @@ public final class RepositoryIamStore implements IamStore {
     private static Account account(AccountEntity e) {
         return new Account(e.tenantId, e.id, e.login, e.passwordPhc, e.totpSecretEnc, e.totpConfirmed, e.totpPendingEnc,
                 e.totpLastStep, List.of(e.roles), e.etab,
-                new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil), e.disabled);
+                new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil), e.disabled,
+                e.sessionsFrom, e.rolesVersion);
     }
 }

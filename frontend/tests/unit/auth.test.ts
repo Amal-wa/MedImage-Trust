@@ -1,3 +1,4 @@
+import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiJson } from '../../src/api/client'
 import { ApiError } from '../../src/api/errors'
@@ -18,7 +19,7 @@ import {
 import { getAccessToken, getSession } from '../../src/auth/tokenStore'
 import { wireSession } from '../../src/auth/wiring'
 import { DEMO_PASSWORD, DEMO_TOTP, MOCK_USERS } from '../../src/mocks/iamCore'
-import { cfg, hasRefreshCookie, iam, loginAs, recordRequests } from './helpers'
+import { cfg, hasRefreshCookie, iam, loginAs, recordRequests, requestsSettled, server } from './helpers'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -118,6 +119,8 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
     expect(getAccessToken()).toBeNull()
   })
 
+  const ISS = encodeURIComponent(cfg.iamOrigin)
+
   async function pendingState(): Promise<string> {
     let state = ''
     await startLogin(
@@ -132,14 +135,28 @@ describe('T-SEC02 flux OAuth 2.1 code + PKCE S256', () => {
   it('erreur renvoyée par iam avec le bon state : refus générique, transit PKCE effacé', async () => {
     const state = await pendingState()
     const seen = recordRequests()
-    expect(await completeLogin(`?error=access_denied&state=${state}&iss=x`)).toEqual({ ok: false, reason: 'refused' })
+    expect(await completeLogin(`?error=access_denied&state=${state}&iss=${ISS}`)).toEqual({ ok: false, reason: 'refused' })
     expect(sessionStorage.length).toBe(0)
     expect(seen.filter((s) => s.url.endsWith('/oauth/token'))).toHaveLength(0)
   })
 
   it('erreur temporarily_unavailable : « service saturé »', async () => {
     const state = await pendingState()
-    expect(await completeLogin(`?error=temporarily_unavailable&state=${state}`)).toEqual({ ok: false, reason: 'busy' })
+    expect(await completeLogin(`?error=temporarily_unavailable&state=${state}&iss=${ISS}`)).toEqual({ ok: false, reason: 'busy' })
+  })
+
+  it('iss absent, faux, vide ou répété (RFC 9207) : refus avec le bon state, aucun échange de code, transit effacé', async () => {
+    const autre = encodeURIComponent('https://iam.autre.example')
+    for (const iss of ['', '&iss=', `&iss=${autre}`, `&iss=${ISS}%2F`, `&iss=${ISS}&iss=${autre}`, `&iss=${ISS}&iss=${ISS}`]) {
+      for (const reponse of ['code=abc', 'error=temporarily_unavailable']) {
+        const state = await pendingState()
+        const seen = recordRequests()
+        expect(await completeLogin(`?${reponse}&state=${state}${iss}`), iss).toEqual({ ok: false, reason: 'state' })
+        expect(seen.filter((s) => s.url.endsWith('/oauth/token'))).toHaveLength(0)
+        expect(sessionStorage.length).toBe(0)
+      }
+    }
+    expect(getAccessToken()).toBeNull()
   })
 
   it('erreur avec un autre state ou sans state : écartée (contrôle du state), transit effacé', async () => {
@@ -224,6 +241,40 @@ describe('T-SEC02 réponse 401 : déconnexion complète, sans boucle de rafraîc
     expect(seen.filter((s) => s.url.endsWith('/images'))).toHaveLength(1)
     // Un rechargement ne rétablit pas la session : le cookie a été révoqué.
     expect(await restoreSession()).toBe(false)
+  })
+
+  it('401 tardif pour un ancien jeton : l’appel échoue, la session en cours reste ouverte ; son propre 401 la ferme', async () => {
+    wireSession()
+    await loginAs('clinicien')
+    const ancien = getAccessToken()
+    let repondre = () => {}
+    const retenue = new Promise<void>((r) => {
+      repondre = r
+    })
+    server.use(
+      http.get(
+        `${cfg.apiOrigin}/api/images`,
+        async () => {
+          await retenue
+          return HttpResponse.json({ status: 401 }, { status: 401 })
+        },
+        { once: true },
+      ),
+    )
+    const seen = recordRequests()
+    const tardif = expect(apiJson('/images')).rejects.toMatchObject({ kind: 'unauthenticated' })
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    await loginAs('specialiste')
+    const nouveau = getAccessToken()
+    expect(nouveau).not.toBe(ancien)
+    repondre()
+    await tardif
+    await requestsSettled()
+    expect(getAccessToken()).toBe(nouveau)
+    expect(seen.filter((s) => s.url.endsWith('/oauth/revoke'))).toHaveLength(0)
+    iam.revoke(nouveau, {})
+    await expect(apiJson('/images')).rejects.toMatchObject({ kind: 'unauthenticated' })
+    await vi.waitFor(() => expect(getAccessToken()).toBeNull())
   })
 })
 

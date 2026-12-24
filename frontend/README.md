@@ -66,7 +66,7 @@ tests/unit/   Vitest            e2e/   Playwright
 - **Connexion** : OAuth 2.1, code + PKCE S256 vers iam, `state` et `tenant` (établissement), puis mot de passe +
   TOTP (ou code de secours). Le mot de passe part tel que saisi, dans le corps d'un formulaire POST, sous TLS ; iam
   applique Argon2id et sa politique. Longueur 12–128 contrôlée avant (confort) ; jamais journalisé, stocké ni placé
-  dans une URL. Un refus d'iam revient par redirection (`error`, `state`, `iss`) : la PWA vérifie le `state`, efface
+  dans une URL. Un refus d'iam revient par redirection (`error`, `state`, `iss`) : la PWA vérifie le `state` et l'`iss`, efface
   le transit PKCE et affiche un message générique.
 - **Origines** : api et iam déduites de l'hôte (`www.` → `api.`, `iam.`), toujours en `https:` hors du mode mock ;
   une origine `http:` configurée est refusée.
@@ -77,7 +77,8 @@ tests/unit/   Vitest            e2e/   Playwright
   (`fetch` avec `credentials: 'include'`), une seule requête à la fois, sans nouvel essai. `__Secure-Fgp` n'est
   jamais lu (il est HttpOnly).
 - **401** : déconnexion complète (révocation par iam, cookie de rafraîchissement compris, puis purge), sans tentative
-  de rafraîchissement ; un rechargement ne rétablit pas la session. Seul le 401
+  de rafraîchissement ; un rechargement ne rétablit pas la session. Une réponse tardive à un ancien jeton (session
+  fermée ou jeton renouvelé entre-temps) fait échouer l'appel sans fermer la session en cours. Seul le 401
   `urn:medimage:problem:reauthentication-required` ouvre la fenêtre de ré-authentification.
 - **Ré-authentification** (RFC 9470) avant une action critique si la dernière authentification date de plus de
   5 min : émission (CU03), export de recherche (CU04), extraction du lien (CU05), analyse (CU08), administration
@@ -117,8 +118,9 @@ tests/unit/   Vitest            e2e/   Playwright
 | Vérification | spécialiste, responsable sécurité |
 | Analyse de copie, alertes, journal, clés | responsable sécurité |
 | Administration | administrateur |
+| Activer mon compte (`/activation`) | public, sans session |
 
-L'administrateur n'a aucun écran d'images, de clés ni de journal. Une route interdite au rôle affiche la même
+L'administrateur n'a aucun écran d'images, de clés ni de journal, et aucun autre rôle. Une route interdite au rôle affiche la même
 page qu'une route inexistante. L'affichage n'est qu'un confort : l'autorisation reste vérifiée par le serveur.
 
 ## Décisions
@@ -155,7 +157,7 @@ iam (`middleware/iam`) est la référence ; ce tableau est repris dans [`../midd
 | `password` | tel que saisi ; seul contrôle : champ requis | 12 à 128 points de code après NFKC ; hors bornes : refus sans Argon2id | contrôle de longueur retiré de la PWA (iam seul juge) |
 | `totp` | 6 chiffres | `[0-9]{6}` ; champ présent, même vide : seul le TOTP est vérifié | aucun |
 | `recovery_code` | forme canonique (`canonicalRecoveryCode`) : majuscules, sans espace ni tiret | 10 caractères de `ABCDEFGHJKMNPQRSTUVWXYZ23456789` ; refusé tant que le TOTP n'est pas confirmé | la PWA refusait un code saisi avec espaces ; rien ne disait qu'une première connexion exige un TOTP, et le mock acceptait un code de secours en première connexion → texte fixe à l'écran, mock aligné (compte `nouveau` en attente) |
-| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus | aucun ; la PWA vérifie `state`, pas encore `iss` (un seul serveur d'autorisation) |
+| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus | aucun ; la PWA vérifie `state` puis `iss` (RFC 9207 : une seule valeur, égale à l'origine d'iam) |
 | `POST /oauth/token` (code) | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, `client_id` ; `credentials: include` | idem ; pose `__Host-mit-refresh` (iam) et `__Secure-Fgp` (`Domain=<domaine>`) | aucun |
 | `POST /oauth/token` (rafraîchissement) | `grant_type=refresh_token`, `client_id`, cookie | cookie `__Host-mit-refresh` seul (jamais dans le corps), `Origin` www | aucun |
 | `POST /oauth/revoke` | Bearer, `credentials: include` | `Origin` www exigée ; révoque le jeton et la famille, efface les cookies | aucun |
@@ -177,6 +179,11 @@ Flux de première connexion (compte créé par `CreateAccount`, `add-account.sh`
 4. un code de secours est refusé tant que le secret n'est pas confirmé (raison `RECOVERY_ON_PENDING`) ; ensuite, il
    sert une seule fois.
 
+Compte créé dans l'écran Administration : l'administrateur remet un code d'activation (24 heures, une seule fois), montré une fois. Sur
+`/activation`, la personne donne ce code, scanne le QR code (ou copie la clé TOTP), choisit son mot de passe et note ses codes de secours. Le QR code
+est dessiné dans la page, sans appel réseau. Rien n'est stocké dans le navigateur, et la page est vidée quand on la quitte. Mot de
+passe oublié : même écran, avec un nouveau code remis par l'administrateur. Détails : [`../middleware/iam/docs/iam.md`](../middleware/iam/docs/iam.md), « Comptes et activation ».
+
 ## Écarts avec le contrat, la spécification ou le middleware
 
 Écarts restants. Ceux corrigés après la revue de sécurité de la PR #39 (E2 mot de passe, E3 erreurs de
@@ -189,7 +196,7 @@ Flux de première connexion (compte créé par `CreateAccount`, `add-account.sh`
 | E5 | Le type `urn:medimage:problem:reauthentication-required` est attendu dans le corps du 401 de ré-authentification. | À implémenter côté api (noté dans le contrat). |
 | E6 | §7.1 prévoit un hôte admin distinct ; l'administration est ici un écran de la PWA www. | Un second build ciblé pourra être produit si l'hôte admin est retenu. |
 | E7 | Qualification des alertes (CU10) omise : alertes en lecture seule. | À ajouter au contrat si elle est confirmée. |
-| E8 | Endpoints métier ajoutés par le contrat, sans équivalent explicite dans la spécification : `GET /destinataires?flux`, `GET /protocoles`, `GET /images/{id}/apercu`, `GET /images/{id}/roni-masque`, `POST /images/{id}/decision-roni`, `GET /reception/{id}/apercu`, `GET /reception/{id}/copie`, `POST /journal/verification`, `GET|PUT /admin/parametres`, `POST /cles/{kid}/renouvellement`, `POST /cles/{kid}/revocation`. Aucun n'existe encore dans `middleware/api`. | À valider avec l'équipe middleware. |
+| E8 | Endpoints métier ajoutés par le contrat, sans équivalent explicite dans la spécification : `GET /destinataires?flux`, `GET /protocoles`, `GET /images/{id}/apercu`, `GET /images/{id}/roni-masque`, `POST /images/{id}/decision-roni`, `GET /reception/{id}/apercu`, `GET /reception/{id}/copie`, `POST /journal/verification`, `GET|PUT /admin/parametres`, `POST /cles/{kid}/renouvellement`, `POST /cles/{kid}/revocation`. Tous existent dans `middleware/api` depuis la phase 4b. | Fait ; le contrat et `AccessMatrixTest` sont comparés à chaque build. |
 | E10 | Icône du manifeste en SVG seulement (pas de PNG 192/512). | Certaines plates-formes n'installent pas la PWA sans PNG : à fournir. |
 | E11 | Le cookie de rafraîchissement du mock s'appelle `mit-refresh-mock` et n'est pas `Secure` (http://localhost) ; le vrai est `__Host-mit-refresh`. | Sans effet en production. |
 | E13 | La PWA saisit l'identifiant, le mot de passe et le TOTP, puis les poste à iam (F-M3 de la revue) : toute XSS sur www pourrait les lire. OAuth 2.1 recommande un écran de connexion servi par le serveur d'autorisation. | Reporté : demande une page de connexion dans iam. Atténué par la CSP stricte avec Trusted Types, appliquée au déploiement. |
@@ -206,7 +213,7 @@ format CSV ni contrôle automatique de traçabilité : ce tableau est tenu à la
 | SEC04 | Service worker, stockage, aperçus | `T-SEC04` : `security-headers.test.ts`, `inbox.test.tsx`, `e2e/storage.spec.ts`, `e2e/service-worker.spec.ts` |
 | SEC07 | Messages d'erreur (corrélation) | `T-SEC07` : `errors.test.tsx` |
 | SEC08 | Import, Retry-After | `T-SEC08` : `upload.test.ts`, `errors.test.tsx`, `emission.test.tsx`, `e2e/csp.spec.ts` |
-| SEC10 | Administration ; alertes et journal en lecture | `T-SEC10` : `roles.test.tsx`, `readonly.test.tsx` |
+| SEC10 | Administration ; alertes et journal en lecture | `T-SEC10` : `roles.test.tsx`, `readonly.test.tsx`, `admin.test.tsx`, `activation.test.tsx`, `e2e/p6-comptes.spec.ts` |
 | SEC-D02 | Images (libellés DICOM en texte) | `T-SEC-D02` : `xss.test.tsx`, `e2e/csp.spec.ts` |
 | SEC-D04 | Analyse de copie | `T-SEC-D04` : `analysis.test.tsx`, `e2e/p4-fuite.spec.ts` |
 | SEC-D06 | Export de recherche | `T-SEC-D06` : `export.test.tsx` |
@@ -237,6 +244,7 @@ Versions exactes (`.npmrc` : `save-exact=true`), verrouillées par `package-lock
 | react | 19.3.1 | MIT | exécution |
 | react-dom | 19.3.1 | MIT | exécution |
 | react-router | 8.5.3 | MIT | exécution |
+| qrcode.react | 4.2.0 | ISC (contient QR Code Generator, MIT) | exécution (QR code de l'activation, dessiné en SVG dans la page, sans dépendance ni appel réseau) |
 | @eslint/js | 9.39.5 | MIT | développement |
 | @playwright/test | 1.65.2 | Apache-2.0 | développement |
 | @testing-library/dom | 10.4.2 | MIT | développement |
@@ -247,6 +255,7 @@ Versions exactes (`.npmrc` : `save-exact=true`), verrouillées par `package-lock
 | @types/react | 19.3.3 | MIT | développement |
 | @types/react-dom | 19.3.0 | MIT | développement |
 | @vitejs/plugin-react | 6.3.1 | MIT | développement |
+| ajv | 8.20.0 | MIT | développement (corps des réponses du vrai serveur comparés aux schémas du contrat) |
 | eslint | 9.39.5 | MIT | développement |
 | eslint-plugin-jsx-a11y | 6.10.2 | MIT | développement |
 | eslint-plugin-react | 7.37.5 | MIT | développement |
@@ -260,6 +269,7 @@ Versions exactes (`.npmrc` : `save-exact=true`), verrouillées par `package-lock
 | vite | 8.4.2 | MIT | développement |
 | vite-plugin-pwa | 2.0.0 | MIT | développement (génère le service worker) |
 | vitest | 5.1.2 | MIT | développement |
+| yaml | 2.9.1 | ISC | développement (lecture du contrat OpenAPI) |
 
 Notes : ESLint reste en 9 (eslint-plugin-react et jsx-a11y ne prennent pas encore ESLint 10) ; TypeScript en 6.0
 (typescript-eslint exige < 6.1). jsdom 31 demande Node ≥ 24.15 : `engines` et `engine-strict=true` l'imposent (la

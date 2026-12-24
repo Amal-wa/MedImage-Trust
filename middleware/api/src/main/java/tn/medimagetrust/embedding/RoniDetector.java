@@ -3,6 +3,7 @@ package tn.medimagetrust.embedding;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Predicate;
 
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.BURNED_IN_ANNOTATION;
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.GUARD_VIOLATION;
@@ -137,23 +138,15 @@ public final class RoniDetector {
      * l'ordre croissant ; seuls les masques distincts sont gardés (premier rencontré). Aucun refus n'est appliqué, sauf
      * {@code INVALID_INPUT}.
      *
-     * <p>Coût mémoire : un bit par bloc et les indices de blocs par masque distinct (au plus 9 × 8 × 4).</p>
+     * <p>Coût mémoire : un bit par bloc et les indices de blocs par masque distinct (au plus 9 × 8 × 4), soit jusqu'à
+     * 650 Mio à 36 Mpx : sur un serveur, préférer {@link #anyCandidate}.</p>
      *
      * @param effectiveBits profondeur effective {@code B_eff} de l'émission, lue dans le registre (jamais calculée sur la
      *                      copie) : elle fixe les coupes de premier plan
      */
     public static List<RoniProfile> candidates(PixelImage marked, int effectiveBits) {
-        if (marked == null) {
-            throw new EmbeddingException(INVALID_INPUT);
-        }
-        EmbeddingProfile.depthScale(effectiveBits);
         List<RoniProfile> out = new ArrayList<>();
-        forEachCandidate(marked, effectiveBits, p -> {
-            for (RoniProfile c : out) {
-                if (c.sameMask(p)) {
-                    return false;
-                }
-            }
+        anyCandidate(marked, effectiveBits, p -> {
             out.add(p);
             return false;
         });
@@ -161,20 +154,50 @@ public final class RoniDetector {
     }
 
     /**
-     * {@code true} si l'un des masques de {@link #candidates(PixelImage)} est celui de {@code original}. Même parcours,
-     * un seul masque en mémoire à la fois (contrôle final de la session).
+     * Présente à {@code visitor} les masques de {@link #candidates(PixelImage, int)}, dans le même ordre et chacun une
+     * fois ; s'arrête et renvoie {@code true} dès qu'il renvoie {@code true}. Un seul masque complet en mémoire à la fois,
+     * plus un bit par bloc et par masque déjà vu (20 Mio au plus à 36 Mpx).
      */
-    static boolean candidatesContain(PixelImage marked, RoniProfile original, int effectiveBits) {
-        return forEachCandidate(marked, effectiveBits, p -> p.sameMask(original));
+    public static boolean anyCandidate(PixelImage marked, int effectiveBits, Predicate<RoniProfile> visitor) {
+        if (marked == null) {
+            throw new EmbeddingException(INVALID_INPUT);
+        }
+        EmbeddingProfile.depthScale(effectiveBits);
+        List<long[]> seen = new ArrayList<>();
+        return forEachCandidate(marked, effectiveBits, bits -> {
+            for (long[] other : seen) {
+                if (Arrays.equals(other, bits)) {
+                    return false;
+                }
+            }
+            seen.add(bits.clone());
+            return true;
+        }, visitor);
     }
 
-    /** Parcours des candidats ; s'arrête et renvoie {@code true} dès que {@code visitor} renvoie {@code true}. */
-    private static boolean forEachCandidate(PixelImage marked, int effectiveBits,
-                                            java.util.function.Predicate<RoniProfile> visitor) {
+    /**
+     * {@code true} si l'un des masques de {@link #candidates(PixelImage)} est celui de {@code original}. Même parcours,
+     * aucun masque construit (contrôle final de la session).
+     */
+    static boolean candidatesContain(PixelImage marked, RoniProfile original, int effectiveBits) {
+        return marked.rows() == original.rows() && marked.cols() == original.cols()
+                && forEachCandidate(marked, effectiveBits, original::hasBits, p -> true);
+    }
+
+    /**
+     * Parcours des candidats ; s'arrête et renvoie {@code true} dès que {@code visitor} renvoie {@code true}. Les tampons
+     * servent aux 288 essais : {@code wanted} reçoit le masque d'un bit par bloc dans un tableau réutilisé, à copier pour
+     * le garder ; le profil n'est construit que s'il répond {@code true}.
+     */
+    private static boolean forEachCandidate(PixelImage marked, int effectiveBits, Predicate<long[]> wanted,
+                                            Predicate<RoniProfile> visitor) {
         Blocks blocks = Blocks.of(marked);
         int t0 = otsuThreshold(marked, blocks);
         int qMin = qOf(marked.storableMin());
         int qMax = qOf(marked.storableMax());
+        Work work = new Work(blocks);
+        int[] roni = new int[blocks.count()];
+        long[] bits = Bits.alloc(blocks.count());
         for (int k = 0; k <= 2 * EmbeddingProfile.T_SEARCH; k++) {
             int t = t0 + offsetOf(k);
             if (t < qMin || t > qMax) {
@@ -182,11 +205,11 @@ public final class RoniDetector {
             }
             Base base = base(blocks, t);
             for (int h = 0; h < EmbeddingProfile.FOREGROUND_CUT_COUNT; h++) {
-                Analysis a = analyse(blocks, base, t, EmbeddingProfile.foregroundCut(h, effectiveBits));
+                int found = work.fill(blocks, base, t, EmbeddingProfile.foregroundCut(h, effectiveBits));
                 for (int j = 0; j < EmbeddingProfile.BLOCK_CUT_COUNT; j++) {
-                    RoniProfile p = new RoniProfile(marked.rows(), marked.cols(), t, base.polarity,
-                            h * EmbeddingProfile.BLOCK_CUT_COUNT + j, a.roni(EmbeddingProfile.blockCut(j)));
-                    if (visitor.test(p)) {
+                    int n = work.roni(found, EmbeddingProfile.blockCut(j), roni, bits);
+                    if (wanted.test(bits) && visitor.test(new RoniProfile(marked.rows(), marked.cols(), t, base.polarity,
+                            h * EmbeddingProfile.BLOCK_CUT_COUNT + j, roni, n))) {
                         return true;
                     }
                 }
@@ -353,36 +376,66 @@ public final class RoniDetector {
     }
 
     private static Analysis analyse(Blocks blocks, Base base, int threshold, int cutH) {
-        int n = blocks.count();
-        if (n == 0) {
-            return new Analysis(new int[0], new long[0]);
+        Work work = new Work(blocks);
+        int m = work.fill(blocks, base, threshold, cutH);
+        return new Analysis(Arrays.copyOf(work.candidates, m), Arrays.copyOf(work.distances, m));
+    }
+
+    /** Tampons d'une analyse, réutilisables d'une coupe à l'autre. */
+    private static final class Work {
+        final int[] candidates;
+        final long[] distances;
+        private final boolean[] foreground;
+
+        Work(Blocks blocks) {
+            candidates = new int[blocks.count()];
+            distances = new long[blocks.count()];
+            foreground = new boolean[blocks.extRows() * blocks.extCols()];
         }
-        boolean[] fg = foregroundExt(blocks, base.polarity, threshold, cutH);
-        int[] cand = new int[n];
-        long[] dist = new long[n];
-        int m = 0;
-        for (int k = 0; k < n; k++) {
-            if (Bits.get(base.eroded, k) && !blocks.isPadding(k) && !foregroundNear(blocks, fg, k)) {
-                cand[m] = k;
-                dist[m] = distance(blocks.sums[k], threshold, base.polarity);
-                m++;
+
+        /** Remplit les tampons ; nombre de candidats, en ordre raster. */
+        int fill(Blocks blocks, Base base, int threshold, int cutH) {
+            foregroundExt(foreground, blocks, base.polarity, threshold, cutH);
+            int[] cand = candidates;
+            long[] dist = distances;
+            int n = blocks.count();
+            int m = 0;
+            for (int k = 0; k < n; k++) {
+                if (Bits.get(base.eroded, k) && !blocks.isPadding(k) && !foregroundNear(blocks, foreground, k)) {
+                    cand[m] = k;
+                    dist[m] = distance(blocks.sums[k], threshold, base.polarity);
+                    m++;
+                }
             }
+            return m;
         }
-        return new Analysis(Arrays.copyOf(cand, m), Arrays.copyOf(dist, m));
+
+        /** Candidats de distance {@code d ≥ cut} parmi les {@code found} premiers : indices et masque ; leur nombre. */
+        int roni(int found, long cut, int[] out, long[] bits) {
+            int[] cand = candidates;
+            long[] dist = distances;
+            Arrays.fill(bits, 0);
+            int n = 0;
+            for (int i = 0; i < found; i++) {
+                if (dist[i] >= cut) {
+                    out[n++] = cand[i];
+                    Bits.set(bits, cand[i]);
+                }
+            }
+            return n;
+        }
     }
 
     /**
      * Blocs de la grille étendue qui contiennent un pixel de premier plan : hors remplissage, du côté du corps à plus
      * de {@code cutH} niveaux de {@code q} ({@code q > T + cutH} en fond sombre, {@code q < T − cutH} en fond clair).
      */
-    private static boolean[] foregroundExt(Blocks blocks, BackgroundPolarity polarity, int threshold, int cutH) {
-        boolean[] fg = new boolean[blocks.extRows() * blocks.extCols()];
+    private static void foregroundExt(boolean[] fg, Blocks blocks, BackgroundPolarity polarity, int threshold, int cutH) {
         for (int e = 0; e < fg.length; e++) {
             fg[e] = polarity == BackgroundPolarity.DARK
                     ? blocks.maxQ[e] != Integer.MIN_VALUE && blocks.maxQ[e] > (long) threshold + cutH
                     : blocks.minQ[e] != Integer.MAX_VALUE && blocks.minQ[e] < (long) threshold - cutH;
         }
-        return fg;
     }
 
     /** Un pixel de premier plan dans le voisinage de 3 × 3 blocs (grille étendue) du bloc complet {@code block} ? */

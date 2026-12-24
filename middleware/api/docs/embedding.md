@@ -149,7 +149,7 @@ de l'original hors remplissage (`PixelPaddingValue` et sa plage) ; image entièr
 | plage des valeurs écrites, mode signé | `BitsStored` | inchangé : `BitsStored` ; le mode signé ne s'active que si une valeur sort de cette plage |
 | `roiDigest`, relecture d'une copie signée | `BitsStored` | inchangé |
 
-**Contrat du registre d'émission** (à brancher au prompt 14) : le registre enregistre `B_eff`
+**Contrat du registre d'émission** (table `emission`, V8 ; écrit par `EmissionService`) : le registre enregistre `B_eff`
 (`EmbeddingResult.effectiveBits()`) **à la place de B**, et garde `BitsStored` (`EmbeddingResult.bitsStored()`) et
 `PixelRepresentation` de l'original (module dicom). Le vérificateur ne recalcule jamais `B_eff` : il la lit dans le
 registre et la passe à `FBlockReader.of(copie, partitions, B_eff)` et à `RoniDetector.candidates(copie, B_eff)`. Une
@@ -240,7 +240,7 @@ de l'original hors remplissage (`PixelPaddingValue` et sa plage) ; image entièr
 | plage des valeurs écrites, mode signé | `BitsStored` | inchangé : `BitsStored` ; le mode signé ne s'active que si une valeur sort de cette plage |
 | `roiDigest`, relecture d'une copie signée | `BitsStored` | inchangé |
 
-**Contrat du registre d'émission** (à brancher au prompt 14) : le registre enregistre `B_eff`
+**Contrat du registre d'émission** (table `emission`, V8 ; écrit par `EmissionService`) : le registre enregistre `B_eff`
 (`EmbeddingResult.effectiveBits()`) **à la place de B**, et garde `BitsStored` (`EmbeddingResult.bitsStored()`) et
 `PixelRepresentation` de l'original (module dicom). Le vérificateur ne recalcule jamais `B_eff` : il la lit dans le
 registre et la passe à `FBlockReader.of(copie, partitions, B_eff)` et à `RoniDetector.candidates(copie, B_eff)`. Une

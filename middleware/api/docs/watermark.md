@@ -52,7 +52,7 @@ Ordre des contrôles, en échec fermé :
 
 La signature est vérifiée avec la clé publique du registre (`PublicKeyStatusRegistry`), jamais avec la KEK (SEC-K05).
 Les condensats sont comparés en temps constant (SEC-A04). Une clé révoquée refuse toutes les copies, même celles
-émises avant la révocation.
+émises avant la révocation (exception d'api, par le registre : plus bas).
 
 ### Révocation : refus total (décision de sécurité, écart au dossier v2.6, à reporter dans la v2.7)
 
@@ -73,13 +73,13 @@ la nouvelle clé. Une simple rotation (`EXPIRED` avec `validTo`) n'a pas cet eff
 restent valides (test `kidRetireValidePourUneCopieAnterieureAuRetraitSeulement`). Le refus total est vérifié par
 `kidRevoqueEstRefuseMemeSiLaDateDeWEstAnterieure`.
 
-Prévu au prompt 14 (intégration du registre) :
+**Exception par le registre** (phase 3b, `CopyCheckService.beforeRevocation`, hors de ce package). api accepte une copie
+signée par un kid révoqué si sa date d'inscription au **registre d'émission**, écrite par la base et non par le
+signataire, précède `revokedAt`, et si l'empreinte de W est celle du registre. La date lue dans W ne compte jamais. Voir
+[`controle-copies.md`](controle-copies.md).
 
-- accepter les copies antérieures à la révocation, en comparant `revokedAt` à la date d'émission **enregistrée dans le
-  registre d'émission** (écrite par le serveur, pas par le signataire), jamais à `issuedAt` lu dans W ;
-- émettre `KEY_REGISTRY_CHANGE` (déjà dans `EventType` et dans le `CHECK` SQL) à chaque écriture du registre des clés
-  (ajout, rotation, révocation, CU17). Aujourd'hui `PublicKeyStatusRegistry` n'est qu'une interface de lecture : aucun
-  code n'écrit le registre, donc aucun événement n'est émis.
+Registre des clés (CU17, table `signing_key`, [`schema.md`](schema.md)) : chaque ajout, rotation ou révocation inscrit
+`KEY_REGISTRY_CHANGE`, par l'outil `ApiAdmin` comme par la PWA (`KeyRegistryService`). Lecture : `PostgresKeyRegistry`.
 
 Émetteur différent de celui de la clé : le dossier (§8.4, V4) ne prévoit que « inconnu, expiré ou révoqué ». Un
 émetteur qui ne possède pas ce kid n'est ni une expiration ni une révocation : la paire (kid, émetteur) est absente du
@@ -96,7 +96,7 @@ condensats fournis ; `verifyCopy` prend une image, cherche le masque, lit W et S
 d'appeler `verifyWatermark`. Les deux noms disent ce que reçoit chaque méthode (une preuve, une copie) ; une
 surcharge `verifyWatermark(PixelImage, int)` mêlerait deux niveaux sous un même nom.
 
-Pour chaque masque de `RoniDetector.candidates(copie, effectiveBits)`, un par un :
+Pour chaque masque de `RoniDetector.anyCandidate(copie, effectiveBits, …)`, un seul en mémoire à la fois :
 
 1. `Partitions.of(candidat)`, puis lecture de W et de S par `LsbChannel.reader(...)` ;
 2. filtre peu coûteux : un W de format invalide écarte le candidat avant tout calcul de condensat ;
@@ -128,7 +128,7 @@ le même masque. Il ne peut en aucun cas faire accepter une autre identité que 
 ## Messages d'erreur
 
 `WatermarkFormatException` (hérite de `IllegalArgumentException`) porte un message fixe, sans chiffre ni valeur, et un
-`Code` fermé : `VERSION_NON_SUPPORTEE`, `KID_HORS_PLAGE`, `LONGUEUR_INVALIDE`, `TYPE_DE_FLUX_INCONNU`. Aucune valeur
+`Code` fermé : `VERSION_NON_SUPPORTEE`, `KID_HORS_PLAGE`, `LONGUEUR_INVALIDE`, `DATE_HORS_PLAGE`, `TYPE_DE_FLUX_INCONNU`. Aucune valeur
 (kid, octets, longueur) ne peut donc atteindre un journal.
 
 ### Alternative à la règle ArchUnit « pas de message concaténé »
@@ -150,10 +150,10 @@ par ArchUnit :
 ## Points à brancher (hors de ce package)
 
 1. **Registre** : B_eff et clé publique du kid viennent de l'appelant (registre).
-2. **Version du jeton S — `StegoService.TOKEN_S_VERSION`, à brancher au prompt 14.** W n'a pas de champ libre et S
+2. **Version du jeton S — `StegoService.TOKEN_S_VERSION`, à brancher en phase 3a (`emission.token_version`).** W n'a pas de champ libre et S
    ne contient la version qu'en AAD : l'appelant de `StegoService.extract` la fournit. Pour l'instant c'est la
    constante `StegoService.TOKEN_S_VERSION` (égale à `CryptoService.TOKEN_FORMAT_VERSION`), utilisée à l'émission et
-   dans `EmissionPipelineTest`. Au prompt 14, elle doit être lue dans le registre d'émission, enregistrée avec
+   dans `EmissionPipelineTest`. En phase 3a, elle doit être lue dans le registre d'émission, enregistrée avec
    l'émission, pour qu'un futur format 3 ne casse pas la lecture des copies émises en format 2. Le commentaire de
    `StegoService` qui disait la version « portée par W » est corrigé.
 3. **UUID de `fingerprint`** : `Messages.uuidBytes` n'est pas utilisable depuis `watermark`. Une méthode publique est

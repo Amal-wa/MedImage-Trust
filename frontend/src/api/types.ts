@@ -5,7 +5,7 @@ export type Role = 'clinicien' | 'specialiste' | 'chercheur' | 'responsable_secu
 export const ROLES: readonly Role[] = ['clinicien', 'specialiste', 'chercheur', 'responsable_securite', 'administrateur']
 
 export type Flux = 'clinique' | 'recherche'
-export type Modalite = 'CR' | 'DX' | 'CT' | 'MR'
+export type Modalite = 'CR' | 'DX' | 'CT' | 'MR' | 'MG'
 export type EtatImage = 'analyse_en_cours' | 'roni_proposee' | 'marquable' | 'non_marquable'
 
 export type MotifNonMarquable =
@@ -24,14 +24,33 @@ export interface Image {
   modalite: Modalite
   lignes: number
   colonnes: number
-  /** Texte non fiable issu du fichier : affiché comme texte seulement (SEC-W01). */
-  libelle?: string
+  /** Référence opaque tirée à l'import ; reçue par le clinicien seulement, jamais dans la liste. */
+  referenceDossier?: string
   importeeLe: string
   sha256: string
   roni?: { blocs: number; blocsRequis: number; versionProfil: string }
+  /** Présent si une autre personne doit valider la RONI (politique de l'établissement) ; absent de la liste. */
+  validationAutrePersonne?: true
 }
 
-export type DecisionRoni = { decision: 'valider' } | { decision: 'refuser'; motif: string }
+/** Page d'une liste ; `suivant` absent : dernière page. */
+export interface PageImages {
+  images: Image[]
+  suivant?: string
+}
+
+export const MOTIFS_REFUS_RONI = [
+  'zone_utile_couverte',
+  'masque_incorrect',
+  'texte_incruste',
+  'qualite_insuffisante',
+  'autre',
+] as const
+export type MotifRefusRoni = (typeof MOTIFS_REFUS_RONI)[number]
+
+export type DecisionRoni =
+  | { decision: 'valider'; aucunTexteIncruste: true }
+  | { decision: 'refuser'; motif: MotifRefusRoni }
 
 export interface Destinataire {
   id: string
@@ -56,6 +75,15 @@ export type MotifEmission =
   | 'identifiant_residuel'
   | 'attestation_absente'
   | 'original_altere'
+  | 'mode_degrade_interdit'
+  | 'service_non_configure'
+  | 'depot_refuse'
+  | 'delai_depasse'
+  | 'refusee_par_destinataire'
+  | 'texte_incruste_interdit'
+
+/** Raison d'une émission sans marque d'une image à texte incrusté. */
+export type MotifNonMarquee = 'urgence' | 'avis_diagnostique' | 'continuite_soins'
 
 export interface Emission {
   id: string
@@ -73,8 +101,12 @@ export interface CopieRecue {
   emetteur: string
   recueLe: string
   modalite: Modalite
-  libelle?: string
-  degradee?: boolean
+  degradee: boolean
+}
+
+export interface PageCopies {
+  copies: CopieRecue[]
+  suivant?: string
 }
 
 export type EtatTraitement = 'en_cours' | 'termine' | 'echec'
@@ -122,7 +154,22 @@ export interface Analyse {
   sha256?: string
 }
 
-export type RegleAlerte = 'A1' | 'A2' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7'
+export type RegleAlerte =
+  | 'A1'
+  | 'A1B'
+  | 'A2'
+  | 'A3'
+  | 'A4'
+  | 'A5'
+  | 'A6'
+  | 'A7'
+  | 'ANCHOR_FAILURE'
+  | 'VERIFICATION_STALE'
+  | 'DEGRADED_EMISSION'
+  | 'SAME_ORIGIN_ACTIVATION'
+  | 'SERVICE_NOT_CONFIGURED'
+  | 'ORPHAN_FILES'
+  | 'KEY_NOT_EXPORTED'
 
 export interface Alerte {
   id: string
@@ -130,6 +177,7 @@ export interface Alerte {
   horodatage: string
   gravite: 'haute' | 'moyenne' | 'basse'
   acteur?: string
+  detail?: string
   correlationId?: string
 }
 
@@ -143,44 +191,62 @@ export interface EvenementAudit {
   correlationId?: string
 }
 
-export interface Page<T> {
+/** Page du journal ou des alertes, la plus récente d'abord ; `suivant` : numéro d'entrée. */
+export interface PageJournal<T> {
   elements: T[]
-  page: number
-  total: number
+  suivant?: string
+}
+
+/** Résultat d'une vérification du journal ; `anomalies` : les 20 premières. */
+export interface VerificationChaine {
+  valide: boolean
+  verifieeLe: string
+  entrees: number
+  ancrages: number
+  anomalies: { nature: string; entree?: string }[]
 }
 
 export interface Compte {
   id: string
   identifiant: string
   roles: Role[]
-  etab?: string
+  etab: string
   actif: boolean
+  etat: 'a_activer' | 'actif' | 'desactive'
+  /** Échéance du code ouvert d'un compte à activer. */
+  codeExpireLe?: string
+}
+
+export interface PageComptes {
+  comptes: Compte[]
+  suivant?: string
+}
+
+/** Compte et code d'activation à usage unique, rendu une seule fois. */
+export interface CompteEtCode {
+  compte: Compte
+  codeActivation: string
+  expireLe: string
 }
 
 export interface Parametre {
-  cle: string
-  valeur: string
-  description?: string
+  cle: 'emission_degradee' | 'deuxieme_personne' | 'texte_incruste' | 'refus_copies_non_marquees'
+  valeur: 'oui' | 'non'
+  description: string
 }
 
 export type UsageCle = 'signature_w' | 'ancrage_journal'
 
-export interface ClePublique {
-  kid: string
-  etablissement: string
-  usage: UsageCle
-  clePublique: string
-  valideDu: string
-  valideAu?: string
-  statut: 'active' | 'expiree' | 'revoquee' | 'remplacee'
-  revoqueeLe?: string
-}
+export type MotifRevocation = 'compromission' | 'perte_de_controle' | 'erreur_enregistrement' | 'autre'
 
-export interface NouvelleCle {
-  kid: string
+export interface ClePublique {
+  kid: number
   etablissement: string
   usage: UsageCle
   clePublique: string
   valideDu: string
   valideAu?: string
+  statut: 'active' | 'remplacee' | 'revoquee'
+  revoqueeLe?: string
+  motif?: MotifRevocation
 }

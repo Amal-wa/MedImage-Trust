@@ -13,6 +13,15 @@ export type ApiErrorKind =
   | 'network'
   | 'invalid'
   | 'conflict'
+  | 'second_person_required'
+  | 'degraded_forbidden'
+  | 'recipient_limit'
+  | 'burned_in_forbidden'
+  | 'unmarked_reason_required'
+  | 'login_taken'
+  | 'roles_forbidden'
+  | 'own_account'
+  | 'not_configured'
   | 'too_large'
   | 'rejected'
   | 'server'
@@ -26,6 +35,15 @@ export const GENERIC_MESSAGES: Record<ApiErrorKind, string> = {
   network: 'Service indisponible. Réessayez plus tard.',
   invalid: 'La demande est invalide.',
   conflict: "L'opération est impossible dans l'état actuel.",
+  second_person_required: "Votre établissement demande qu'une autre personne valide cette image.",
+  degraded_forbidden: 'Votre établissement interdit l’émission de copies non marquées.',
+  recipient_limit: 'Cette image a déjà le nombre maximal de destinataires.',
+  burned_in_forbidden: 'Votre établissement interdit l’émission d’une image qui contient du texte incrusté.',
+  unmarked_reason_required: 'Un texte est incrusté dans cette image : indiquez la raison de l’émission.',
+  login_taken: 'Cet identifiant est déjà pris dans votre établissement.',
+  roles_forbidden: 'Un administrateur ne peut avoir aucun autre rôle.',
+  own_account: 'Vous ne pouvez pas modifier votre propre compte.',
+  not_configured: 'Service non configuré : une clé de chiffrement manque. Prévenez votre administrateur.',
   too_large: 'Le fichier dépasse la taille autorisée.',
   rejected: 'Le fichier ou la demande a été refusé par le serveur.',
   server: 'Une erreur est survenue côté serveur.',
@@ -60,6 +78,24 @@ export function parseRetryAfter(value: string | null, now: number = Date.now()):
   return Math.min(3600, Math.max(1, Math.ceil((date - now) / 1000)))
 }
 
+/** Problèmes précisés par leur type (core, Problems) ; le statut doit aussi correspondre. */
+const KIND_BY_TYPE: Record<string, { status: number; kind: ApiErrorKind }> = {
+  'urn:medimage:problem:service-not-configured': { status: 503, kind: 'not_configured' },
+  'urn:medimage:problem:second-person-required': { status: 409, kind: 'second_person_required' },
+  'urn:medimage:problem:degraded-mode-forbidden': { status: 409, kind: 'degraded_forbidden' },
+  'urn:medimage:problem:recipient-limit': { status: 409, kind: 'recipient_limit' },
+  'urn:medimage:problem:burned-in-forbidden': { status: 409, kind: 'burned_in_forbidden' },
+  'urn:medimage:problem:unmarked-reason-required': { status: 409, kind: 'unmarked_reason_required' },
+  'urn:medimage:problem:login-taken': { status: 409, kind: 'login_taken' },
+  'urn:medimage:problem:role-combination-forbidden': { status: 409, kind: 'roles_forbidden' },
+  'urn:medimage:problem:own-account': { status: 409, kind: 'own_account' },
+}
+
+export function kindForProblem(status: number, type: string | undefined): ApiErrorKind {
+  const known = type !== undefined && Object.hasOwn(KIND_BY_TYPE, type) ? KIND_BY_TYPE[type] : undefined
+  return known?.status === status ? known.kind : kindForStatus(status)
+}
+
 export function kindForStatus(status: number): ApiErrorKind {
   if (status === 403 || status === 404) return 'not_found'
   if (status === 429 || status === 503) return 'busy'
@@ -71,7 +107,7 @@ export function kindForStatus(status: number): ApiErrorKind {
   return 'server'
 }
 
-/** Problème RFC 9457 réduit aux seuls champs utilisés : type (pour la ré-authentification) et correlationId. */
+/** Problème RFC 9457 réduit aux seuls champs utilisés : type (comparé à une liste fermée) et correlationId. */
 export interface ProblemFields {
   type: string | undefined
   correlationId: string | undefined

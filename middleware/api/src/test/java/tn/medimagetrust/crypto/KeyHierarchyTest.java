@@ -8,7 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.DisplayName;
@@ -71,18 +73,56 @@ class KeyHierarchyTest {
     }
 
     @Test
-    @DisplayName("Cinq clés distinctes par établissement (K_tok, K_F, K_store, graine SK, graine K_log)")
-    void cinqClesDistinctes() {
+    @DisplayName("Six clés distinctes par établissement (K_tok, K_F, K_store, K_uid, graine SK, graine K_log)")
+    void sixClesDistinctes() {
         InMemoryKeyProvider keys = new InMemoryKeyProvider();
         keys.registerNewKek(7);
         Set<String> seen = new HashSet<>();
         seen.add(HEX.formatHex(KeyDerivation.kTok(keys, 7).getEncoded()));
         seen.add(HEX.formatHex(KeyDerivation.kF(keys, 7)));
         seen.add(HEX.formatHex(KeyDerivation.kStore(keys, 7).getEncoded()));
+        seen.add(HEX.formatHex(KeyDerivation.kUid(keys, 7).getEncoded()));
         seen.add(HEX.formatHex(KeyDerivation.signingSeed(keys, 7)));
         seen.add(HEX.formatHex(KeyDerivation.logSeed(keys, 7)));
         seen.add(HEX.formatHex(keys.kek(7).getEncoded()));
-        assertEquals(6, seen.size());
+        assertEquals(7, seen.size());
+    }
+
+    @Test
+    @DisplayName("Pseudonyme d'un UID : stable dans un protocole, différent d'un protocole, d'un kid ou d'un UID à l'autre")
+    void pseudonymes() {
+        InMemoryKeyProvider keys = new InMemoryKeyProvider();
+        keys.registerNewKek(7);
+        keys.registerNewKek(8);
+        CryptoService crypto = new CryptoService(keys);
+        byte[] protocol = new byte[16];
+        byte[] other = new byte[16];
+        other[15] = 1;
+        byte[] a = crypto.pseudonym(7, protocol, "2.25.11");
+        assertEquals(16, a.length);
+        assertArrayEquals(a, crypto.pseudonym(7, protocol, "2.25.11"));
+        Set<String> seen = new HashSet<>();
+        for (byte[] p : List.of(a, crypto.pseudonym(7, other, "2.25.11"), crypto.pseudonym(8, protocol, "2.25.11"),
+                crypto.pseudonym(7, protocol, "2.25.12"))) {
+            seen.add(HEX.formatHex(p));
+        }
+        assertEquals(4, seen.size());
+        assertThrows(IllegalArgumentException.class, () -> crypto.pseudonym(7, new byte[15], "2.25.11"));
+    }
+
+    @Test
+    @DisplayName("Clé d'ancrage de la plateforme : une paire par chaîne et par kid, distincte de K_log")
+    void clesDeChaine() {
+        InMemoryKeyProvider keys = new InMemoryKeyProvider();
+        keys.registerNewKek(7);
+        keys.registerNewKek(8);
+        CryptoService crypto = new CryptoService(keys);
+        UUID chain = new UUID(1, 2);
+        assertEquals(crypto.chainKeyPair(7, chain).getPublic(), crypto.chainKeyPair(7, chain).getPublic());
+        assertEquals(5, Set.of(crypto.chainKeyPair(7, chain).getPublic(), crypto.chainKeyPair(7, new UUID(2, 1)).getPublic(),
+                crypto.chainKeyPair(7, new UUID(0, 0)).getPublic(), crypto.chainKeyPair(8, chain).getPublic(),
+                crypto.logKeyPair(7).getPublic()).size());
+        assertThrows(IllegalArgumentException.class, () -> crypto.chainKeyPair(9, chain));
     }
 
     @Test
@@ -91,8 +131,12 @@ class KeyHierarchyTest {
         assertEquals("MIT-KTOK-v1", KeyDerivation.K_TOK);
         assertEquals("MIT-KF-v1", KeyDerivation.K_F);
         assertEquals("MIT-KSTORE-v1", KeyDerivation.K_STORE);
+        assertEquals("MIT-KUID-v1", KeyDerivation.K_UID);
+        assertEquals("MIT-UID-v1", KeyDerivation.UID_SUBKEY);
         assertEquals("MIT-SIG-v1", KeyDerivation.SIG_SEED);
         assertEquals("MIT-LOG-v1", KeyDerivation.LOG_SEED);
+        assertEquals("MIT-KCHAIN-v1", KeyDerivation.K_CHAIN);
+        assertEquals("MIT-CHAIN-v1", KeyDerivation.CHAIN_SEED);
         assertArrayEquals("MIT-S-v1".getBytes(StandardCharsets.US_ASCII),
                 KeyDerivation.S_SUBKEY.getBytes(StandardCharsets.US_ASCII));
     }

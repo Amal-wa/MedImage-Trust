@@ -137,6 +137,15 @@ class AnchorTest {
     }
 
     @Test
+    void volumeFichierRemplaceParUnGrandFichierJamaisLuEnEntier(@TempDir Path dir) throws Exception {
+        FileAnchorStore s = new FileAnchorStore(dir);
+        Files.write(dir.resolve("anchor-" + DAY + ".bin"), new byte[1 << 20]);
+        byte[] read = s.read(DAY).orElseThrow();
+        assertEquals(Anchor.ENCODED_LENGTH + 1, read.length);
+        assertThrows(IllegalArgumentException.class, () -> Anchor.decode(read));
+    }
+
+    @Test
     void fichiersEtrangersIgnoresParLaListe(@TempDir Path dir) throws Exception {
         FileAnchorStore s = new FileAnchorStore(dir);
         Files.writeString(dir.resolve("notes.txt"), "x");

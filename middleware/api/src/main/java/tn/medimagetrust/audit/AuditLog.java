@@ -18,8 +18,6 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class AuditLog {
 
-    private static final int MAX_ATTEMPTS = 3;
-
     private final AuditStore store;
     private final AlertEngine engine;
     private final AlertSink sink;
@@ -42,13 +40,33 @@ public final class AuditLog {
     public AuditEntry append(AuditEvent event) {
         AuditEntry entry = write(event);
         if (engine != null && event.type() != EventType.ALERT_RAISED) {
-            for (Alert alert : engine.evaluate(entry)) {
-                write(new AuditEvent(event.timestamp(), EventType.ALERT_RAISED, "system",
-                        alert.rule().name(), Result.SUCCESS, event.correlationId()));
-                deliver(alert);
-            }
+            raise(event, engine.evaluate(entry));
         }
         return entry;
+    }
+
+    /**
+     * Événement que la base a déjà écrit dans la chaîne ({@code deposit_reception}) : évalue les règles d'alerte sans
+     * l'écrire une seconde fois. L'alerte propre à une émission dégradée est déjà dans la chaîne, écrite avec le dépôt :
+     * elle est seulement signalée ici.
+     */
+    public void observe(AuditEvent event) {
+        if (engine == null) {
+            return;
+        }
+        if (event.type() == EventType.COPY_ISSUED_DEGRADED) {
+            deliver(new Alert(AlertRule.DEGRADED_EMISSION, event.actor(), event.timestamp(), 1, -1,
+                    event.correlationId()));
+        }
+        raise(event, engine.evaluate(event, -1));
+    }
+
+    private void raise(AuditEvent event, List<Alert> alerts) {
+        for (Alert alert : alerts) {
+            write(new AuditEvent(event.timestamp(), EventType.ALERT_RAISED, "system",
+                    alert.rule().name(), Result.SUCCESS, event.correlationId()));
+            deliver(alert);
+        }
     }
 
     public long sinkFailures() {
@@ -56,19 +74,7 @@ public final class AuditLog {
     }
 
     private synchronized AuditEntry write(AuditEvent event) {
-        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-            Optional<AuditEntry> head = store.head();
-            long seq = head.map(h -> h.seq() + 1).orElse(1L);
-            byte[] prev = head.map(AuditEntry::entryHash).orElseGet(store::genesis);
-            AuditEntry entry = AuditChain.build(seq, event, prev);
-            try {
-                store.append(entry);
-                return entry;
-            } catch (AuditConflictException conflict) {
-                // un autre nœud a écrit entre-temps : relire la tête et recommencer
-            }
-        }
-        throw new AuditException("Journal indisponible : conflits d'écriture répétés");
+        return store.appendNext(event);
     }
 
     private void deliver(Alert alert) {

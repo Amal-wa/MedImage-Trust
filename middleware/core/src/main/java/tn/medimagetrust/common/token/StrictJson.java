@@ -4,6 +4,7 @@ import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonArrayBuilder;
 import jakarta.json.JsonConfig;
+import jakarta.json.JsonNumber;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonString;
@@ -140,6 +141,27 @@ public final class StrictJson {
             throw new IllegalArgumentException("Champ invalide");
         }
         return s.getString();
+    }
+
+    /** Entier strictement positif facultatif (null si absent) ; un autre type, une fraction ou un dépassement est refusé. */
+    public static Integer optionalPositiveInt(JsonObject o, String name) {
+        JsonValue v = o.get(name);
+        if (v == null) {
+            return null;
+        }
+        if (!(v instanceof JsonNumber n)) {
+            throw new IllegalArgumentException("Champ invalide");
+        }
+        int value;
+        try {
+            value = n.intValueExact();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("Champ invalide");
+        }
+        if (value < 1) {
+            throw new IllegalArgumentException("Champ invalide");
+        }
+        return value;
     }
 
     /** Liste de chaînes facultative (vide si absente) ; tout élément non chaîne est refusé. */

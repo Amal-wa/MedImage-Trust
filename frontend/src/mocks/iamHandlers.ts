@@ -20,6 +20,11 @@ export function createIamHandlers(iamOrigin: string, iam: MockIam) {
     }
     return new HttpResponse(r.body ?? null, { status: r.status, headers: r.headers ?? {} })
   }
+  const admin = async ({ request }: { request: Request }) => {
+    const url = new URL(request.url)
+    const bearer = bearerOf(request.headers.get('Authorization'))
+    return respond(iam.admin(request.method, url.pathname, url.searchParams, bearer, await request.text()))
+  }
   const cookies = (req: Request) => ({ ...parseCookies(req.headers.get('Cookie')), ...jar })
   return {
     jar,
@@ -34,6 +39,14 @@ export function createIamHandlers(iamOrigin: string, iam: MockIam) {
       http.post(`${iamOrigin}/oauth/revoke`, ({ request }) =>
         respond(iam.revoke(bearerOf(request.headers.get('Authorization')), cookies(request))),
       ),
+      http.get(`${iamOrigin}/admin/comptes`, admin),
+      http.post(`${iamOrigin}/admin/comptes`, admin),
+      http.patch(`${iamOrigin}/admin/comptes/:compteId`, admin),
+      http.post(`${iamOrigin}/admin/comptes/:compteId/activation`, admin),
+      http.post(`${iamOrigin}/admin/comptes/:compteId/second-facteur`, admin),
+      http.post(`${iamOrigin}/admin/comptes/:compteId/mot-de-passe`, admin),
+      http.post(`${iamOrigin}/activation/debut`, async ({ request }) => respond(iam.activation('debut', await request.text()))),
+      http.post(`${iamOrigin}/activation/fin`, async ({ request }) => respond(iam.activation('fin', await request.text()))),
     ],
   }
 }

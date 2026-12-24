@@ -10,6 +10,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.AuthenticationFilter;
 import tn.medimagetrust.common.security.FingerprintCookie;
@@ -291,6 +292,45 @@ class PostgresInterchangeabilityTest {
         assertEquals(401, whoami(access2, fgp2), "famille révoquée par B : jeton d'accès refusé");
         assertEquals(400, refresh(a, cookie(rotated, "__Host-mit-refresh")).getStatus(),
                 "jeton le plus récent refusé sur A");
+    }
+
+    @Test
+    @DisplayName("Jeton émis par A, compte désactivé par B, requête suivante vers api refusée ; le cookie représenté n'est pas "
+            + "noté comme une réutilisation")
+    void disabledAccountIsRefusedAtOnce() throws Exception {
+        Created c = account();
+        String v = verifier();
+        Response first = exchange(a, code(a, c, v, ip()), v);
+        Response tokens = refresh(b, cookie(first, "__Host-mit-refresh"));
+        String access = access(tokens);
+        String fgp = cookie(tokens, FingerprintCookie.NAME);
+        assertEquals(200, whoami(access, fgp));
+
+        RepositoryIamStore onB = new RepositoryIamStore(() -> unitB);
+        UUID id = onB.findAccountByLogin(tenant, c.login()).orElseThrow().id();
+        assertTrue(onB.setDisabled(tenant, id, true, Instant.now()));
+        assertEquals(401, whoami(access, fgp), "refusé tout de suite, bien avant l'expiration du jeton");
+        for (Instance i : List.of(a, b, a)) {
+            assertEquals(400, refresh(i, cookie(tokens, "__Host-mit-refresh")).getStatus());
+        }
+        assertEquals(0, reuses(id), "compte désactivé, pas un vol de cookie");
+
+        assertTrue(onB.setDisabled(tenant, id, false, Instant.now()));
+        assertEquals(401, whoami(access, fgp), "réactivé : l'ancienne session reste fermée");
+        assertEquals(400, refresh(a, cookie(first, "__Host-mit-refresh")).getStatus());
+        assertTrue(reuses(id) > 0, "cookie déjà échangé : vraie réutilisation, toujours notée");
+    }
+
+    /** Réutilisations de jeton notées au journal d'audit pour ce compte. */
+    private static long reuses(UUID account) throws Exception {
+        try (java.sql.Connection c = db.admin(); java.sql.PreparedStatement ps = c.prepareStatement(
+                "SELECT count(*) FROM audit_log WHERE actor = ? AND resource ILIKE '%:refresh_reuse'")) {
+            ps.setString(1, account.toString());
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     @Test

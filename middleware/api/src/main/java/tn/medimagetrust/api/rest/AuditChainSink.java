@@ -1,11 +1,12 @@
 package tn.medimagetrust.api.rest;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tn.medimagetrust.api.data.ApiPersistence;
+import tn.medimagetrust.api.data.PostgresAuditStore;
 import tn.medimagetrust.audit.AlertEngine;
 import tn.medimagetrust.audit.AuditLog;
 import tn.medimagetrust.audit.EventType;
-import tn.medimagetrust.audit.InMemoryAlertSink;
-import tn.medimagetrust.audit.InMemoryAuditStore;
 import tn.medimagetrust.audit.Result;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditChainFormat;
@@ -32,15 +33,23 @@ import java.util.function.Function;
  *   <tr><td>TOKEN_REVOKED</td><td>LOGOUT (déconnexion volontaire)</td></tr>
  *   <tr><td>PRIVILEGE_CHANGE</td><td>ROLE_CHANGE (alerte A5)</td></tr>
  *   <tr><td>EMISSION</td><td>COPY_ISSUED</td></tr>
+ *   <tr><td>EMISSION_DEGRADED</td><td>COPY_ISSUED_DEGRADED (alerte A4) ; écrit par la base, observé ici</td></tr>
  *   <tr><td>DOWNLOAD</td><td>COPY_DOWNLOADED</td></tr>
+ *   <tr><td>COPY_PREVIEW</td><td>COPY_VIEWED</td></tr>
+ *   <tr><td>INTEGRITY_FAILURE</td><td>ORIGINAL_HASH_MISMATCH (alerte A6)</td></tr>
+ *   <tr><td>SERVICE_NOT_CONFIGURED</td><td>SERVICE_NOT_CONFIGURED (alerte du même nom)</td></tr>
  *   <tr><td>VERIFICATION</td><td>VERIFICATION_PERFORMED</td></tr>
+ *   <tr><td>EXTRACTION</td><td>EXTRACTION_DENIED si refusée (alerte A3), EXTRACTION_PERFORMED sinon</td></tr>
+ *   <tr><td>ANALYSIS</td><td>COPY_ANALYZED</td></tr>
+ *   <tr><td>RESEARCH_EXPORT</td><td>RESEARCH_EXPORT_REFUSED si refusé ou en échec, RESEARCH_EXPORT sinon</td></tr>
  *   <tr><td>ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED</td><td>ACCESS_DENIED</td></tr>
- *   <tr><td>SUSPICIOUS_FILE</td><td>FILE_REJECTED si refusé (alerte A2), FILE_IMPORTED sinon</td></tr>
+ *   <tr><td>SUSPICIOUS_FILE, IMPORT</td><td>FILE_REJECTED si refusé (alerte A2), FILE_IMPORTED sinon</td></tr>
  *   <tr><td>KEY_ROTATION</td><td>KEY_ROTATION</td></tr>
+ *   <tr><td>RONI_VALIDATED, RONI_REFUSED</td><td>ROI_VALIDATED, ROI_REFUSED (alerte A4)</td></tr>
  * </table>
  *
  * <p>Les seuls regroupements sont des variantes d'un même fait, comptées ensemble par les alertes : échec
- * d'authentification (A1, A1B) et accès refusé. Ils sont figés par {@code AuditAdaptersTest} : un nouveau
+ * d'authentification (A1, A1B), accès refusé et fichier entrant. Ils sont figés par {@code AuditAdaptersTest} : un nouveau
  * regroupement fait échouer le test. Le type commun exact reste dans {@code resource}.</p>
  *
  * <p><b>Une chaîne par tenant.</b> Chaque événement est écrit dans la chaîne du tenant qu'il porte
@@ -48,9 +57,9 @@ import java.util.function.Function;
  * tenant, de sorte que la chaîne d'un établissement se vérifie seule. Les événements de la plateforme (jeton refusé
  * avant d'en connaître le tenant, rotation des clés) vont dans la chaîne du tenant plateforme.</p>
  *
- * <p><b>Écart connu.</b> La chaîne est encore en mémoire ({@link InMemoryAuditStore}) et les alertes restent dans un
- * {@link InMemoryAlertSink} : la persistance (PostgreSQL, table {@code audit_log} à colonne {@code tenant_id} et
- * sécurité au niveau des lignes) et la livraison des alertes viennent au prompt 14.</p>
+ * <p><b>Persistance.</b> En production, la chaîne est la table {@code audit_log} ({@link PostgresAuditStore}), la même
+ * que celle d'iam. Les alertes sont inscrites dans la chaîne ({@code ALERT_RAISED}) et signalées dans le journal du
+ * serveur ({@link AlertLog}). Les fenêtres de comptage du moteur d'alertes restent propres à une instance.</p>
  *
  * <p>Une écriture impossible lève l'exception de {@link AuditLog} : l'appelant refuse l'opération (échec fermé).</p>
  */
@@ -60,10 +69,13 @@ public class AuditChainSink implements AuditSink {
     private final Function<UUID, AuditLog> factory;
     private final Map<UUID, AuditLog> logs = new ConcurrentHashMap<>();
 
-    /** Bean CDI : une chaîne en mémoire par tenant (écart, persistance au prompt 14), alertes communes. */
+    @Inject
+    ApiPersistence persistence;
+
+    /** Bean CDI : la chaîne de chaque tenant dans PostgreSQL. */
     public AuditChainSink() {
-        InMemoryAlertSink alerts = new InMemoryAlertSink();
-        this.factory = tenant -> new AuditLog(new InMemoryAuditStore(tenant), new AlertEngine(), alerts);
+        this.factory = tenant -> new AuditLog(new PostgresAuditStore(persistence.sessions(), tenant), new AlertEngine(),
+                new AlertLog());
     }
 
     /** Chaînes données (tests) : {@code factory} fournit la chaîne d'un tenant, appelée une fois par tenant. */
@@ -79,8 +91,17 @@ public class AuditChainSink implements AuditSink {
 
     @Override
     public void record(AuditEvent event) {
-        log(event.tenant()).append(new tn.medimagetrust.audit.AuditEvent(event.timestamp(), type(event),
-                event.actor(), resource(event), result(event), event.correlationId()));
+        log(event.tenant()).append(chained(event));
+    }
+
+    @Override
+    public void observe(AuditEvent event) {
+        log(event.tenant()).observe(chained(event));
+    }
+
+    private static tn.medimagetrust.audit.AuditEvent chained(AuditEvent event) {
+        return new tn.medimagetrust.audit.AuditEvent(event.timestamp(), type(event), event.actor(), resource(event),
+                result(event), event.correlationId());
     }
 
     /** Type de la chaîne : correspondance unique de {@link AuditChainFormat#chainType} (core, partagée avec iam). */

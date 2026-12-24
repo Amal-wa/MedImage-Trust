@@ -49,6 +49,10 @@
     -->
     <testcontainers.version>1.21.4</testcontainers.version>
     <postgresql.version>42.7.15</postgresql.version>
+    <!-- Magasin d'identifiants des KEK (api). Fourni par WildFly : version de son module, contrôlée comme Hibernate. -->
+    <elytron.version>2.9.4.Final</elytron.version>
+    <!-- Lecture du contrat OpenAPI de la PWA par AccessMatrixTest (api), portée test. -->
+    <snakeyaml.version>2.4</snakeyaml.version>
     <!--
       Jakarta Data (dépôts) et Jakarta Persistence (entités) : fournisseur de WildFly 42.0.0.Final, Hibernate ORM
       7.4.13.Final (propriété version.org.hibernate.orm du BOM org.wildfly.bom:wildfly-ee:42.0.0.Final ; Jakarta Data
@@ -107,6 +111,24 @@
         <scope>provided</scope>
       </dependency>
       <dependency>
+        <groupId>org.wildfly.security</groupId>
+        <artifactId>wildfly-elytron-credential-store</artifactId>
+        <version>${elytron.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.wildfly.security</groupId>
+        <artifactId>wildfly-elytron-password-impl</artifactId>
+        <version>${elytron.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.wildfly.security</groupId>
+        <artifactId>wildfly-elytron-encryption</artifactId>
+        <version>${elytron.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
         <groupId>tn.medimage</groupId>
         <artifactId>medimage-core</artifactId>
         <version>${project.version}</version>
@@ -157,6 +179,12 @@
         <groupId>com.tngtech.archunit</groupId>
         <artifactId>archunit-junit5</artifactId>
         <version>${archunit.version}</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.yaml</groupId>
+        <artifactId>snakeyaml</artifactId>
+        <version>${snakeyaml.version}</version>
         <scope>test</scope>
       </dependency>
       <dependency>

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.iam.data.IamPersistence;
 
 import java.util.List;

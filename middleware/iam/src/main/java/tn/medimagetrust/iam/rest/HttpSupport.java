@@ -81,7 +81,7 @@ final class HttpSupport {
      * qui l'encode. Nom inconnu ou valeur hors forme : refus (exception), aucune redirection. Sans cache ni référent ;
      * {@code Retry-After} (secondes, arrondi au-dessus) pour le ralentissement par adresse.
      */
-    static Response authorizeRedirect(String registeredRedirectUri, Map<String, String> params, Duration retryAfter) {
+    static Response redirectToClient(String registeredRedirectUri, Map<String, String> params, Duration retryAfter) {
         UriBuilder location = UriBuilder.fromUri(registeredRedirectUri);
         Map<String, String> checked = new LinkedHashMap<>();
         for (Map.Entry<String, String> param : params.entrySet()) {
@@ -223,7 +223,7 @@ final class HttpSupport {
     /** Adresse du client : connexion, puis {@code X-Forwarded-For} seulement derrière un mandataire de confiance. */
     static String clientIp(HttpServletRequest request, OAuthSettings settings) {
         if (request == null) {
-            return "inconnue";
+            return ClientAddress.UNKNOWN;
         }
         List<String> xff = request.getHeaders("X-Forwarded-For") == null ? List.of()
                 : Collections.list(request.getHeaders("X-Forwarded-For"));

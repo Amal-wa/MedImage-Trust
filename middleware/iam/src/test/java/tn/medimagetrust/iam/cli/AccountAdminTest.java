@@ -164,6 +164,23 @@ class AccountAdminTest {
     }
 
     @Test
+    @DisplayName("reset-mfa sur un compte jamais activé : refusé avec la raison, rien n'est changé ni audité")
+    void resetMfaOfPendingAccount() {
+        java.time.Instant now = f.clock.instant();
+        assertTrue(f.store.createPendingAccount(f.tenant, "bob-h1", List.of(Roles.CLINICIEN), "H1",
+                new tn.medimagetrust.iam.account.Activation(UUID.randomUUID(), UUID.randomUUID(),
+                        tn.medimagetrust.iam.account.Activation.Purpose.CREATION, "condensat", alice.id(), now,
+                        now.plus(Duration.ofHours(24)), null)));
+        int events = f.audit.events.size();
+        assertTrue(AccountAdmin.resetMfa(f.store, f.audit, f.clock, options("reset-mfa", "bob-h1"), f.cipher, f.hasher,
+                f.random, out).isEmpty());
+        assertTrue(output.toString().contains("Compte jamais activé"));
+        assertEquals(events, f.audit.events.size());
+        UUID bob = f.store.findAccountByLogin(f.tenant, "bob-h1").orElseThrow().id();
+        assertEquals(1, f.store.openActivations(f.tenant, List.of(bob)).size(), "code toujours ouvert");
+    }
+
+    @Test
     @DisplayName("Compte ou tenant introuvable, audit impossible : rien n'est changé ; arguments refusés avec la raison")
     void refusals() {
         assertTrue(AccountAdmin.setDisabled(f.store, f.audit, f.clock, options("disable", "inconnu-h1"), true, out)

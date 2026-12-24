@@ -48,7 +48,7 @@ export function InboxItem() {
     <section aria-labelledby="copie">
       <h1 id="copie">Copie reçue</h1>
       <p>
-        De {c.emetteur}, reçue le {formatDate(c.recueLe)} · {c.modalite} · <span data-testid="libelle">{c.libelle ?? '—'}</span>
+        De {c.emetteur}, reçue le {formatDate(c.recueLe)} · {c.modalite}
       </p>
       {c.degradee && (
         <Notice kind="avertissement" title="Copie non marquée">

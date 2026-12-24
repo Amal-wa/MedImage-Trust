@@ -158,11 +158,14 @@ export async function completeLogin(search: string): Promise<CallbackResult> {
   const transit = takeTransit()
   const state = params.get('state')
   if (!transit || !state || state !== transit.state) return { ok: false, reason: 'state' }
+  // RFC 9207 : réponse d'un autre émetteur, sans émetteur ou avec deux → refus, rien n'est envoyé à iam.
+  const cfg = getConfig()
+  const issuers = params.getAll('iss')
+  if (issuers.length !== 1 || issuers[0] !== cfg.iamOrigin) return { ok: false, reason: 'state' }
   const error = params.get('error')
   if (error !== null) return { ok: false, reason: error === 'temporarily_unavailable' ? 'busy' : 'refused' }
   const code = params.get('code')
   if (!code) return { ok: false, reason: 'state' }
-  const cfg = getConfig()
   let res: Response
   try {
     res = await iamPost('/oauth/token', {

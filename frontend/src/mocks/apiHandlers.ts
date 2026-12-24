@@ -3,17 +3,18 @@ import type {
   Alerte,
   Analyse,
   ClePublique,
-  Compte,
   CopieRecue,
   Destinataire,
   Emission,
   EvenementAudit,
   Image,
+  MotifRevocation,
   Parametre,
   Protocole,
   Role,
   Verification,
 } from '../api/types'
+import { MOTIFS_REFUS_RONI } from '../api/types'
 import { readClaims, type Claims } from '../auth/claims'
 import { PREVIEW_PNG_BASE64, RONI_MASK_PNG_BASE64 } from './images'
 
@@ -28,13 +29,16 @@ import { PREVIEW_PNG_BASE64, RONI_MASK_PNG_BASE64 } from './images'
  *  - « altere » : le serveur renvoie un SHA-256 différent (SEC-F03) ;
  *  - « erreur » : 500 générique avec identifiant de corrélation (SEC07) ;
  *  - vérification « falsifie » / « revoquee » : non conforme ; analyse « fuite » : attribuée, « recadree » : incertaine ;
- *  - extraction « sans-jeton » : 404 (rien n'est restitué).
+ *  - extraction « sans-jeton » : 404 (rien n'est restitué) ;
+ *  - « deuxieme-personne » à l'import : une autre personne doit valider la RONI ;
+ *  - « non-configure » à l'import : 503, établissement sans clé.
  */
 const REAUTH_MAX_AGE_MS = 5 * 60 * 1000
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
-let seq = 0
+// Au-delà des identifiants fixes d'IDS : leur fin, affichée à l'écran, reste unique.
+let seq = 0x1000
 function uuid(): string {
   seq++
   return `00000000-0000-4000-8000-${seq.toString(16).padStart(12, '0')}`
@@ -85,10 +89,11 @@ function png(b64: string) {
 interface Db {
   images: Image[]
   analyseRestante: Map<string, number>
+  /** Image dont l'importateur ne peut pas valider la RONI. */
+  deuxiemePersonne: Map<string, string>
   emissions: Map<string, Emission & { cible: 'emise' | 'emise_degradee' }>
   verifications: Map<string, Verification>
   analyses: Map<string, Analyse>
-  comptes: Compte[]
   parametres: Parametre[]
   cles: ClePublique[]
 }
@@ -97,18 +102,28 @@ const SYN_SHA = 'a'.repeat(64)
 export const IDS = {
   imgRoni: '10000000-0000-4000-8000-000000000001',
   imgNonMarquable: '10000000-0000-4000-8000-000000000002',
-  imgXss: '10000000-0000-4000-8000-000000000003',
+  imgMarquable2: '10000000-0000-4000-8000-000000000003',
   imgMarquable: '10000000-0000-4000-8000-000000000004',
+  imgTexteIncruste: '10000000-0000-4000-8000-000000000005',
   destSpec: '20000000-0000-4000-8000-000000000001',
   destLabo: '20000000-0000-4000-8000-000000000002',
   protoAvecJeton: '30000000-0000-4000-8000-000000000001',
   protoSansJeton: '30000000-0000-4000-8000-000000000002',
   copieClinique: '40000000-0000-4000-8000-000000000001',
   copieRecherche: '40000000-0000-4000-8000-000000000002',
-  compteClin: '50000000-0000-4000-8000-000000000001',
+  copieHostile: '40000000-0000-4000-8000-000000000003',
 } as const
 
 export const XSS_LABEL = '<script>alert(1)</script>'
+
+/** Les deux clés publiques d'un kid (points Ed25519 publics de la RFC 8032). */
+function mockKey(kid: number, valideDu: string, etat: Pick<ClePublique, 'statut' | 'valideAu' | 'revoqueeLe' | 'motif'>): ClePublique[] {
+  const cle = { kid, etablissement: 'Hôpital H1 (synthétique)', valideDu, ...etat }
+  return [
+    { ...cle, usage: 'signature_w', clePublique: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo' },
+    { ...cle, usage: 'ancrage_journal', clePublique: 'PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw' },
+  ]
+}
 
 function freshDb(): Db {
   return {
@@ -119,10 +134,9 @@ function freshDb(): Db {
         modalite: 'CT',
         lignes: 512,
         colonnes: 512,
-        libelle: 'Scanner thoracique synthétique',
         importeeLe: '2026-12-01T09:00:00Z',
         sha256: SYN_SHA,
-        roni: { blocs: 1210, blocsRequis: 290, versionProfil: 'v2' },
+        roni: { blocs: 1210, blocsRequis: 290, versionProfil: '4' },
       },
       {
         id: IDS.imgNonMarquable,
@@ -131,18 +145,15 @@ function freshDb(): Db {
         modalite: 'MR',
         lignes: 256,
         colonnes: 256,
-        libelle: 'IRM synthétique 256 × 256',
         importeeLe: '2026-12-01T09:05:00Z',
         sha256: SYN_SHA,
-        roni: { blocs: 140, blocsRequis: 290, versionProfil: 'v2' },
       },
       {
-        id: IDS.imgXss,
+        id: IDS.imgMarquable2,
         etat: 'marquable',
         modalite: 'CR',
         lignes: 1024,
         colonnes: 1024,
-        libelle: XSS_LABEL,
         importeeLe: '2026-12-01T09:10:00Z',
         sha256: SYN_SHA,
       },
@@ -152,51 +163,58 @@ function freshDb(): Db {
         modalite: 'DX',
         lignes: 2048,
         colonnes: 2048,
-        libelle: 'Radiographie synthétique validée',
         importeeLe: '2026-12-01T09:15:00Z',
         sha256: SYN_SHA,
-        roni: { blocs: 5400, blocsRequis: 290, versionProfil: 'v2' },
+        roni: { blocs: 5400, blocsRequis: 290, versionProfil: '4' },
+      },
+      {
+        id: IDS.imgTexteIncruste,
+        etat: 'non_marquable',
+        motifNonMarquable: 'annotation_incrustee',
+        modalite: 'MG',
+        lignes: 640,
+        colonnes: 480,
+        importeeLe: '2026-12-01T08:55:00Z',
+        sha256: SYN_SHA,
       },
     ],
     analyseRestante: new Map(),
+    deuxiemePersonne: new Map(),
     emissions: new Map(),
     verifications: new Map(),
     analyses: new Map(),
-    comptes: [
-      { id: IDS.compteClin, identifiant: 'clinicien', roles: ['clinicien'], etab: 'H1', actif: true },
-      { id: uuid(), identifiant: 'securite', roles: ['responsable_securite'], etab: 'H1', actif: true },
-      { id: uuid(), identifiant: 'admin', roles: ['administrateur'], etab: 'H1', actif: true },
-    ],
     parametres: [
-      { cle: 'session.inactivite.minutes', valeur: '15', description: 'Inactivité avant fermeture du rafraîchissement' },
-      { cle: 'alerte.a1.seuil', valeur: '5', description: 'Échecs de connexion en 5 min' },
+      { cle: 'emission_degradee', valeur: 'oui', description: 'Autoriser l’émission d’une copie non marquée quand le marquage est impossible' },
+      { cle: 'deuxieme_personne', valeur: 'non', description: 'Exiger que la RONI soit validée par une autre personne que celle qui a importé l’image' },
+      { cle: 'texte_incruste', valeur: 'non', description: 'Autoriser, avec un motif, une copie non marquée d’une image à texte incrusté' },
+      { cle: 'refus_copies_non_marquees', valeur: 'non', description: 'Refuser les copies non marquées envoyées à l’établissement' },
     ],
     cles: [
-      {
-        kid: 'h1-sig-1',
-        etablissement: 'Hôpital H1 (synthétique)',
-        usage: 'signature_w',
-        clePublique: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
-        valideDu: '2026-01-01T00:00:00Z',
-        statut: 'active',
-      },
-      {
-        kid: 'h2-sig-1',
-        etablissement: 'Hôpital H2 (synthétique)',
-        usage: 'signature_w',
-        clePublique: 'PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw',
-        valideDu: '2026-01-01T00:00:00Z',
-        statut: 'revoquee',
-        revoqueeLe: '2026-06-01T00:00:00Z',
-      },
+      ...mockKey(1001, '2026-01-01T00:00:00Z', { statut: 'revoquee', valideAu: '2026-06-01T00:00:00Z', revoqueeLe: '2026-06-01T00:00:00Z', motif: 'perte_de_controle' }),
+      ...mockKey(1002, '2026-06-01T00:00:00Z', { statut: 'active' }),
     ],
   }
 }
 
 let db = freshDb()
 
+const MOTIFS_REVOCATION: MotifRevocation[] = ['compromission', 'perte_de_controle', 'erreur_enregistrement', 'autre']
+
+/** Nouvelle clé active, tirée par le serveur ; rend son kid. */
+function newMockKey(): number {
+  const kid = Math.max(...db.cles.map((k) => k.kid)) + 1
+  db.cles.push(...mockKey(kid, new Date().toISOString(), { statut: 'active' }))
+  return kid
+}
+
 export function resetMockDb(): void {
   db = freshDb()
+}
+
+/** Images de l'établissement en plus, pour essayer la pagination (tests). */
+export function addMockImages(count: number): void {
+  const base = db.images[db.images.length - 1]!
+  for (let i = 0; i < count; i++) db.images.push({ ...base, id: uuid() })
 }
 
 const DESTINATAIRES: Destinataire[] = [
@@ -216,7 +234,7 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
     emetteur: 'Hôpital H1 (synthétique)',
     recueLe: '2026-12-02T10:00:00Z',
     modalite: 'CT',
-    libelle: 'Scanner thoracique synthétique',
+    degradee: false,
     pour: 'specialiste',
   },
   {
@@ -225,20 +243,43 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
     emetteur: 'Hôpital H1 (synthétique)',
     recueLe: '2026-12-02T11:00:00Z',
     modalite: 'DX',
-    libelle: 'Radiographie synthétique (pseudonymisée)',
+    degradee: false,
     pour: 'chercheur',
+  },
+  {
+    id: IDS.copieHostile,
+    flux: 'clinique',
+    emetteur: XSS_LABEL,
+    recueLe: '2026-12-02T09:00:00Z',
+    modalite: 'CR',
+    degradee: true,
+    pour: 'specialiste',
   },
 ]
 
 const ALERTES: Alerte[] = [
-  { id: uuid(), regle: 'A4', horodatage: '2026-12-03T08:00:00Z', gravite: 'moyenne', acteur: 'psd-clin-h1', correlationId: 'corr-a4' },
-  { id: uuid(), regle: 'A1', horodatage: '2026-12-03T07:00:00Z', gravite: 'haute', acteur: 'psd-inconnu', correlationId: 'corr-a1' },
+  { id: '41', regle: 'DEGRADED_EMISSION', horodatage: '2026-12-03T08:00:00Z', gravite: 'moyenne', acteur: 'psd-clin-h1', correlationId: 'corr-j1' },
+  { id: '39', regle: 'A1', horodatage: '2026-12-03T07:59:00Z', gravite: 'moyenne', acteur: 'psd-inconnu', correlationId: 'corr-j2' },
 ]
 
 const JOURNAL: EvenementAudit[] = [
-  { id: uuid(), horodatage: '2026-12-03T08:00:00Z', type: 'EMISSION_DEGRADEE', acteur: 'psd-clin-h1', ressource: IDS.imgNonMarquable, resultat: 'succes', correlationId: 'corr-j1' },
-  { id: uuid(), horodatage: '2026-12-03T07:59:00Z', type: 'LOGIN_FAILURE', acteur: 'psd-inconnu', resultat: 'refus', correlationId: 'corr-j2' },
+  { id: '42', horodatage: '2026-12-03T08:05:00Z', type: 'CHAIN_VERIFIED', acteur: 'system', ressource: 'chain:41.0', resultat: 'succes', correlationId: 'corr-j3' },
+  { id: '41', horodatage: '2026-12-03T08:00:00Z', type: 'ALERT_RAISED', acteur: 'system', ressource: 'DEGRADED_EMISSION', resultat: 'succes', correlationId: 'corr-j1' },
+  { id: '40', horodatage: '2026-12-03T08:00:00Z', type: 'COPY_ISSUED_DEGRADED', acteur: 'psd-clin-h1', ressource: IDS.imgNonMarquable, resultat: 'succes', correlationId: 'corr-j1' },
+  { id: '39', horodatage: '2026-12-03T07:59:00Z', type: 'ALERT_RAISED', acteur: 'system', ressource: 'A1', resultat: 'succes', correlationId: 'corr-j2' },
+  { id: '38', horodatage: '2026-12-03T07:59:00Z', type: 'AUTH_FAILURE', acteur: 'psd-inconnu', ressource: '-', resultat: 'refus', correlationId: 'corr-j2' },
 ]
+
+/** Page par numéro d'entrée ; curseur ou taille mal formé : 400, avant toute lecture. */
+function journalPage<T extends { id: string }>(rows: T[], q: URLSearchParams): Response {
+  const cursor = q.get('curseur')
+  const size = q.get('taille') ?? '50'
+  if ((cursor !== null && !/^[1-9][0-9]{0,15}$/.test(cursor)) || !/^([1-9][0-9]?|100)$/.test(size)) return problem(400)
+  const left = rows.filter((r) => cursor === null || Number(r.id) < Number(cursor))
+  const elements = left.slice(0, Number(size))
+  const last = elements[elements.length - 1]
+  return ok(left.length > elements.length && last ? { elements, suivant: last.id } : { elements })
+}
 
 // ------------------------------------------------------------------------------------- authentification
 
@@ -298,6 +339,35 @@ async function readDicom(request: Request): Promise<{ sha: string; name: string 
   return { sha, name }
 }
 
+/** Une image seule : référence de dossier pour le clinicien seulement ; validation réservée à une autre personne. */
+function detail(img: Image, claims: Claims): Image {
+  return {
+    ...img,
+    ...(claims.roles.includes('clinicien') ? { referenceDossier: `d0551e00${img.id.slice(8)}` } : {}),
+    ...(autrePersonne(img, claims) ? { validationAutrePersonne: true as const } : {}),
+  }
+}
+
+function autrePersonne(img: Image, claims: Claims): boolean {
+  return img.etat === 'roni_proposee' && db.deuxiemePersonne.get(img.id) === claims.sub
+}
+
+/** Page de 50 lignes au plus ; curseur de 32 caractères, comme le serveur : ici, l'identifiant de la dernière ligne lue. */
+function page<T extends { id: string }>(request: Request, key: 'images' | 'copies', rows: T[]) {
+  const q = new URL(request.url).searchParams
+  const taille = q.get('taille') ?? '50'
+  if (!/^[1-9]\d{0,2}$/.test(taille) || Number(taille) > 100) return problem(400)
+  const curseur = q.get('curseur')
+  let debut = 0
+  if (curseur !== null) {
+    debut = rows.findIndex((r) => r.id.replaceAll('-', '') === curseur) + 1
+    if (debut === 0) return problem(400)
+  }
+  const lues = rows.slice(debut, debut + Number(taille))
+  const reste = debut + lues.length < rows.length
+  return ok({ [key]: lues, ...(reste ? { suivant: lues[lues.length - 1]!.id.replaceAll('-', '') } : {}) })
+}
+
 function flip(hex: string): string {
   return (hex[0] === '0' ? '1' : '0') + hex.slice(1)
 }
@@ -311,7 +381,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
 
     http.get(u('/images'), ({ request }) => {
       const g = guard(request, IMPORTEURS, opts)
-      return 'response' in g ? g.response : ok(db.images)
+      return 'response' in g ? g.response : page(request, 'images', db.images)
     }),
 
     http.post(u('/images'), async ({ request }) => {
@@ -321,6 +391,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       if (f instanceof Response) return f
       if (f.name.includes('sature')) return problem(429, 'about:blank', { 'Retry-After': '7' })
       if (f.name.includes('erreur')) return problem(500)
+      if (f.name.includes('non-configure')) return problem(503, 'urn:medimage:problem:service-not-configured')
       const nonMarquable = f.name.includes('non-marquable')
       const img: Image = {
         id: uuid(),
@@ -328,19 +399,19 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
         modalite: 'CT',
         lignes: nonMarquable ? 256 : 512,
         colonnes: nonMarquable ? 256 : 512,
-        libelle: 'Import synthétique',
         importeeLe: new Date().toISOString(),
         sha256: f.name.includes('altere') ? flip(f.sha) : f.sha,
-        roni: { blocs: nonMarquable ? 140 : 1210, blocsRequis: 290, versionProfil: 'v2' },
+        roni: nonMarquable ? undefined : { blocs: 1210, blocsRequis: 290, versionProfil: '4' },
       }
       db.images.unshift(img)
       db.analyseRestante.set(img.id, 1)
+      if (f.name.includes('deuxieme-personne')) db.deuxiemePersonne.set(img.id, g.claims.sub)
       if (nonMarquable) {
         db.analyseRestante.delete(img.id)
         img.etat = 'non_marquable'
         img.motifNonMarquable = 'capacite_insuffisante'
       }
-      return ok(img, 201, { Location: `/api/images/${img.id}` })
+      return ok(detail(img, g.claims), 201, { Location: `/api/images/${img.id}` })
     }),
 
     http.get(u('/images/:id'), ({ request, params }) => {
@@ -355,19 +426,21 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
           img.etat = 'roni_proposee'
         } else db.analyseRestante.set(img.id, left - 1)
       }
-      return ok(img)
+      return ok(detail(img, g.claims))
     }),
 
     http.get(u('/images/:id/apercu'), ({ request, params }) => {
       const g = guard(request, IMPORTEURS, opts)
       if ('response' in g) return g.response
-      return db.images.some((i) => i.id === params.id) ? png(PREVIEW_PNG_BASE64) : notFound()
+      const img = db.images.find((i) => i.id === params.id)
+      if (!img) return notFound()
+      return img.motifNonMarquable === 'annotation_incrustee' ? problem(409) : png(PREVIEW_PNG_BASE64)
     }),
 
     http.get(u('/images/:id/roni-masque'), ({ request, params }) => {
       const g = guard(request, IMPORTEURS, opts)
       if ('response' in g) return g.response
-      return db.images.some((i) => i.id === params.id) ? png(RONI_MASK_PNG_BASE64) : notFound()
+      return db.images.some((i) => i.id === params.id && i.roni) ? png(RONI_MASK_PNG_BASE64) : notFound()
     }),
 
     http.post(u('/images/:id/decision-roni'), async ({ request, params }) => {
@@ -375,17 +448,17 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       if ('response' in g) return g.response
       const img = db.images.find((i) => i.id === params.id)
       if (!img) return notFound()
-      const body = (await request.json()) as { decision?: string; motif?: string }
+      const body = (await request.json()) as Record<string, unknown>
+      const champs = Object.keys(body).sort().join()
+      const valide = body.decision === 'valider' && body.aucunTexteIncruste === true && champs === 'aucunTexteIncruste,decision'
+      const refus =
+        body.decision === 'refuser' && MOTIFS_REFUS_RONI.some((m) => m === body.motif) && champs === 'decision,motif'
+      if (!valide && !refus) return problem(400)
       if (img.etat !== 'roni_proposee') return problem(409)
-      if (body.decision === 'valider') {
-        img.etat = 'marquable'
-      } else if (body.decision === 'refuser' && typeof body.motif === 'string' && body.motif.trim().length >= 3) {
-        img.etat = 'non_marquable'
-        img.motifNonMarquable = 'roni_refusee'
-      } else {
-        return problem(400)
-      }
-      return ok(img)
+      if (valide && autrePersonne(img, g.claims)) return problem(409, 'urn:medimage:problem:second-person-required')
+      img.etat = valide ? 'marquable' : 'non_marquable'
+      if (refus) img.motifNonMarquable = 'roni_refusee'
+      return ok(detail(img, g.claims))
     }),
 
     http.get(u('/destinataires'), ({ request }) => {
@@ -403,13 +476,16 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.post(u('/emissions'), async ({ request }) => {
       const g = guard(request, CLIN, opts, true)
       if ('response' in g) return g.response
-      const b = (await request.json()) as { imageId?: string; destinataireId?: string; modeDegradeAccepte?: boolean }
+      const b = (await request.json()) as { imageId?: string; destinataireId?: string; modeDegradeAccepte?: boolean; motifNonMarquee?: string }
       const img = db.images.find((i) => i.id === b.imageId)
       const dest = DESTINATAIRES.find((d) => d.id === b.destinataireId && d.flux === 'clinique')
       if (!img || !dest) return notFound()
       if (img.etat === 'roni_proposee' || img.etat === 'analyse_en_cours') return problem(409)
       const degraded = img.etat === 'non_marquable'
       if (degraded && b.modeDegradeAccepte !== true) return problem(409)
+      if (degraded && img.motifNonMarquable === 'annotation_incrustee' && !b.motifNonMarquee) {
+        return problem(409, 'urn:medimage:problem:unmarked-reason-required')
+      }
       const e = {
         id: uuid(),
         imageId: img.id,
@@ -462,7 +538,8 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       const g = guard(request, RECEVEURS, opts)
       if ('response' in g) return g.response
       const claims = g.claims
-      return ok(RECUES.filter((c) => claims.roles.includes(c.pour)).map(({ pour: _p, ...c }) => c))
+      const recues = RECUES.filter((c) => claims.roles.includes(c.pour)).map(({ pour: _p, ...c }) => c)
+      return page(request, 'copies', recues)
     }),
 
     http.get(u('/reception/:id'), ({ request, params }) => {
@@ -533,6 +610,9 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.post(u('/analyses'), async ({ request }) => {
       const g = guard(request, RS, opts, true)
       if ('response' in g) return g.response
+      const imageId = new URL(request.url).searchParams.get('imageId')
+      if (!imageId) return problem(400)
+      if (!db.images.some((i) => i.id === imageId)) return notFound()
       const f = await readDicom(request)
       if (f instanceof Response) return f
       const a: Analyse = { id: uuid(), etat: 'en_cours', sha256: f.sha }
@@ -546,7 +626,7 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
           }
         : f.name.includes('recadree')
           ? { ...a, etat: 'termine', resultat: 'incertain', seuil: 12.5, accuses: [] }
-          : { ...a, etat: 'termine', resultat: 'impossible', seuil: 12.5, accuses: [] }
+          : { ...a, etat: 'termine', resultat: 'impossible', accuses: [] }
       db.analyses.set(a.id, final)
       return ok(a, 202, { Location: `/api/analyses/${a.id}` })
     }),
@@ -561,51 +641,23 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.get(u('/alertes'), ({ request }) => {
       const g = guard(request, RS, opts)
       if ('response' in g) return g.response
-      const regle = new URL(request.url).searchParams.get('regle')
-      const el = regle ? ALERTES.filter((a) => a.regle === regle) : ALERTES
-      return ok({ elements: el, page: 0, total: el.length })
+      const q = new URL(request.url).searchParams
+      const regle = q.get('regle')
+      return journalPage(regle ? ALERTES.filter((a) => a.regle === regle) : ALERTES, q)
     }),
 
     http.get(u('/journal'), ({ request }) => {
       const g = guard(request, RS, opts)
       if ('response' in g) return g.response
-      const type = new URL(request.url).searchParams.get('type')
-      const el = type ? JOURNAL.filter((e) => e.type === type) : JOURNAL
-      return ok({ elements: el, page: 0, total: el.length })
+      const q = new URL(request.url).searchParams
+      const type = q.get('type')
+      const corr = q.get('correlation')
+      return journalPage(JOURNAL.filter((e) => (!type || e.type === type) && (!corr || e.correlationId === corr)), q)
     }),
 
     http.post(u('/journal/verification'), ({ request }) => {
       const g = guard(request, RS, opts)
-      return 'response' in g ? g.response : ok({ valide: true, verifieeLe: new Date().toISOString() })
-    }),
-
-    http.get(u('/admin/comptes'), ({ request }) => {
-      const g = guard(request, ADMIN, opts)
-      return 'response' in g ? g.response : ok(db.comptes)
-    }),
-
-    http.post(u('/admin/comptes'), async ({ request }) => {
-      const g = guard(request, ADMIN, opts, true)
-      if ('response' in g) return g.response
-      const b = (await request.json()) as { identifiant?: string; roles?: Role[]; etab?: string }
-      const roles = b.roles ?? []
-      if (roles.includes('administrateur') && roles.includes('responsable_securite')) return problem(409) // SEC10
-      if (!b.identifiant || db.comptes.some((c) => c.identifiant === b.identifiant)) return problem(409)
-      const c: Compte = { id: uuid(), identifiant: b.identifiant, roles, actif: true, ...(b.etab ? { etab: b.etab } : {}) }
-      db.comptes.push(c)
-      return ok(c, 201)
-    }),
-
-    http.patch(u('/admin/comptes/:id'), async ({ request, params }) => {
-      const g = guard(request, ADMIN, opts, true)
-      if ('response' in g) return g.response
-      const c = db.comptes.find((x) => x.id === params.id)
-      if (!c) return notFound()
-      const b = (await request.json()) as { roles?: Role[]; actif?: boolean }
-      if (b.roles?.includes('administrateur') && b.roles.includes('responsable_securite')) return problem(409)
-      if (b.roles) c.roles = b.roles
-      if (typeof b.actif === 'boolean') c.actif = b.actif
-      return ok(c)
+      return 'response' in g ? g.response : ok({ valide: true, verifieeLe: new Date().toISOString(), entrees: 42, ancrages: 3, anomalies: [] })
     }),
 
     http.get(u('/admin/parametres'), ({ request }) => {
@@ -616,10 +668,10 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.put(u('/admin/parametres/:cle'), async ({ request, params }) => {
       const g = guard(request, ADMIN, opts, true)
       if ('response' in g) return g.response
+      const b = (await request.json()) as { valeur?: string }
+      if (b.valeur !== 'oui' && b.valeur !== 'non') return problem(400)
       const p = db.parametres.find((x) => x.cle === params.cle)
       if (!p) return notFound()
-      const b = (await request.json()) as { valeur?: string }
-      if (typeof b.valeur !== 'string') return problem(400)
       p.valeur = b.valeur
       return ok(p)
     }),
@@ -629,37 +681,34 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       return 'response' in g ? g.response : ok(db.cles)
     }),
 
-    http.post(u('/cles'), async ({ request }) => {
+    http.post(u('/cles'), ({ request }) => {
       const g = guard(request, RS, opts, true)
       if ('response' in g) return g.response
-      const b = (await request.json()) as ClePublique
-      if (db.cles.some((k) => k.kid === b.kid)) return problem(409)
-      const k: ClePublique = { ...b, statut: 'active' }
-      db.cles.push(k)
-      return ok(k, 201)
+      return db.cles.some((k) => k.statut === 'active') ? problem(409) : ok({ kid: newMockKey() }, 201)
     }),
 
-    http.post(u('/cles/:kid/renouvellement'), async ({ request, params }) => {
+    http.post(u('/cles/:kid/renouvellement'), ({ request, params }) => {
       const g = guard(request, RS, opts, true)
       if ('response' in g) return g.response
-      const old = db.cles.find((k) => k.kid === params.kid)
-      if (!old) return notFound()
-      const b = (await request.json()) as ClePublique
-      old.statut = 'remplacee'
-      const k: ClePublique = { ...b, statut: 'active' }
-      db.cles.push(k)
-      return ok(k, 201)
+      const old = db.cles.filter((k) => String(k.kid) === params.kid)
+      if (old.length === 0) return notFound()
+      if (old.some((k) => k.statut !== 'active')) return problem(409)
+      const now = new Date().toISOString()
+      for (const k of old) Object.assign(k, { statut: 'remplacee', valideAu: now })
+      return ok({ kid: newMockKey() }, 201)
     }),
 
     http.post(u('/cles/:kid/revocation'), async ({ request, params }) => {
       const g = guard(request, RS, opts, true)
       if ('response' in g) return g.response
-      const k = db.cles.find((x) => x.kid === params.kid)
-      if (!k) return notFound()
-      const b = (await request.json()) as { revoqueeLe?: string }
-      k.statut = 'revoquee'
-      if (b.revoqueeLe) k.revoqueeLe = b.revoqueeLe
-      return ok(k)
+      const b = (await request.json()) as Record<string, unknown>
+      if (Object.keys(b).join() !== 'motif' || !MOTIFS_REVOCATION.includes(b.motif as MotifRevocation)) return problem(400)
+      const known = db.cles.filter((k) => String(k.kid) === params.kid)
+      if (known.length === 0) return notFound()
+      if (known.some((k) => k.statut === 'revoquee')) return problem(409)
+      const now = new Date().toISOString()
+      for (const k of known) Object.assign(k, { statut: 'revoquee', valideAu: k.valideAu ?? now, revoqueeLe: now, motif: b.motif })
+      return ok({ kid: Number(params.kid) })
     }),
   ]
 }

@@ -17,7 +17,7 @@ describe('T-SEC-M05 export de recherche : attestation « aucun identifiant incru
     await loginAs('clinicien')
     const seen = recordRequests()
     renderAt('/export-recherche')
-    await screen.findByRole('option', { name: /Radiographie synthétique validée/ })
+    await screen.findByRole('option', { name: /^DX 2048 × 2048, importée le/ })
     await choose(IDS.imgMarquable)
     expect(await screen.findByText('Aperçu non diagnostique')).toBeInTheDocument()
     const submit = screen.getByRole('button', { name: 'Exporter vers le laboratoire' })
@@ -36,7 +36,7 @@ describe('T-SEC-D06 T-SEC-D08 export de recherche d’une image non marquable : 
   it('explication affichée, bouton désactivé, aucune attestation proposée', async () => {
     await loginAs('clinicien')
     renderAt('/export-recherche')
-    await screen.findByRole('option', { name: /IRM synthétique/ })
+    await screen.findByRole('option', { name: /^MR 256 × 256, importée le/ })
     await choose(IDS.imgNonMarquable)
     const why = await screen.findByTestId('export-desactive')
     expect(why.textContent).toContain('mode dégradé est réservé au flux clinique')

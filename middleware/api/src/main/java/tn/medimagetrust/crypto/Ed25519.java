@@ -12,7 +12,9 @@ import java.security.Signature;
 import java.security.SignatureException;
 import java.security.spec.EdECPrivateKeySpec;
 import java.security.spec.NamedParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
+import java.util.HexFormat;
 
 /** Signature et vérification Ed25519 avec l'API JCA native. */
 public final class Ed25519 {
@@ -104,6 +106,33 @@ public final class Ed25519 {
             throw new IllegalArgumentException("Clé publique invalide", e);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Vérification impossible", e);
+        }
+    }
+
+    /** Début d'une clé publique Ed25519 au format SubjectPublicKeyInfo (RFC 8410), avant ses 32 octets. */
+    private static final byte[] SPKI_PREFIX = HexFormat.of().parseHex("302a300506032b6570032100");
+
+    /** Clé publique sur 32 octets (RFC 8032), telle qu'elle est enregistrée dans le registre des clés. */
+    public static byte[] rawPublicKey(PublicKey publicKey) {
+        byte[] spki = publicKey.getEncoded();
+        if (spki == null || spki.length != SPKI_PREFIX.length + 32
+                || !Arrays.equals(spki, 0, SPKI_PREFIX.length, SPKI_PREFIX, 0, SPKI_PREFIX.length)) {
+            throw new IllegalArgumentException("Clé publique Ed25519 attendue");
+        }
+        return Arrays.copyOfRange(spki, SPKI_PREFIX.length, spki.length);
+    }
+
+    /** Clé publique lue de ses 32 octets. */
+    public static PublicKey publicKeyFromRaw(byte[] raw32) {
+        if (raw32 == null || raw32.length != 32) {
+            throw new IllegalArgumentException("Clé publique Ed25519 attendue");
+        }
+        byte[] spki = Arrays.copyOf(SPKI_PREFIX, SPKI_PREFIX.length + 32);
+        System.arraycopy(raw32, 0, spki, SPKI_PREFIX.length, 32);
+        try {
+            return KeyFactory.getInstance(ALGORITHM).generatePublic(new X509EncodedKeySpec(spki));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalArgumentException("Clé publique Ed25519 attendue");
         }
     }
 }

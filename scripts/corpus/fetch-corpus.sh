@@ -14,6 +14,11 @@
 # usage (UID : chiffres et points ; nom de fichier : [a-z0-9-]+.dcm ; SHA-256 : 64 hexadécimaux ; collection :
 # lettres, chiffres, espaces, tirets) ; les paramètres de requête sont encodés ; un fichier dont la somme diffère est
 # supprimé et le script échoue. Rien n'est jamais exécuté à partir d'un fichier téléchargé.
+#
+# Ordre : la SHA-256 de chaque fichier déjà présent est vérifiée d'abord, à chaque passage. TCIA n'est interrogé que pour ce
+# qui manque : un corpus complet et conforme ne demande aucun réseau. TCIA injoignable : arrêt, échec, et les fichiers déjà
+# vérifiés restent en place pour le passage suivant. Le dossier ne contient jamais de fichier non vérifié (téléchargement
+# dans un dossier temporaire voisin). Dans la CI, le nombre de fichiers ajoutés est écrit dans GITHUB_OUTPUT (added).
 set -euo pipefail
 
 readonly API="https://services.cancerimagingarchive.net/nbia-api/services/v1"
@@ -85,16 +90,15 @@ read_manifest() {
     done <"$MANIFEST"
 }
 
-# Chaque série du manifeste doit appartenir à la collection déclarée (getSeries?Collection=…).
+# Chaque série à télécharger doit appartenir à la collection déclarée (getSeries?Collection=…). Code 1 : TCIA injoignable.
+# Pour un fichier déjà présent, la SHA-256 du manifeste suffit : elle fixe son contenu.
 check_collections() {
-    local entries="$1" tmp collection series
-    tmp="$(mktemp)"
+    local entries="$1" list="${WORK}/series.json" collection series
     while IFS=$'\t' read -r collection series; do
-        fetch "${API}/getSeries?Collection=$(urlencode "$collection")" "$tmp"
-        grep -qF "\"SeriesInstanceUID\":\"${series}\"" "$tmp" ||
-            { rm -f "$tmp"; die "une série du manifeste n'appartient pas à la collection déclarée"; }
+        fetch "${API}/getSeries?Collection=$(urlencode "$collection")" "$list" || return 1
+        grep -qF "\"SeriesInstanceUID\":\"${series}\"" "$list" ||
+            die "une série du manifeste n'appartient pas à la collection déclarée"
     done < <(cut -f2,3 <<<"$entries" | sort -u)
-    rm -f "$tmp"
 }
 
 select_slices() {
@@ -169,9 +173,9 @@ main() {
     local entries
     entries="$(read_manifest)"
     [[ -n "$entries" ]] || die "manifeste vide"
-    check_collections "$entries"
 
-    local file collection series sop sha actual tmp downloaded=0 present=0 failed=0
+    # 1. Fichiers présents (cache compris) : SHA-256 vérifiée à chaque passage ; somme différente : fichier supprimé.
+    local file collection series sop sha actual tmp missing="" downloaded=0 present=0 failed=0 reachable=1
     local -a new=()
     while IFS=$'\t' read -r file collection series sop sha; do
         if [[ -f "$dir/$file" && "$sha" != "$PENDING" ]]; then
@@ -180,10 +184,25 @@ main() {
                 present=$((present + 1))
                 continue
             fi
+            echo "SHA-256 différente pour $file, déjà présent : fichier supprimé, à télécharger de nouveau" >&2
             rm -f "$dir/$file"
         fi
-        tmp="$dir/.$file.part"
-        fetch "${API}/getSingleImage?SeriesInstanceUID=$(urlencode "$series")&SOPInstanceUID=$(urlencode "$sop")" "$tmp"
+        missing+="${file}"$'\t'"${collection}"$'\t'"${series}"$'\t'"${sop}"$'\t'"${sha}"$'\n'
+    done <<<"$entries"
+    missing="${missing%$'\n'}"
+
+    # 2. Fichiers manquants seulement. Même système de fichiers que le corpus : le déplacement final est atomique.
+    WORK="$(mktemp -d "${dir%/*}/.corpus.XXXXXX")"
+    trap 'rm -rf "$WORK"' EXIT
+    if [[ -n "$missing" ]] && ! check_collections "$missing"; then
+        reachable=0
+    fi
+    while [[ $reachable -eq 1 && -n "$missing" ]] && IFS=$'\t' read -r file collection series sop sha; do
+        tmp="$WORK/$file"
+        if ! fetch "${API}/getSingleImage?SeriesInstanceUID=$(urlencode "$series")&SOPInstanceUID=$(urlencode "$sop")" "$tmp"; then
+            reachable=0
+            break
+        fi
         actual="$(sha256sum "$tmp" | cut -d' ' -f1)"
         if [[ "$sha" == "$PENDING" ]]; then
             new+=("$file $actual")
@@ -202,9 +221,16 @@ main() {
             echo "ERREUR : SHA-256 différent pour $file : fichier supprimé" >&2
             failed=$((failed + 1))
         fi
-    done <<<"$entries"
+        # À chaque fichier : la valeur est à jour même si le job est arrêté ensuite.
+        [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "added=$downloaded" >>"$GITHUB_OUTPUT"
+    done <<<"$missing"
 
     echo "corpus : $present déjà présents, $downloaded téléchargés, $failed en échec, dans $dir"
+    if [[ $reachable -eq 0 ]]; then
+        echo "ERREUR : TCIA ne répond pas (ou refuse la requête) ; les fichiers déjà vérifiés sont gardés, il en manque" \
+            "$(($(wc -l <<<"$entries") - present - downloaded))" >&2
+        failed=$((failed + 1))
+    fi
     if [[ ${#new[@]} -gt 0 ]]; then
         echo "nouveaux fichiers (SHA-256 « à calculer » dans docs/CORPUS.md) :"
         printf '  %s\n' "${new[@]}"

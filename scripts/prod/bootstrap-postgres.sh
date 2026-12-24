@@ -3,10 +3,13 @@
 # WildFly actif sous systemd). Idempotent : peut être relancé ; ne casse pas ce qui tourne.
 #
 # Usage (en root, sur le serveur, depuis une copie du dépôt) :
-#   sudo bash scripts/prod/bootstrap-postgres.sh [--renew-password <compte>]
+#   sudo bash scripts/prod/bootstrap-postgres.sh [--renew-password <compte>] [--renew-store]
 #
 #   --renew-password  tire un nouveau mot de passe pour ce compte (medimage_owner, medimage_api, medimage_iam ou
 #                     medimage_admin) ; sans cette option, un mot de passe existant n'est jamais changé.
+#   --renew-store     nouveau mot de passe pour le magasin d'identifiants, qui est recréé vide, puis pour les deux comptes
+#                     qu'il contient (medimage_api, medimage_iam). Coupe le service une minute environ : demande « oui ».
+#                     Interrompu, à n'importe quelle étape : relancer la même commande.
 #
 # Étapes (échec fermé : toute étape qui échoue arrête le script avec un message) :
 #   1. dépôt APT PGDG (empreinte de la clé vérifiée), paquet postgresql-18, grappe 18/main ;
@@ -23,7 +26,8 @@
 #      /etc/medimage/db-admin.pass (deploy, 600, illisibles pour WildFly : InaccessiblePaths), comptes d'api et d'iam
 #      dans le magasin d'identifiants Elytron que lisent les sources de données ;
 #   5. sources de données de prod (iam-datasources-prod.cli), rechargement, test de connexion de chaque pool ;
-#   6. sauvegarde quotidienne (pg_dump -Fc, minuteur systemd) dans /var/backups/medimage, 7 jours gardés ;
+#   6. sauvegarde quotidienne (pg_dump -Fc, minuteur systemd) dans /var/backups/medimage, 7 jours gardés ; puis copie des
+#      fichiers chiffrés d'api (/opt/medimage/data) dans /var/backups/medimage-files, sans les KEK ;
 #   7. résumé (version, base, rôles, écoute, prochaine sauvegarde), sans aucun mot de passe.
 #
 # Les migrations (schémas d'api et d'iam) ne sont PAS appliquées ici : le déploiement les applique (activate.sh).
@@ -57,6 +61,10 @@ DROPIN="/etc/systemd/system/${MIT_SERVICE}.d/20-medimage-db.conf"
 BACKUP_DIR="/var/backups/medimage"
 BACKUP_SCRIPT="/usr/local/lib/medimage/pg-backup.sh"
 BACKUP_UNIT="medimage-pg-backup"
+# Fichiers chiffrés d'api : copie lancée après chaque sauvegarde réussie de la base, en deploy (seul lecteur du dossier).
+FILES_BACKUP_DIR="/var/backups/medimage-files"
+FILES_BACKUP_SCRIPT="/usr/local/lib/medimage/files-backup.sh"
+FILES_BACKUP_UNIT="medimage-files-backup"
 OBSOLETE_PASSWORDS=("${MIT_IAM_DIR}/db-api.pass" "${MIT_IAM_DIR}/db-iam.pass")
 # Fenêtre de migration (constat 62 de docs/revue-coherence.md) : script root hors de releases/, sa configuration, la
 # seule règle sudo de deploy pour la base, la fermeture au démarrage du serveur.
@@ -79,17 +87,19 @@ MAX_CONNECTIONS=50
 NON_POOL_CONNECTIONS=20
 
 RENEW=""
+RENEW_STORE=""
 WORK=""
 WINDOW_READY=""
 
 usage() {
-    die "usage : $0 [--renew-password <medimage_owner|medimage_api|medimage_iam|medimage_admin>]"
+    die "usage : $0 [--renew-password <medimage_owner|medimage_api|medimage_iam|medimage_admin>] [--renew-store]"
 }
 
 parse_args() {
     while (( $# > 0 )); do
         case "$1" in
             --renew-password) RENEW="${2:-}"; shift 2 || usage ;;
+            --renew-store) RENEW_STORE=1; shift ;;
             *) usage ;;
         esac
     done
@@ -140,6 +150,19 @@ load_settings() {
         ""|"$OWNER"|"$API_USER"|"$IAM_USER"|"$ADMIN_USER") ;;
         *) die "--renew-password : compte inconnu « $RENEW »" ;;
     esac
+}
+
+# Renouvellement du magasin : accord demandé avant toute action. Sans réponse (pas de terminal) : refus.
+confirm_renew_store() {
+    local answer=""
+    [[ -n "$RENEW_STORE" ]] || return 0
+    cat >&2 <<EOF
+Renouvellement du magasin ${STORE} et des mots de passe de ${API_USER} et ${IAM_USER}.
+Le service est coupé une minute environ : WildFly recharge deux fois, la connexion et les envois d'images échouent.
+EOF
+    printf 'Continuer ? Taper « oui » : ' >&2
+    IFS= read -r answer || true
+    [[ "$answer" == "oui" ]] || die "renouvellement abandonné : rien n'est changé"
 }
 
 check_system() {
@@ -633,7 +656,7 @@ EOF
     systemctl daemon-reload
     log "redémarrage de ${MIT_SERVICE} : ${SECRETS_DIR} devient inaccessible à WildFly"
     systemctl restart "$MIT_SERVICE"
-    wait_wildfly
+    settle_wildfly
     systemctl is-active --quiet "$MIT_SERVICE" || die "${MIT_SERVICE} n'est pas actif après le redémarrage"
 }
 
@@ -656,7 +679,8 @@ cli() {
 # réponse (console fermée, connexion refusée, sortie vide) : rien n'est alors lu comme du JSON.
 cli_result() {
     local out
-    out="$(cli --output-json --command="$1" 2>/dev/null)" || out=""
+    # jboss-cli sort en code 1 pour une opération refusée, avec sa réponse JSON : seule la réponse compte.
+    out="$(cli --output-json --command="$1" 2>/dev/null)" || true
     [[ -n "$out" ]] || return 2
     python3 -c '
 import json, sys
@@ -670,9 +694,10 @@ print(json.dumps(r.get("result")))
 ' <<<"$out"
 }
 
-# Après tout redémarrage ou rechargement de WildFly : attente partagée (lib/common.sh), 180 s au plus.
-wait_wildfly() {
-    wildfly_wait_ready 180 cli
+# Amène WildFly à l'état « running » après un démarrage ou un changement de configuration, avec le rechargement s'il
+# l'attend : fonction partagée (lib/common.sh).
+settle_wildfly() {
+    wildfly_settle "$MIT_WILDFLY_TIMEOUT" cli
 }
 
 # Fichier de travail lisible par deploy seulement (dossier de travail 700, rendu à deploy).
@@ -697,8 +722,9 @@ cli_file() {
 
 ensure_credential_store() {
     local script rc=0
-    # Le magasin s'écrit par la console : WildFly doit être prêt (il peut redémarrer juste avant, prepare_secrets_dir).
-    wait_wildfly
+    # Le magasin s'écrit par la console : WildFly doit être prêt. Il peut redémarrer (prepare_secrets_dir), ou attendre un
+    # rechargement, ou en finir un, depuis un passage interrompu.
+    settle_wildfly
     cli_result "/subsystem=elytron/credential-store=${STORE}:read-resource" >/dev/null || rc=$?
     case "$rc" in
         0) log "magasin d'identifiants ${STORE} : présent"; return 0 ;;
@@ -717,7 +743,25 @@ EOF
         || die "création du magasin d'identifiants ${STORE} en échec"
 }
 
-# Vrai si l'alias $1 existe dans le magasin.
+# Nouveau mot de passe du magasin (--renew-store). Le mot de passe d'un magasin ne se change pas : la configuration reçoit
+# le nouveau, le fichier est supprimé, et WildFly en recrée un vide au rechargement (create=true). ensure_app_password n'y
+# trouve alors plus aucun compte et renouvelle les deux. Chaque étape peut être refaite : relancer la commande suffit.
+renew_store() {
+    local script
+    [[ -n "$RENEW_STORE" ]] || return 0
+    log "magasin d'identifiants ${STORE} : nouveau mot de passe"
+    script="$(deploy_file store-renew.cli)"
+    cat > "$script" <<'EOF'
+set storePass=`:resolve-expression(expression="${db.store.password}")`
+set storeName=`:resolve-expression(expression="${db.credential.store}")`
+/subsystem=elytron/credential-store=$storeName:write-attribute(name=credential-reference,value={clear-text=$storePass})
+EOF
+    printf 'db.credential.store=%s\ndb.store.password=%s\n' "$STORE" "$(new_password)" | cli_file "$script" \
+        || die "nouveau mot de passe du magasin ${STORE} refusé par WildFly (relancer avec --renew-store)"
+    rm -f -- "$STORE_PATH"
+    settle_wildfly
+}
+
 # Vrai si l'alias $1 est dans le magasin. Console sans réponse : arrêt (jamais lu comme « alias absent », ce qui
 # changerait le mot de passe dans PostgreSQL sans pouvoir l'écrire dans le magasin).
 store_has_alias() {
@@ -726,7 +770,7 @@ store_has_alias() {
     case "$rc" in
         0) ;;
         2) die "console de WildFly sans réponse en lisant le magasin ${STORE} : rien n'est changé (relancer le script)" ;;
-        *) die "lecture des alias du magasin ${STORE} refusée par WildFly" ;;
+        *) die "lecture des alias du magasin ${STORE} refusée par WildFly (renouvellement interrompu ? relancer avec --renew-store)" ;;
     esac
     python3 -c 'import json, sys; sys.exit(0 if sys.argv[1] in json.loads(sys.stdin.read()) else 1)' "$1" <<<"$aliases"
 }
@@ -763,20 +807,13 @@ EOF
 # --- 5. Sources de données ------------------------------------------------------------------------------------------
 
 configure_datasources() {
-    local script props state ds
+    local script props ds
     script="$(deploy_file iam-datasources-prod.cli)"
     cp "${MIT_CLI_DIR}/iam-datasources-prod.cli" "$script"
     props="$(deploy_file prod-db.properties)"
     grep -E '^db\.' "$PROPS" > "$props"
     cli --file="$script" --properties="$props" >&2 || die "iam-datasources-prod.cli en échec"
-    state="$(cli_result ':read-attribute(name=server-state)')" \
-        || die "console de WildFly sans réponse après iam-datasources-prod.cli"
-    if [[ "$state" != '"running"' ]]; then
-        log "rechargement de WildFly (sources de données modifiées : ${state})"
-        cli --command=":reload" >/dev/null || die "rechargement de WildFly en échec"
-        sleep 3
-        wait_wildfly
-    fi
+    settle_wildfly # sources de données modifiées : rechargement
     for ds in MedImageDS MedImageIamDS; do
         cli_result "/subsystem=datasources/data-source=${ds}:flush-all-connection-in-pool" >/dev/null || true
         cli_result "/subsystem=datasources/data-source=${ds}:test-connection-in-pool" >/dev/null \
@@ -822,6 +859,7 @@ EOF
 Description=MedImage-Trust : sauvegarde PostgreSQL (pg_dump -Fc)
 After=${PG_UNIT}
 Requires=${PG_UNIT}
+OnSuccess=${FILES_BACKUP_UNIT}.service
 
 [Service]
 Type=oneshot
@@ -849,12 +887,64 @@ Persistent=true
 WantedBy=timers.target
 EOF
     chmod 644 "/etc/systemd/system/${BACKUP_UNIT}.service" "/etc/systemd/system/${BACKUP_UNIT}.timer"
+    setup_files_backup
     systemctl daemon-reload
     systemctl enable --now "${BACKUP_UNIT}.timer" >/dev/null
     systemctl is-active --quiet "${BACKUP_UNIT}.timer" || die "${BACKUP_UNIT}.timer n'est pas actif"
     log "sauvegarde de contrôle (${BACKUP_UNIT}.service)"
     systemctl start "${BACKUP_UNIT}.service" || die "sauvegarde de contrôle en échec : journalctl -u ${BACKUP_UNIT}.service"
     compgen -G "${BACKUP_DIR}/${DB_NAME}-*.dump" > /dev/null || die "aucune sauvegarde dans ${BACKUP_DIR}"
+}
+
+# Copie des fichiers chiffrés et des ancrages du journal, lancée par la réussite de la sauvegarde de la base (OnSuccess) : tout fichier cité par la
+# base sauvegardée est donc copié après elle. Un fichier ne change jamais et n'est jamais supprimé : seuls les nouveaux
+# sont copiés. Les KEK ne sont pas copiées ici (export chiffré, gardé hors du serveur : api-admin.sh key-export).
+setup_files_backup() {
+    install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$FILES_BACKUP_DIR"
+    cat > "$FILES_BACKUP_SCRIPT" <<EOF
+#!/usr/bin/env bash
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : copie des nouveaux fichiers chiffrés et ancrages, lancée par
+# ${FILES_BACKUP_UNIT}.service en ${DEPLOY_USER}. Copie dans un fichier temporaire, comparée puis renommée.
+set -euo pipefail
+umask 077
+copy_new() {
+    local src="\$1" dst="\$2" label="\$3" f count=0
+    [[ -d "\$src" ]] || { echo "\${label} : rien à copier"; return 0; }
+    cd "\$src"
+    while IFS= read -r -d '' f; do
+        [[ -e "\${dst}/\${f}" ]] && continue
+        mkdir -p "\${dst}/\$(dirname "\$f")"
+        cp -p -- "\$f" "\${dst}/\${f}.part"
+        cmp -s -- "\$f" "\${dst}/\${f}.part"
+        mv -f -- "\${dst}/\${f}.part" "\${dst}/\${f}"
+        count=\$(( count + 1 ))
+    done < <(find . -type f ! -name '*.part' -print0)
+    echo "\${label} : \${count} copiés"
+}
+copy_new "${MIT_DATA_DIR}/files" "${FILES_BACKUP_DIR}" "fichiers chiffrés"
+copy_new "${MIT_DATA_DIR}/anchors" "${FILES_BACKUP_DIR}/anchors" "ancrages du journal"
+copy_new "${MIT_DATA_DIR}/anchors-copy" "${FILES_BACKUP_DIR}/anchors-copy" "copie des ancrages"
+EOF
+    chmod 755 "$FILES_BACKUP_SCRIPT"
+    cat > "/etc/systemd/system/${FILES_BACKUP_UNIT}.service" <<EOF
+# MedImage-Trust (scripts/prod/bootstrap-postgres.sh) : copie des fichiers chiffrés d'api.
+[Unit]
+Description=MedImage-Trust : copie des fichiers chiffrés
+
+[Service]
+Type=oneshot
+User=${DEPLOY_USER}
+Group=${DEPLOY_USER}
+ExecStart=${FILES_BACKUP_SCRIPT}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=${FILES_BACKUP_DIR}
+InaccessiblePaths=${SECRETS_DIR} -${MIT_API_DIR} -${MIT_IAM_DIR}
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+EOF
+    chmod 644 "/etc/systemd/system/${FILES_BACKUP_UNIT}.service"
 }
 
 # --- 7. Résumé ------------------------------------------------------------------------------------------------------
@@ -890,6 +980,7 @@ ORDER BY 2, 1"
 Magasin        : ${STORE} (${STORE_PATH}) : alias $(cli_result "/subsystem=elytron/credential-store=${STORE}:read-aliases" | tr -d '[]"')
 Secrets outils : ${OWNER_FILE}, ${ADMIN_FILE} ($(stat -c '%U %a' "$OWNER_FILE"), illisibles pour WildFly)
 Sauvegardes    : ${BACKUP_DIR} ($(stat -c '%U %a' "$BACKUP_DIR")), 7 jours, aucune copie hors du serveur
+Fichiers       : ${FILES_BACKUP_DIR} ($(stat -c '%U %a' "$FILES_BACKUP_DIR")), copie après chaque sauvegarde de la base, sans les KEK
 Dernière       : $(find "$BACKUP_DIR" -maxdepth 1 -name "${DB_NAME}-*.dump" -printf '%f (%s octets)\n' | sort | tail -n 1)
 Prochaine      : $(systemctl show -p NextElapseUSecRealtime --value "${BACKUP_UNIT}.timer")
 EOF
@@ -899,6 +990,7 @@ main() {
     parse_args "$@"
     check_system
     load_settings
+    confirm_renew_store
     install_postgresql
     configure_postgresql
     setup_roles_and_database
@@ -907,11 +999,16 @@ main() {
     ensure_owner_password
     ensure_admin_password
     ensure_credential_store
+    renew_store
     ensure_app_password "$API_USER"
     ensure_app_password "$IAM_USER"
+    chmod 600 "$STORE_PATH" # Elytron le crée lisible par tous, dans un dossier en 700
     configure_datasources
     setup_backup
     summary
 }
 
-main "$@"
+# Chargé sans être lancé par scripts/ci/renew-store-test.sh.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

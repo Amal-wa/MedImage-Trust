@@ -5,6 +5,7 @@ import { ReauthDialog } from './auth/ReauthDialog'
 import { restoreSession } from './auth/session'
 import { hasRole, useSession } from './auth/useSession'
 import { APP_ROUTES } from './routes'
+import { Activation } from './screens/Activation'
 import { Callback } from './screens/Callback'
 import { Home } from './screens/Home'
 import { Login } from './screens/Login'
@@ -29,6 +30,7 @@ export function AppRoutes() {
     <Routes>
       <Route path="/connexion" element={<Login />} />
       <Route path="/connexion/retour" element={<Callback />} />
+      <Route path="/activation" element={<Activation />} />
       <Route element={<RequireAuth />}>
         <Route index element={<Home />} />
         {APP_ROUTES.map((r) => (

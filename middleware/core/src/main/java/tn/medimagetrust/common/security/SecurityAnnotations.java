@@ -36,7 +36,7 @@ public final class SecurityAnnotations {
     }
 
     /** Exigence de ré-authentification : celle de la méthode, sinon celle de la classe. */
-    public static Optional<RequireRecentAuth> recentAuth(Class<?> resourceClass, Method method) {
+    public static Optional<RequireRecentAuth> recentAuthRule(Class<?> resourceClass, Method method) {
         if (method != null && method.isAnnotationPresent(RequireRecentAuth.class)) {
             return Optional.of(method.getAnnotation(RequireRecentAuth.class));
         }
@@ -79,7 +79,7 @@ public final class SecurityAnnotations {
                         + where);
             }
         }
-        recentAuth(resourceClass, method).ifPresent(r -> {
+        recentAuthRule(resourceClass, method).ifPresent(r -> {
             if (r.maxAgeSeconds() <= 0) {
                 throw new IllegalStateException("Annotation @RequireRecentAuth mal formée sur " + where);
             }

@@ -24,7 +24,10 @@ import java.util.function.Predicate;
  *   <li>{@code tid} présent et canonique (lu par {@link AccessTokenClaims}) ;</li>
  *   <li>{@code jti} présent et non révoqué ; famille ({@code fam}, si présente) non révoquée : un rejeu détecté par iam
  *       inscrit la famille, et tous les jetons d'accès qu'elle a émis sont refusés. La liste est lue <b>dans le
- *       tenant du jeton</b> ({@link Revocations}) : une révocation dans un tenant n'en touche aucun autre.</li>
+ *       tenant du jeton</b> ({@link Revocations}) : une révocation dans un tenant n'en touche aucun autre ;</li>
+ *   <li>session du compte ({@code sub}) encore ouverte à l'instant de son authentification ({@code auth_time}, à défaut
+ *       {@code iat}), et rôles du compte inchangés depuis l'émission ({@code roles_version}) : un compte désactivé ou un
+ *       rôle retiré est refusé dès la requête suivante.</li>
  * </ol>
  *
  * La moindre erreur, y compris une exception de la recherche de clé ou de la liste de révocation, lève
@@ -47,14 +50,21 @@ public final class AccessTokenVerifier {
     private final Revocations revoked;
     private final Clock clock;
 
-    /** Liste de révocation lue dans un tenant : {@code tid} du jeton, puis {@code jti} ou famille. */
-    @FunctionalInterface
+    /** Liste de révocation et état des sessions, lus dans un tenant ({@code tid} du jeton). */
     public interface Revocations {
         /**
          * @return vrai si {@code id} est inscrit dans la liste du tenant {@code tid}
          * @throws RuntimeException liste illisible : le jeton est refusé
          */
         boolean isRevoked(String tid, String id);
+
+        /**
+         * @param rolesVersion version des rôles portée par le jeton, ou null (absente)
+         * @return vrai si le compte {@code sub} n'accepte plus une session authentifiée à {@code authTime}, ou si ses rôles
+         *         ont changé depuis l'émission du jeton
+         * @throws RuntimeException état illisible : le jeton est refusé
+         */
+        boolean isSessionClosed(String tid, String sub, Instant authTime, Integer rolesVersion);
     }
 
     /**
@@ -94,7 +104,17 @@ public final class AccessTokenVerifier {
 
     private static Revocations tenantBlind(Predicate<String> revoked) {
         Objects.requireNonNull(revoked, "revoked");
-        return (tid, id) -> revoked.test(id);
+        return new Revocations() {
+            @Override
+            public boolean isRevoked(String tid, String id) {
+                return revoked.test(id);
+            }
+
+            @Override
+            public boolean isSessionClosed(String tid, String sub, Instant authTime, Integer rolesVersion) {
+                return false; // tests à un seul tenant, sans comptes
+            }
+        };
     }
 
     /**
@@ -141,6 +161,11 @@ public final class AccessTokenVerifier {
                 throw new InvalidTokenException();
             }
             if (claims.fam() != null && revoked.isRevoked(claims.tid(), claims.fam())) {
+                throw new InvalidTokenException();
+            }
+            // 9. Session du compte et version de ses rôles.
+            if (revoked.isSessionClosed(claims.tid(), claims.sub(),
+                    Objects.requireNonNullElse(claims.authTime(), claims.iat()), claims.rolesVersion())) {
                 throw new InvalidTokenException();
             }
             return claims;

@@ -5,7 +5,8 @@ import { login, logout, nav } from './fixtures'
 test('P2 export de recherche : attestation obligatoire, export, réception par le chercheur', async ({ page }) => {
   await login(page, 'clinicien')
   await nav(page, 'Export de recherche')
-  await page.getByLabel('Image').selectOption({ label: 'Radiographie synthétique validée — DX 2048 × 2048' })
+  const radio = page.getByLabel('Image').locator('option', { hasText: /^DX 2048 × 2048, importée le / })
+  await page.getByLabel('Image').selectOption((await radio.getAttribute('value')) ?? '')
   await page.getByLabel('Laboratoire').selectOption({ index: 1 })
   await page.getByLabel('Protocole').selectOption({ index: 1 })
   await expect(page.getByText('Aperçu non diagnostique')).toBeVisible()

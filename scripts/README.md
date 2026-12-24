@@ -24,10 +24,10 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | Fichier | Rôle |
 |---|---|
 | `wildfly/fournis/*.cli` | les trois scripts de base fournis, **jamais modifiés** (sommes figées dans `wildfly/fournis.sha256`) |
-| `wildfly/default-host.cli`, `add-host.cli`, `add-api.cli` | nos copies, avec une seule correction (CORS avec cookies) : voir [`wildfly/MODIFICATIONS.md`](wildfly/MODIFICATIONS.md) |
+| `wildfly/default-host.cli`, `add-host.cli`, `add-api.cli` | nos copies, avec deux corrections (CORS avec cookies ; `reload` final retiré) : voir [`wildfly/MODIFICATIONS.md`](wildfly/MODIFICATIONS.md) |
 | `wildfly/tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron, **TLSv1.3 seulement**, sur l'écouteur HTTPS |
 | `wildfly/hsts.cli` | valeur de `Strict-Transport-Security` de l'environnement (`hsts.value` : prod `max-age=31536000;includeSubDomains`, dev valeur des scripts fournis) |
-| `wildfly/limits.cli` | `max-post-size` (81 Mio) et `read-timeout` (120 s) de l'écouteur HTTPS ; pool `medimage-imaging` (4 fils, file de 20, délai de 30 s) |
+| `wildfly/limits.cli` | `max-post-size` (81 Mio), `read-timeout` (120 s) et `enable-http2` (`false`) de l'écouteur HTTPS ; pool `medimage-imaging` (4 fils, file de 20) |
 | `wildfly/api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |
 | `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises (prompt 13), domaine du cookie d'empreinte |
 | `wildfly/iam-keys.cli` | ressource Elytron `key-store=medimage-iam-keys` (PKCS#12 : clés Ed25519 et clé AES du TOTP) ; mot de passe passé par le fichier temporaire de `install-wildfly.sh`, comme pour `tls.cli` |
@@ -36,31 +36,36 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `wildfly/iam-migrate-keys.sh <magasin>` | migration **idempotente** d'un magasin de clés d'iam antérieur à iam sans état : ajoute seulement la clé symétrique `mit-local-…` et la clé HMAC `mit-throttle-hmac` qui manquent (clés de signature et du TOTP inchangées), un `KEY_ROTATION` par clé ajoutée, renommage atomique ; magasin complet : rien, sans base. Appelée par `install-wildfly.sh` et `deploy.sh` (fonction `migrate_iam_keys`) avant le test de fumée ; audit impossible : magasin inchangé, arrêt |
 | `iam/create-account.sh` | création d'un compte iam (premier administrateur) : mots de passe saisis au clavier, TOTP obligatoire à la première connexion |
 | `wildfly/iam-datasources-prod.cli` | prod : sources `MedImageDS` et `MedImageIamDS` sur localhost, mots de passe lus dans le magasin d'identifiants Elytron `medimage-db` (`credential-reference`), validation des connexions, tailles des pools de `prod.properties` |
-| `prod/bootstrap-postgres.sh [--renew-password <compte>]` | prod, en root, une fois puis à chaque changement : PostgreSQL 18 (PGDG), écoute locale, `pg_hba` en `scram-sha-256`, rôles de `middleware/db/roles.conf`, fenêtre de migration (`/usr/local/sbin/medimage-db-window`, règle sudo de `deploy` limitée à `open` et `close`, propriétaire des migrations `NOLOGIN` au repos), mots de passe générés sur le serveur (magasin d'identifiants, `/etc/medimage`), sources de données, sauvegarde quotidienne ; idempotent |
+| `prod/bootstrap-postgres.sh [--renew-password <compte>] [--renew-store]` | prod, en root, une fois puis à chaque changement : PostgreSQL 18 (PGDG), écoute locale, `pg_hba` en `scram-sha-256`, rôles de `middleware/db/roles.conf`, fenêtre de migration (`/usr/local/sbin/medimage-db-window`, règle sudo de `deploy` limitée à `open` et `close`, propriétaire des migrations `NOLOGIN` au repos), mots de passe générés sur le serveur (magasin d'identifiants, `/etc/medimage`), sources de données, sauvegarde quotidienne ; idempotent |
 | `prod/db-window.sh open\|close` | installé en `/usr/local/sbin/medimage-db-window` par `bootstrap-postgres.sh` ; lancé par `activate.sh` (sudo) : ouvre la fenêtre de migration (minuteur de fermeture de 15 min) ou la ferme ; journal `journalctl -t medimage-db-window` |
 | `prod/create-first-admin.sh` | prod, en deploy, dans un terminal : premier tenant et premier administrateur (`CreateAccount --create-tenant`) |
 | `prod/add-account.sh --tenant <uuid> --login <id> --etab <code> --roles <rôles>` | prod, en deploy, dans un terminal : compte ajouté à un tenant existant (`CreateAccount --tenant`), mêmes règles que `create-first-admin.sh` ; refus précis (format, rôle, tenant inconnu ou suspendu, identifiant pris) |
 | `prod/disable-account.sh --tenant <uuid> --login <id> [--enable]` | prod, en deploy, dans un terminal : compte désactivé (connexion, échange, rafraîchissement, ré-authentification refusés ; famille présentée révoquée) ou réactivé ; audit `ACCOUNT_ADMIN` d'abord (`AccountAdmin`) |
 | `prod/reset-mfa.sh --tenant <uuid> --login <id>` | prod, en deploy, dans un terminal : nouveau secret TOTP en attente et 10 nouveaux codes de secours, affichés une fois ; audit `ACCOUNT_ADMIN` (`mfa_reset`) |
-| `lib/iam-tool.sh` | chargé par les quatre scripts de comptes : contrôles communs (deploy, terminal, version active, base à jour) et lancement de l'outil Java d'iam |
+| `prod/prepare-api.sh` | prod, en deploy, avant le premier déploiement qui apporte V7 et les suivantes, idempotent : magasin des KEK (dossier, mot de passe, Elytron), répertoire de données, tas mémoire explicite, HTTP/2 désactivé (`limits.cli`) ; redémarre WildFly si quelque chose a changé |
+| `prod/api-admin.sh <commande>` | prod, en deploy, dans un terminal : établissement émetteur, KEK (`key-new`, `keys`, `key-export`, `key-restore`), émission dégradée, validation par une deuxième personne, relations d'échange, annuaire, protocoles, habilitations, vérification du journal et des ancrages (`journal-verify`) (`ApiAdmin`) ; audit d'abord ; `--help` |
+| `wildfly/api-keys.cli` | credential store Elytron `medimage-api-keks` (lecture seule, mot de passe masqué), propriétés `medimage.api.credential-store.path` et `medimage.data.path` |
+| `wildfly/KekStoreInit.java` | crée le magasin des KEK, vide, et son mot de passe masqué (600) ; ne remplace jamais un magasin ; appelé par `prepare_api` |
+| `wildfly/WildflySettings.java` | relève, remet et compare les réglages d'une instance (`update-wildfly.sh`) ; nomme les réglages, jamais leur valeur ; testé par `ci/update-wildfly-test.sh` |
+| `lib/tool.sh`, `lib/iam-tool.sh`, `lib/api-tool.sh` | contrôles communs (deploy, terminal, version active, base à jour) et lancement des outils Java d'iam et d'api |
 | `lib/db.sh` | migrations des bases par l'outil `db-migrate` (module Maven `middleware/db`, livré avec chaque version, lancé par le java du serveur ou du runner) : `validate`, `migrate`, `info`, aucune commande `clean` ; configuration `middleware/db/flyway.conf`, connexion par fichier (600), jamais en argument |
 | `ci/check-migrations-immutable.sh <référence>` | CI : migrations publiées inchangées, noms, versions uniques et croissantes |
 | `ci/flyway-empty-db.sh <base>` | CI : outil de migration sur une base vide (validate, migrate, second migrate sans effet, validate, info, clean refusé) ; outil construit d'abord (`mvn -pl db package`) |
-| `ci/check-hibernate-wildfly.sh [<dossier WildFly installé>]` | CI et CD : `hibernate.version` de `middleware/pom.xml` (aucune version d'Hibernate écrite en dur dans les POM) égale à la version de `hibernate-core` du module `org.hibernate` de WildFly (`module.xml`, jar présent). Sans argument (job `hibernate-wildfly`) : archive épinglée de `$MIT_BASE/downloads`, téléchargée si absente, somme SHA-256 vérifiée, seul le module extrait ; avec un dossier (`deploy-dev`, `$MIT_BASE/wildfly`) : l'installation, qui doit être la version épinglée |
+| `ci/check-hibernate-wildfly.sh [<dossier WildFly installé>]` | CI et CD : `hibernate.version` de `middleware/pom.xml` et `elytron.version` (aucune version d'Hibernate écrite en dur dans les POM) égales à celles de WildFly ; pour Hibernate, égale à la version de `hibernate-core` du module `org.hibernate` de WildFly (`module.xml`, jar présent). Sans argument (job `hibernate-wildfly`) : archive épinglée de `$MIT_BASE/downloads`, téléchargée si absente, somme SHA-256 vérifiée, seul le module extrait ; avec un dossier (`deploy-dev`, `$MIT_BASE/wildfly`) : l'installation, qui doit être la version épinglée |
 | `ci/db-window-test.sh <base>` | CI : fenêtre de migration (`db-window.sh` en mode test) : propriétaire sans connexion ni appartenance au repos, aucun pouvoir sur la chaîne d'audit, fenêtre refermée après réussite, échec et interruption, `info` par `migration_reader` |
-| `ci/e2e-iam/run.sh <up\|test\|down\|all>` | CI (job `e2e-iam`) et poste local avec Docker : banc PostgreSQL 18 + WildFly 42 (fonctions de `lib/common.sh`, dev), migrations, comptes de test par `CreateAccount`, api, iam et PWA déployés, puis scénarios Playwright contre le vrai iam (`frontend/e2e-iam`) ; secrets générés au lancement, hors dépôt, supprimés par `down` |
+| `ci/e2e-iam/run.sh <up\|test\|down\|all>` | CI (job `e2e-iam`) et poste local avec Docker : banc PostgreSQL 18 + WildFly 42 (fonctions de `lib/common.sh`, dev), migrations, comptes de test par `CreateAccount`, api, iam et PWA déployés, puis scénarios Playwright contre le vrai serveur (`frontend/e2e-iam` : comptes et activation, connexion, import et RONI, charge) et contrôle du tas ; validation TLS active, sur le seul certificat de dev du banc (`NODE_EXTRA_CA_CERTS`, rien d'installé sur le poste) ; secrets générés au lancement, hors dépôt, supprimés par `down` |
 | `dev/iam-keys.sh`, `dev/iam-keys.ps1` | magasin de clés d'iam de **développement** dans `.dev/iam/` (ignoré par git, vérifié avant d'écrire) |
 | `wildfly/dev.properties`, `prod.properties` | toutes les propriétés des `.cli` ; en prod, `@MIT_DOMAIN@` est remplacé à l'exécution |
 | `wildfly/versions.properties` | versions épinglées et sommes SHA-256 : WildFly (42.0.0.Final), pilote PostgreSQL, PostgreSQL (version majeure) ; Flyway n'y figure plus : sa version est celle du POM (outil de migration) |
-| `lib/common.sh` | fonctions communes (journal, jboss-cli, démarrage, configuration, téléchargement vérifié, passage au service systemd en prod) |
+| `lib/common.sh` | fonctions communes (journal, jboss-cli, configuration ; démarrage, rechargement et arrêt de WildFly, jugés sur l'état réel du serveur, en `MIT_WILDFLY_TIMEOUT` secondes au plus, 300 par défaut ; aucun script n'envoie `:reload` ou `:shutdown` lui-même ; téléchargement vérifié, passage au service systemd en prod) |
 | `lib/prod-checks.sh` | contrôles de prod communs au serveur et au runner : chaîne, SAN, expiration, CAA, DNSSEC |
 | `prod/bootstrap-server.sh` | préparation d'un serveur Ubuntu 24.04 neuf (root, une fois, idempotent) : voir [`docs/mise-en-production.md`](../docs/mise-en-production.md) |
 | `prod/activate.sh <sha>` | sur le serveur : bascule `current` vers `releases/<sha>`, `deploy.sh prod`, garde 3 versions |
-| `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec, avec son test de fumée |
+| `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec (WildFly redémarré s'il ne répond plus), avec son test de fumée |
 | `prod/smoke-public.sh <domaine>` | test de fumée de prod par internet (runner ou poste), tableau markdown des résultats |
 | `install-wildfly.sh <env>` | installation et configuration complète |
 | `deploy.sh <env>` | migration du magasin de clés d'iam si besoin, déploiement des WAR et de la PWA, rechargement, test de fumée |
-| `update-wildfly.sh <env>` | mise à jour automatique de WildFly, avec retour arrière |
+| `update-wildfly.sh <env>` | mise à jour automatique de WildFly, réglages propres au serveur conservés, avec retour arrière |
 | `check-fournis.sh` | échoue si un script de `wildfly/fournis/` a changé (CI) |
 | `ci/maven-preload.sh` | précharge le dépôt Maven local pour le cache commun de la CI et du CD (`.github/actions/maven-cache`) : ensuite, les jobs Maven tournent hors ligne ; voir [`docs/ci-cd.md`](../docs/ci-cd.md) |
 
@@ -88,12 +93,13 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
    des comptes de base (aléatoires en dev ; aucun en prod : `prod/bootstrap-postgres.sh` les met dans le magasin
    d'identifiants Elytron), `iam.env`
    lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
-   `org.postgresql` (jar de Maven Central, somme SHA-256 de `versions.properties`) ;
+   `org.postgresql` (jar du build, `middleware/db/target/lib/`, sans téléchargement ; somme SHA-256 de `versions.properties`) ; prépare api : `$MIT_BASE/api`
+   (magasin des KEK `kek-store.cs`, mot de passe masqué `kek-store.cs.mask`), `$MIT_BASE/data` (700), tas `-Xms1g -Xmx2560m` ;
 5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin), `hsts.cli`,
    les en-têtes de la PWA sur www (`frontend/security/www-headers.<env>.cli` ; prod : `@MIT_DOMAIN@` remplacé par
    `MIT_DOMAIN` ; un filtre existant reçoit la valeur courante), `add-api.cli` (hôtes api et iam), `cors.cli`
    (origine `https://www.<domaine>` seulement sur api et iam, `repr-digest` autorisé, en-têtes exposés),
-   `api-properties.cli`, `iam-datasources.cli` (prod :
+   `api-properties.cli`, `api-keys.cli`, `iam-datasources.cli` (prod :
    `iam-datasources-prod.cli`), `iam-keys.cli`,
    `iam-properties.cli`, et recharge ;
 6. prod : arrête l'instance lancée par `nohup` et confie WildFly au service systemd `medimage-wildfly` (créé par
@@ -131,6 +137,19 @@ téléchargement, contrôle de la somme SHA-1 publiée par le projet (seule somm
 reporter dans `versions.properties` ; installation à côté de l'ancienne ; arrêt de l'ancienne, démarrage de la
 nouvelle, **réapplication de toute la configuration par les `.cli`** ; `deploy.sh` et son test de fumée. Si tout
 passe, le lien `/opt/medimage/wildfly` bascule ; sinon la nouvelle instance est arrêtée et l'ancienne redémarrée.
+
+Réglages propres au serveur (`wildfly/WildflySettings.java`) : relevés avant l'arrêt de l'ancienne instance, qui doit donc être
+démarrée, puis comparés avant la bascule et après le dernier démarrage. Un réglage perdu annule la mise à jour ; le journal
+contient « réglage perdu : », suivi de son nom, jamais de sa valeur.
+
+| Réglage | Origine dans la nouvelle instance |
+|---|---|
+| Propriétés système absentes du dépôt (`medimage.anchors.copy.path`…) | reprises de l'ancienne |
+| Magasins d'identifiants, dont `medimage-db` (son mot de passe n'est que dans la configuration de WildFly) | repris de l'ancienne |
+| Tas, ports, lignes ajoutées après le premier bloc du projet dans `bin/standalone.conf` | repris de l'ancienne, sauf `MIT_HEAP_*` et `MIT_HTTP*_PORT` donnés |
+| Magasin des KEK, sources de données, HTTP/2, CORS, en-têtes, HSTS, TLS, limites | `.cli` du dépôt ; présence contrôlée. HTTP/2 réactivé : perte. Autre valeur différente d'avant : écrite dans le journal |
+
+Non repris : un réglage changé à la main ailleurs dans WildFly (niveaux de journalisation, comptes d'administration).
 Journal : `/opt/medimage/logs/update-wildfly.log`.
 
 ## TLS 1.3 et `cipher-suite-names`
@@ -213,7 +232,7 @@ clé d'hôte ; secrets et variables GitHub ; premier `install-wildfly.sh prod` ;
 ## Limites connues
 
 - Le mot de passe du magasin TLS est généré par `install-wildfly.sh` (`/opt/medimage/tls/keystore.pass`, mode 600) et
-  écrit en clair dans `standalone.xml` par la référence d'identifiant Elytron. Amélioration possible : un credential
-  store Elytron, comme pour la KEK.
+  écrit en clair dans `standalone.xml` par la référence d'identifiant Elytron. Même limite pour les magasins d'iam et
+  des KEK (`middleware/api/docs/stockage.md`). Amélioration possible : un credential store Elytron.
 - `default-host.cli` (script fourni) n'est pas idempotent : `install-wildfly.sh` part toujours d'une installation neuve.
 - WildFly est lancé par `nohup` (runner, poste de dev) ; en prod, par le service systemd `medimage-wildfly`.

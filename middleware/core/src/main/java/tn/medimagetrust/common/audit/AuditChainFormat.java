@@ -148,22 +148,32 @@ public final class AuditChainFormat {
             case LOGIN_FAILURE, MFA_FAILURE, LOGIN_REFUSED, TOKEN_REFUSED -> "AUTH_FAILURE";
             case TOKEN_REVOKED -> "LOGOUT";
             case PRIVILEGE_CHANGE, ACCOUNT_ADMIN -> "ROLE_CHANGE";
+            case SAME_ORIGIN_ACTIVATION -> "ALERT_RAISED";
             case EMISSION -> "COPY_ISSUED";
+            case EMISSION_DEGRADED -> "COPY_ISSUED_DEGRADED";
             case DOWNLOAD -> "COPY_DOWNLOADED";
+            case COPY_PREVIEW -> "COPY_VIEWED";
+            case INTEGRITY_FAILURE -> "ORIGINAL_HASH_MISMATCH";
+            case SERVICE_NOT_CONFIGURED -> "SERVICE_NOT_CONFIGURED";
             case VERIFICATION -> "VERIFICATION_PERFORMED";
+            case EXTRACTION -> e.outcome() == AuditOutcome.FAILURE ? "EXTRACTION_DENIED" : "EXTRACTION_PERFORMED";
+            case ANALYSIS -> "COPY_ANALYZED";
+            case RESEARCH_EXPORT -> e.outcome() == AuditOutcome.FAILURE ? "RESEARCH_EXPORT_REFUSED" : "RESEARCH_EXPORT";
             case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> "ACCESS_DENIED";
-            case SUSPICIOUS_FILE -> e.outcome() == AuditOutcome.FAILURE ? "FILE_REJECTED" : "FILE_IMPORTED";
+            case SUSPICIOUS_FILE, IMPORT -> e.outcome() == AuditOutcome.FAILURE ? "FILE_REJECTED" : "FILE_IMPORTED";
             case KEY_ROTATION -> "KEY_ROTATION";
+            case RONI_VALIDATED -> "ROI_VALIDATED";
+            case RONI_REFUSED -> "ROI_REFUSED";
         };
     }
 
-    /** Résultat de la chaîne : refus d'accès en {@code DENIED}, autres échecs en {@code FAILURE}. */
+    /** Résultat de la chaîne : refus d'accès ou d'extraction du lien en {@code DENIED}, autres échecs en {@code FAILURE}. */
     public static String chainResult(AuditEvent e) {
         if (e.outcome() == AuditOutcome.SUCCESS) {
             return "SUCCESS";
         }
         return switch (e.type()) {
-            case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED -> "DENIED";
+            case ACCESS_DENIED, AUTH_TOKEN_REJECTED, REAUTH_REQUIRED, EXTRACTION -> "DENIED";
             default -> "FAILURE";
         };
     }

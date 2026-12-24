@@ -21,7 +21,9 @@ La KEK (32 octets, une par `kid`) est la **seule** clé stockée. Toutes les aut
 | K_F | `MIT-KF-v1` | fingerprint : PRF HMAC-SHA-256, engagement `fCommit` |
 | K_store | `MIT-KSTORE-v1` | fichiers au repos (puis sous-clé par fichier) |
 | graine SK | `MIT-SIG-v1` | clé de signature Ed25519 de la preuve W (et des JSON signés) |
+| K_uid | `MIT-KUID-v1` | pseudonymes des UID d'un export de recherche (puis sous-clé par protocole) |
 | graine K_log | `MIT-LOG-v1` | clé de signature Ed25519 des ancrages quotidiens du journal d'audit |
+| K_chain | `MIT-KCHAIN-v1` | KEK de la plateforme seulement : une graine d'ancrage par chaîne sans clé d'établissement (`MIT-CHAIN-v1` et tenant) |
 
 ### Format exact des dérivations
 
@@ -31,6 +33,7 @@ HKDF-SHA-256 (RFC 5869), **sans sel** (équivalent à un sel de 32 zéros), sort
 clé du kid   = HKDF(IKM = KEK(kid), info = étiquette ASCII ‖ 0x00 ‖ kid(2 octets gros-boutiste))
 K_S          = HKDF(IKM = K_tok,     info = "MIT-S-v1"    ‖ 0x00 ‖ emissionId(16))
 clé fichier  = HKDF(IKM = K_store,   info = "MIT-FILE-v1" ‖ 0x00 ‖ fileId(16))
+K_pseudo     = HKDF(IKM = K_uid,     info = "MIT-UID-v1"  ‖ 0x00 ‖ contexte(16))
 ```
 
 Exemple : `info` de K_F pour le kid `0x0203` = `4d 49 54 2d 4b 46 2d 76 31 00 02 03`.
@@ -99,14 +102,13 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 - encodage exact des `info` HKDF, absence de sel, cinq clés distinctes, kid sur 16 bits, messages sans détail
   (`KeyHierarchyTest`).
 
-## Reste à faire pour la production
+## En production
 
-- **`ElytronKeyProvider`** (module web) : implémenter `KeyProvider` sur le credential store WildFly Elytron. Une
-  entrée par kid contenant la KEK, ouverture au démarrage par un mot de passe masqué (`credential-reference`), jamais
-  en clair, ni en variable d'environnement, ni dans un journal. Le contrat complet est dans la Javadoc de
-  `KeyProvider`.
-- Gestion du kid actif et de la rotation (registre SEC06) : qui crée le kid suivant, et quand il devient actif.
-- Registre des clés publiques des autres établissements (`publicKey(kid)` à publier ; SEC-K05).
+- KEK : `api.keys.KekStore` (credential store Elytron) et `api.keys.TenantKeyProvider` (kid de l'établissement
+  seulement), voir [`stockage.md`](stockage.md).
+- Kid actif et rotation : `scripts/prod/api-admin.sh key-new` ou écran Clés de la PWA ; le nouveau kid est actif aussitôt.
+- Registre des clés publiques de tous les établissements : table `signing_key`, voir [`schema.md`](schema.md).
+- Export chiffré des KEK : `KekArchive`.
 - Révocation : crypto ne connaît que la rotation par kid. La révocation d'une clé de signature est décidée par le
   registre des clés publiques, côté watermark : une clé révoquée refuse toutes les copies, même antérieures (écart au
   dossier v2.6, voir [`watermark.md`](watermark.md)).

@@ -29,10 +29,11 @@ info:
     `Access-Control-Expose-Headers` contient `retry-after`, `x-correlation-id` et `www-authenticate`.
 
     Points d'iam utilisés par la PWA (implémentés dans middleware/iam, rappelés ici pour mémoire, hôte iam) :
-    `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri avec `code`, ou avec
-    `error`, `state` et `iss` en cas de refus), `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token
+    `POST /oauth/authorize` (formulaire, navigation de premier niveau, 303 vers la redirect_uri avec `code`, ou
+    `error` en cas de refus, et toujours `state` et `iss`, que la PWA vérifie : RFC 9207), `POST /oauth/token` (authorization_code + PKCE S256, ou refresh_token
     par cookie `__Host-mit-refresh`), `POST /oauth/revoke` (jeton présenté et cookie de rafraîchissement),
-    `POST /reauth`. Le champ `password` porte le mot de passe tel que saisi, dans le corps du POST, sous TLS (SEC02).
+    `POST /reauth`. Les comptes (`/admin/comptes…`) et l'activation (`/activation/…`) sont décrits plus bas avec leur propre
+    serveur : ils sont servis par l'hôte iam, pas par l'hôte api. Le champ `password` porte le mot de passe tel que saisi, dans le corps du POST, sous TLS (SEC02).
 servers:
   - url: https://api.medimage.localhost/api
     description: développement (scripts/wildfly/dev.properties)
@@ -42,6 +43,20 @@ servers:
         default: medimage.localhost
 security:
   - bearer: []
+# Opérations servies par WildFly et absentes de `paths`. La CI refuse toute autre opération servie sans être décrite, et toute
+# ligne d'ici qui n'est plus servie (frontend/e2e-iam/contrat.ts).
+x-hors-contrat:
+  - { operation: iam POST /oauth/authorize, raison: contrat à part (frontend/contract/iam-authorize.json) }
+  - { operation: iam POST /oauth/token, raison: OAuth 2.1 (middleware/iam/docs/iam.md) }
+  - { operation: iam POST /oauth/revoke, raison: OAuth 2.1 (middleware/iam/docs/iam.md) }
+  - { operation: iam POST /reauth, raison: protocole d'iam (middleware/iam/docs/iam.md) }
+  - { operation: iam POST /logout, raison: 'non utilisé par la PWA, qui appelle /oauth/revoke' }
+  - { operation: iam POST /mfa/enroll, raison: non utilisé par la PWA }
+  - { operation: iam POST /mfa/confirm, raison: non utilisé par la PWA }
+  - { operation: iam GET /health, raison: supervision du déploiement }
+  - { operation: iam GET /.well-known/jwks.json, raison: lu par api }
+  - { operation: iam GET /.well-known/oauth-authorization-server, raison: métadonnées RFC 8414 }
+  - { operation: api GET /whoami, raison: contrôle de déploiement }
 tags:
   - name: santé
   - name: images
@@ -60,6 +75,8 @@ tags:
     description: CU10 alertes et journal, lecture seule (F12)
   - name: administration
     description: CU09 comptes, rôles, paramètres (F14)
+  - name: activation
+    description: CU09 activation d'un compte par son titulaire (hôte iam)
   - name: clés
     description: CU17 registre des clés publiques (F13)
 
@@ -87,15 +104,28 @@ paths:
       tags: [images]
       operationId: listerImages
       summary: Images archivées de l'établissement de l'utilisateur
+      description: |
+        De la plus récente à la plus ancienne, page par page. `suivant` présent : le redonner dans `curseur` pour la
+        suite ; absent : dernière page. Une image importée entre deux pages ne décale rien.
       x-roles: [clinicien, specialiste]
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
-          description: liste (éventuellement vide)
+          description: page d'images (éventuellement vide)
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Image' }
+                type: object
+                required: [images]
+                properties:
+                  images:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: '#/components/schemas/Image' }
+                  suivant: { $ref: '#/components/schemas/Curseur' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
     post:
@@ -106,7 +136,10 @@ paths:
         Corps : le fichier DICOM brut. La PWA refuse avant envoi tout fichier de plus de 83 886 080 octets sans le
         lire (SEC-F02, SEC08), calcule le SHA-256 avec crypto.subtle et l'envoie dans `Repr-Digest` (RFC 9530) ; le
         serveur le recalcule, rejette tout écart et renvoie son propre SHA-256 que la PWA affiche pour confirmation
-        (SEC-F03). Délai d'envoi côté PWA : 120 s.
+        (SEC-F03). Délai d'envoi côté PWA : 120 s. `Content-Length` est obligatoire (posé par le navigateur) : absent,
+        nul ou différent du corps, 400. Profil : Explicit ou Implicit VR Little Endian, non compressé. Trois envois au
+        plus sont lus en même temps ; au-delà, 503. Corps reçu en plus de 120 s : 408. Établissement sans clé de
+        chiffrement : 503 « service non configuré », avant lecture du corps.
       x-roles: [clinicien, specialiste]
       parameters:
         - $ref: '#/components/parameters/ReprDigest'
@@ -126,6 +159,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
         '415': { $ref: '#/components/responses/Probleme' }
         '422':
@@ -136,7 +170,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -162,12 +196,18 @@ paths:
       x-roles: [clinicien, specialiste]
       responses:
         '200':
-          description: PNG, Cache-Control no-store (SEC04)
+          description: PNG, Cache-Control no-store (SEC04) ; plus grand côté réduit à 2 048 pixels au plus
           content:
             image/png:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: aperçu refusé, l'image déclare une annotation incrustée (ses pixels peuvent porter un nom)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}/roni-masque:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -175,6 +215,7 @@ paths:
       tags: [images]
       operationId: masqueRoni
       summary: Masque de la RONI proposée, PNG RGBA aux dimensions de l'aperçu (superposé par la PWA)
+      description: 404 aussi quand l'image n'a pas de proposition (champ `roni` absent).
       x-roles: [clinicien, specialiste]
       responses:
         '200':
@@ -184,6 +225,7 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}/decision-roni:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -192,6 +234,9 @@ paths:
       operationId: deciderRoni
       summary: Valider ou refuser la RONI proposée (CU16, SEC-M02) ; le refus exige un motif
       description: |
+        Valider exige aussi d'attester qu'aucun texte n'est incrusté dans les pixels. Une seule décision par image :
+        409 si aucune proposition n'est en attente. Si l'établissement exige une deuxième personne, valider une image
+        que l'on a importée donne 409, type `urn:medimage:problem:second-person-required` ; refuser reste permis.
         Aucune valeur ne permet de forcer le statut « non marquable » (RM05, SEC-D08, SEC-M04) : le serveur calcule
         le statut ; l'utilisateur ne peut que refuser une proposition, ce qui produit le même statut.
       x-roles: [clinicien, specialiste]
@@ -210,12 +255,14 @@ paths:
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /destinataires:
     get:
       tags: [émission]
       operationId: listerDestinataires
       summary: Destinataires autorisés pour un flux
+      description: Destinataires actifs dont l'établissement a une relation d'échange ouverte avec l'émetteur.
       x-roles: [clinicien]
       parameters:
         - name: flux
@@ -230,6 +277,7 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/Destinataire' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -256,8 +304,17 @@ paths:
       operationId: emettreClinique
       summary: Émettre une copie en flux clinique (CU03, F09)
       description: |
-        Image non marquable : la copie non modifiée n'est émise (mode dégradé, RM05, SEC-D08) que si
-        `modeDegradeAccepte` vaut true ; sinon 409. Avertissement, journalisation et alerte côté serveur.
+        Image non marquable : la copie sans aucune marque n'est émise (mode dégradé, RM05, SEC-D08) que si
+        `modeDegradeAccepte` vaut true ; sinon 409. Avertissement, journalisation et alerte côté serveur. Une image
+        marquable est toujours marquée, quelle que soit cette valeur. 409 typés : politique de l'établissement
+        (`urn:medimage:problem:degraded-mode-forbidden`), 64 destinataires déjà servis pour cette image
+        (`urn:medimage:problem:recipient-limit`), texte incrusté dans l'image
+        (`urn:medimage:problem:burned-in-forbidden` : refus par défaut ; si la politique de l'établissement l'autorise,
+        `motifNonMarquee` est obligatoire, sinon `urn:medimage:problem:unmarked-reason-required`). L'établissement
+        destinataire peut refuser toute copie non marquée : l'émission finit alors à l'état `annulee`, motif
+        `refusee_par_destinataire`, et les deux journaux le disent. Clé absente chez l'émetteur ou chez le destinataire : 503 « service
+        non configuré ». La copie est chiffrée au dépôt avec la clé de l'établissement destinataire. Traitement annulé
+        après 5 minutes, attente comprise.
       x-roles: [clinicien]
       x-reauth: true
       requestBody:
@@ -267,7 +324,9 @@ paths:
             schema: { $ref: '#/components/schemas/DemandeEmission' }
       responses:
         '202':
-          description: émission acceptée, traitement asynchrone
+          description: >-
+            Émission acceptée, traitement asynchrone : le corps donne l'état `en_cours`, pas encore de résultat. Suivi par
+            GET /emissions/{emissionId}.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
@@ -278,7 +337,7 @@ paths:
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /emissions/{emissionId}:
     parameters: [{ $ref: '#/components/parameters/EmissionId' }]
@@ -303,7 +362,11 @@ paths:
       summary: Préparer un export de recherche (CU04, F10)
       description: |
         L'attestation « aucun identifiant incrusté » est obligatoire (RM08, SEC-M05) : sans elle, 422. Image non
-        marquable : refus (RM05, SEC-D08). Clinicien « habilité » : contrôle côté serveur (attribut absent du jeton).
+        marquable : refus (RM05, SEC-D08). Clinicien « habilité » : contrôle côté serveur (attribut absent du jeton) ;
+        sans habilitation, sans protocole actif ou sans laboratoire autorisé : même 404. Texte incrusté déclaré ou
+        signalé : refus (409). L'en-tête de la copie est reconstruit par une liste d'autorisation stricte : seulement les
+        attributs nécessaires à la lecture de l'image, UID remplacés, ni date, ni séquence, ni balise privée. Aucune
+        conformité à DICOM PS3.15 n'est revendiquée. Le jeton de liaison n'est posé que si le protocole l'autorise (RM02).
       x-roles: [clinicien]
       x-reauth: true
       requestBody:
@@ -313,7 +376,9 @@ paths:
             schema: { $ref: '#/components/schemas/DemandeExport' }
       responses:
         '202':
-          description: export accepté, traitement asynchrone (suivi par GET /emissions/{emissionId})
+          description: >-
+            Export accepté, traitement asynchrone : le corps donne l'état `en_cours`, pas encore de résultat. Suivi par
+            GET /emissions/{emissionId}.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
@@ -325,22 +390,33 @@ paths:
         '409': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /reception:
     get:
       tags: [réception]
       operationId: listerReception
       summary: Copies adressées à l'utilisateur (boîte de réception, CU15)
+      description: De la plus récente à la plus ancienne, page par page, comme `listerImages`.
       x-roles: [specialiste, chercheur]
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
-          description: liste (éventuellement vide)
+          description: page de copies (éventuellement vide)
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/CopieRecue' }
+                type: object
+                required: [copies]
+                properties:
+                  copies:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: '#/components/schemas/CopieRecue' }
+                  suivant: { $ref: '#/components/schemas/Curseur' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -374,13 +450,22 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: aperçu refusé, la copie déclare une annotation incrustée (ses pixels peuvent porter un nom)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /reception/{emissionId}/copie:
     parameters: [{ $ref: '#/components/parameters/EmissionId' }]
     get:
       tags: [réception]
       operationId: telechargerCopie
-      summary: Copie DICOM régénérée et marquée ; jamais l'original (RM06, SEC-F05)
+      summary: Copie DICOM régénérée, marquée sauf mode dégradé ; jamais l'original (RM06, SEC-F05)
+      description: |
+        Téléchargement journalisé avant l'envoi ; journal indisponible : 503. Deux envois au plus à la fois ; au-delà,
+        503 avec Retry-After.
       x-roles: [specialiste, chercheur]
       responses:
         '200':
@@ -390,12 +475,18 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /verifications:
     post:
       tags: [vérification]
       operationId: verifier
       summary: Vérifier la ROI et la provenance d'une copie (CU06, §8.4 de la Partie A)
+      description: |
+        Mêmes règles d'envoi que `importerImage`. Le contrôle est fait pendant l'envoi : le 202 porte déjà le résultat
+        (`etat: termine`), que son demandeur seul peut relire. Le fichier n'est pas gardé. Copie inconnue du registre :
+        `non_conforme`, sans motif. Clé révoquée : refus (`cle_revoquee`), sauf si le registre prouve que la copie a été
+        émise avant la révocation.
       x-roles: [specialiste, responsable_securite]
       parameters:
         - $ref: '#/components/parameters/ReprDigest'
@@ -406,15 +497,21 @@ paths:
             schema: { type: string, format: binary, maxLength: 83886080 }
       responses:
         '202':
-          description: vérification en cours
+          description: >-
+            Vérification déjà faite : le corps porte le verdict, complet et définitif. Rien ne reste à traiter, aucun suivi
+            n'est nécessaire. Le code 202 est celui de la règle commune des POST de contrôle ; `Location` permet de relire le
+            même résultat plus tard.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Verification' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
+        '415': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
@@ -458,22 +555,36 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LienPatient' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
+        '415': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /analyses:
     post:
       tags: [analyse]
       operationId: analyser
       summary: Analyser une copie suspecte (CU08, F08)
+      description: |
+        Mêmes règles d'envoi que `importerImage`. Le contrôle est fait pendant l'envoi : le 202 porte déjà le résultat
+        (`etat: termine`), que son demandeur seul peut relire. Le fichier n'est pas gardé. La personne désigne
+        l'image d'origine : la copie suspecte peut avoir perdu ses marques. Image inconnue ou d'un autre établissement :
+        404. Un destinataire n'est cité que si son score dépasse le seuil ; `impossible` : aucune copie marquée de cette
+        image n'a été émise.
       x-roles: [responsable_securite]
       x-reauth: true
       parameters:
         - $ref: '#/components/parameters/ReprDigest'
+        - name: imageId
+          in: query
+          required: true
+          description: identifiant technique de l'image d'origine
+          schema: { $ref: '#/components/schemas/Uuid' }
       requestBody:
         required: true
         content:
@@ -481,18 +592,24 @@ paths:
             schema: { type: string, format: binary, maxLength: 83886080 }
       responses:
         '202':
-          description: analyse en cours (journalisée)
+          description: >-
+            Analyse déjà faite, et journalisée : le corps porte le résultat, complet et définitif. Rien ne reste à traiter,
+            aucun suivi n'est nécessaire. Le code 202 est celui de la règle commune des POST de contrôle ; `Location` permet
+            de relire le même résultat plus tard.
           headers:
             Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Analyse' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '408': { $ref: '#/components/responses/Probleme' }
         '413': { $ref: '#/components/responses/Probleme' }
+        '415': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '429': { $ref: '#/components/responses/Sature' }
-        '503': { $ref: '#/components/responses/Indisponible' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /analyses/{traitementId}:
     parameters: [{ $ref: '#/components/parameters/TraitementId' }]
@@ -513,7 +630,7 @@ paths:
     get:
       tags: [audit]
       operationId: listerAlertes
-      summary: Alertes A1 à A7 (SEC07), lecture seule
+      summary: Alertes (SEC07), lues dans la chaîne d'audit, lecture seule, la plus récente d'abord
       x-roles: [responsable_securite]
       parameters:
         - name: regle
@@ -521,7 +638,8 @@ paths:
           schema: { $ref: '#/components/schemas/RegleAlerte' }
         - $ref: '#/components/parameters/Depuis'
         - $ref: '#/components/parameters/Jusqua'
-        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/CurseurJournal'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
           description: page d'alertes
@@ -529,13 +647,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [elements, page, total]
+                required: [elements]
                 properties:
                   elements:
                     type: array
                     items: { $ref: '#/components/schemas/Alerte' }
-                  page: { type: integer, minimum: 0 }
-                  total: { type: integer, minimum: 0 }
+                  suivant: { $ref: '#/components/schemas/NumeroEntree' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -548,10 +666,16 @@ paths:
       parameters:
         - name: type
           in: query
+          description: type exact ; un type inconnu est refusé (400)
           schema: { type: string, pattern: '^[A-Z_]{1,40}$' }
+        - name: correlation
+          in: query
+          description: identifiant de corrélation exact, pour retrouver ce qui a déclenché une alerte
+          schema: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
         - $ref: '#/components/parameters/Depuis'
         - $ref: '#/components/parameters/Jusqua'
-        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/CurseurJournal'
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
           description: page d'événements
@@ -559,13 +683,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [elements, page, total]
+                required: [elements]
                 properties:
                   elements:
                     type: array
                     items: { $ref: '#/components/schemas/EvenementAudit' }
-                  page: { type: integer, minimum: 0 }
-                  total: { type: integer, minimum: 0 }
+                  suivant: { $ref: '#/components/schemas/NumeroEntree' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
 
@@ -573,7 +697,7 @@ paths:
     post:
       tags: [audit]
       operationId: verifierChaine
-      summary: Vérification de la chaîne du journal à la demande (SEC09) ; ne modifie aucune entrée
+      summary: Vérification de la chaîne et de ses ancrages à la demande (SEC09) ; ne modifie aucune entrée, ajoute son résultat
       x-roles: [responsable_securite]
       responses:
         '200':
@@ -582,33 +706,76 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [valide, verifieeLe]
+                required: [valide, verifieeLe, entrees, ancrages, anomalies]
                 properties:
                   valide: { type: boolean }
                   verifieeLe: { type: string, format: date-time }
+                  entrees: { type: integer, minimum: 0, description: entrées relues }
+                  ancrages: { type: integer, minimum: 0, description: ancrages contrôlés }
+                  anomalies:
+                    type: array
+                    maxItems: 20
+                    description: premières anomalies ; leur nombre total est inscrit au journal
+                    items:
+                      type: object
+                      required: [nature]
+                      properties:
+                        nature: { type: string, pattern: '^[A-Z_]{1,40}$' }
+                        entree: { $ref: '#/components/schemas/NumeroEntree' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
-        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
     get:
       tags: [administration]
       operationId: listerComptes
+      summary: Comptes de l'établissement (CU09)
+      description: |
+        Par identifiant de connexion, page par page. `suivant` présent : le redonner dans `curseur` ; absent : dernière page.
+        Les comptes de service n'y figurent pas.
       x-roles: [administrateur]
+      parameters:
+        - name: curseur
+          in: query
+          description: valeur `suivant` de la page précédente ; absent, première page
+          schema: { $ref: '#/components/schemas/IdentifiantCompte' }
+        - $ref: '#/components/parameters/Taille'
       responses:
         '200':
-          description: comptes de l'établissement
+          description: page de comptes
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Compte' }
+                type: object
+                required: [comptes]
+                properties:
+                  comptes:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: '#/components/schemas/Compte' }
+                  suivant: { $ref: '#/components/schemas/IdentifiantCompte' }
+        '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '503': { $ref: '#/components/responses/Indisponible' }
     post:
       tags: [administration]
       operationId: creerCompte
-      summary: Créer un compte (CU09) ; mot de passe initial et enrôlement TOTP hors PWA (outil create-account)
+      summary: Créer un compte à activer (CU09)
+      description: |
+        Aucun mot de passe n'est choisi ni généré. La réponse porte un **code d'activation à usage unique**, valable 24 h,
+        montré une seule fois ; le serveur n'en garde que le condensat. L'administrateur le remet au titulaire, qui choisit
+        son mot de passe et enrôle son second facteur (`/activation`). `etab` absent : unité de
+        l'administrateur. Chaque rôle donné est journalisé (`PRIVILEGE_CHANGE`). Un compte activé depuis l'adresse ou une
+        session de l'administrateur qui a émis le code lève une alerte pour le responsable sécurité.
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -618,28 +785,38 @@ paths:
             schema: { $ref: '#/components/schemas/NouveauCompte' }
       responses:
         '201':
-          description: compte créé, changement de privilège notifié au responsable sécurité (SEC10)
+          description: compte créé, à activer
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Compte' }
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409':
-          description: cumul administrateur + responsable sécurité refusé (SEC10), ou identifiant déjà pris
+          description: |
+            - `urn:medimage:problem:role-combination-forbidden` : un administrateur n'a aucun autre rôle (SEC10, MT30) ;
+            - `urn:medimage:problem:login-taken` : identifiant déjà pris dans l'établissement.
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes/{compteId}:
-    parameters:
-      - name: compteId
-        in: path
-        required: true
-        schema: { $ref: '#/components/schemas/Uuid' }
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
     patch:
       tags: [administration]
       operationId: modifierCompte
+      summary: Changer les rôles ou l'état d'un compte
+      description: |
+        Compte désactivé : plus aucune connexion. Toutes ses sessions sont fermées, même après une réactivation : un jeton
+        d'accès déjà émis est refusé dès la requête suivante.
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -649,14 +826,209 @@ paths:
             schema: { $ref: '#/components/schemas/ModificationCompte' }
       responses:
         '200':
-          description: modification appliquée, journalisée et notifiée
+          description: modification appliquée et journalisée
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Compte' }
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
-        '409': { $ref: '#/components/responses/Probleme' }
+        '409':
+          description: |
+            - `urn:medimage:problem:role-combination-forbidden` : cumul interdit ;
+            - `urn:medimage:problem:own-account` : un administrateur ne modifie pas son propre compte ;
+            - `about:blank` : compte modifié entre-temps.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /admin/comptes/{compteId}/activation:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
+    post:
+      tags: [administration]
+      operationId: renouvelerCode
+      summary: Nouveau code pour un compte qui attend son activation ; l'ancien code ne sert plus
+      x-roles: [administrateur]
+      x-reauth: true
+      responses:
+        '200':
+          description: nouveau code, montré une seule fois
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: compte déjà activé ou désactivé (`about:blank`), ou son propre compte (`own-account`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /admin/comptes/{compteId}/second-facteur:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
+    post:
+      tags: [administration]
+      operationId: reinitialiserSecondFacteur
+      summary: Réinitialiser le second facteur d'un compte activé (appareil perdu)
+      description: |
+        Secret TOTP et codes de secours retirés, sessions fermées, code d'activation émis. Le mot de passe est gardé : il sera
+        exigé avec le code. Le code seul ne donne donc pas le compte.
+      x-roles: [administrateur]
+      x-reauth: true
+      responses:
+        '200':
+          description: second facteur retiré ; code montré une seule fois
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: compte jamais activé ou désactivé (`about:blank`), ou son propre compte (`own-account`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /admin/comptes/{compteId}/mot-de-passe:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    parameters: [{ $ref: '#/components/parameters/CompteId' }]
+    post:
+      tags: [administration]
+      operationId: reinitialiserMotDePasse
+      summary: Mot de passe oublié ; nouveau code d'activation pour le même compte
+      description: |
+        Mot de passe, secret TOTP et codes de secours retirés, sessions fermées tout de suite, code d'activation émis (24 h,
+        usage unique). Le titulaire choisit un nouveau mot de passe et enrôle un nouveau second facteur. Compte, rôles, unité
+        et historique sont gardés. Le code seul donne ici le compte : il se remet en main propre.
+      x-roles: [administrateur]
+      x-reauth: true
+      responses:
+        '200':
+          description: mot de passe et second facteur retirés ; code montré une seule fois
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompteEtCode' }
+        '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: compte désactivé ou sans mot de passe (`about:blank`), ou son propre compte (`own-account`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Probleme' }
+        '503': { $ref: '#/components/responses/Indisponible' }
+
+  /activation/debut:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    post:
+      tags: [activation]
+      operationId: commencerActivation
+      security: []
+      summary: Vérifier un code d'activation et commencer l'enrôlement du second facteur
+      description: |
+        Sans session ; `Origin` de la PWA exigée. Le code reste ouvert : l'étape peut être refaite, seul le dernier secret
+        compte. Erreurs au format d'iam (`{"error": …}`), sans corrélation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DebutActivation' }
+      responses:
+        '200':
+          description: code juste ; secret montré une seule fois
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [otpauthUri, motDePasse]
+                properties:
+                  otpauthUri: { type: string, pattern: '^otpauth://totp/' }
+                  motDePasse:
+                    type: string
+                    enum: [nouveau, actuel]
+                    description: nouveau, à choisir (compte neuf) ; actuel, à saisir (second facteur réinitialisé)
+        '400': { $ref: '#/components/responses/RefusIam' }
+        '403': { $ref: '#/components/responses/RefusIam' }
+        '429': { $ref: '#/components/responses/RalentiIam' }
+        '503': { $ref: '#/components/responses/RalentiIam' }
+
+  /activation/fin:
+    servers:
+      - url: https://iam.medimage.localhost
+        description: hôte iam, développement
+      - url: https://iam.{domaine}
+        variables:
+          domaine:
+            default: medimage.localhost
+    post:
+      tags: [activation]
+      operationId: terminerActivation
+      security: []
+      summary: Terminer l'activation ; le code ne sert plus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinActivation' }
+      responses:
+        '200':
+          description: compte activé ; codes de secours montrés une seule fois ; aucune session ouverte
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [codesSecours]
+                properties:
+                  codesSecours:
+                    type: array
+                    minItems: 10
+                    maxItems: 10
+                    items: { type: string }
+        '400': { $ref: '#/components/responses/RefusIam' }
+        '403': { $ref: '#/components/responses/RefusIam' }
+        '422':
+          description: |
+            Code d'activation juste, saisie à corriger ; le code reste ouvert :
+            - `mot_de_passe_refuse`, avec `motif` : nouveau mot de passe refusé par la politique ;
+            - `totp_refuse` : code TOTP faux.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string, enum: [mot_de_passe_refuse, totp_refuse] }
+                  motif: { type: string, enum: [too_short, too_long, common, context_word] }
+        '429': { $ref: '#/components/responses/RalentiIam' }
+        '503': { $ref: '#/components/responses/RalentiIam' }
 
   /admin/parametres:
     get:
@@ -679,10 +1051,11 @@ paths:
       - name: cle
         in: path
         required: true
-        schema: { type: string, pattern: '^[a-z0-9._-]{1,64}$' }
+        schema: { $ref: '#/components/schemas/CleParametre' }
     put:
       tags: [administration]
       operationId: modifierParametre
+      summary: Politique de l'établissement ; chaque changement est journalisé et lève l'alerte A5
       x-roles: [administrateur]
       x-reauth: true
       requestBody:
@@ -692,8 +1065,9 @@ paths:
             schema:
               type: object
               required: [valeur]
+              additionalProperties: false
               properties:
-                valeur: { type: string, maxLength: 256 }
+                valeur: { $ref: '#/components/schemas/OuiNon' }
       responses:
         '200':
           description: paramètre modifié
@@ -722,56 +1096,53 @@ paths:
         '404': { $ref: '#/components/responses/Introuvable' }
     post:
       tags: [clés]
-      operationId: enregistrerCle
-      summary: Enregistrer une clé publique d'établissement (remise hors ligne, empreinte comparée)
+      operationId: creerCle
+      summary: Première clé, ou clé suivante après la révocation de la clé active ; sans corps
+      description: |
+        Le serveur tire lui-même la clé de l'établissement et en dérive les deux clés publiques. Aucune clé n'est reçue :
+        une clé publique envoyée par un client ferait accepter les preuves d'un inconnu (SEC-K04).
       x-roles: [responsable_securite]
       x-reauth: true
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/NouvelleCle' }
       responses:
         '201':
-          description: clé enregistrée, journalisée et notifiée
+          description: clé créée et journalisée ; un nouvel export hors ligne est à faire
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ClePublique' }
-        '400': { $ref: '#/components/responses/Probleme' }
+              schema: { $ref: '#/components/schemas/NumeroCle' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /cles/{kid}/renouvellement:
     parameters: [{ $ref: '#/components/parameters/Kid' }]
     post:
       tags: [clés]
       operationId: renouvelerCle
-      summary: Nouveau kid ; l'ancien reste vérifiable mais n'est plus utilisable à l'émission (§8.6)
+      summary: Nouveau kid à la place du kid actif ; l'ancien reste vérifiable mais n'émet plus (§8.6) ; sans corps
       x-roles: [responsable_securite]
       x-reauth: true
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/NouvelleCle' }
       responses:
         '201':
-          description: nouvelle clé enregistrée
+          description: nouvelle clé créée et journalisée ; un nouvel export hors ligne est à faire
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ClePublique' }
-        '400': { $ref: '#/components/responses/Probleme' }
+              schema: { $ref: '#/components/schemas/NumeroCle' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
+        '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /cles/{kid}/revocation:
     parameters: [{ $ref: '#/components/parameters/Kid' }]
     post:
       tags: [clés]
       operationId: revoquerCle
-      summary: Révocation datée (les preuves postérieures à la date sont refusées)
+      summary: Révocation immédiate et définitive des deux clés du kid ; la date est celle du serveur
+      description: |
+        Clé active révoquée : l'import et l'émission s'arrêtent (503) jusqu'à la création d'une nouvelle clé.
       x-roles: [responsable_securite]
       x-reauth: true
       requestBody:
@@ -780,19 +1151,20 @@ paths:
           application/json:
             schema:
               type: object
-              required: [revoqueeLe, motif]
+              required: [motif]
+              additionalProperties: false
               properties:
-                revoqueeLe: { type: string, format: date-time }
-                motif: { type: string, minLength: 3, maxLength: 500 }
+                motif: { $ref: '#/components/schemas/MotifRevocation' }
       responses:
         '200':
           description: clé révoquée
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ClePublique' }
+              schema: { $ref: '#/components/schemas/NumeroCle' }
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Probleme' }
 
 components:
   securitySchemes:
@@ -833,7 +1205,7 @@ components:
       name: kid
       in: path
       required: true
-      schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+      schema: { $ref: '#/components/schemas/Kid' }
     Depuis:
       name: depuis
       in: query
@@ -842,11 +1214,41 @@ components:
       name: jusqua
       in: query
       schema: { type: string, format: date-time }
-    Page:
-      name: page
+    Curseur:
+      name: curseur
       in: query
-      schema: { type: integer, minimum: 0, default: 0 }
+      description: valeur `suivant` de la page précédente ; absent, première page
+      schema: { $ref: '#/components/schemas/Curseur' }
+    Taille:
+      name: taille
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    CompteId:
+      name: compteId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    CurseurJournal:
+      name: curseur
+      in: query
+      description: valeur `suivant` de la page précédente ; absent, première page ; mal formé, 400
+      schema: { $ref: '#/components/schemas/NumeroEntree' }
   responses:
+    RefusIam:
+      description: |
+        `access_denied` : même réponse pour un établissement, un identifiant ou un code inconnu, faux, échu, déjà utilisé, un
+        compte désactivé, ou un mot de passe actuel faux ; `invalid_request` : corps mal formé ; 403 : origine refusée.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErreurIam' }
+    RalentiIam:
+      description: trop d'essais depuis cette adresse (429), ou service indisponible (503)
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErreurIam' }
     Probleme:
       description: erreur générique RFC 9457
       content:
@@ -887,10 +1289,24 @@ components:
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Probleme' }
+    SatureOuNonConfigure:
+      description: |
+        Soit file pleine ou composant indisponible, avec Retry-After (SEC08, SEC-R01) ; soit établissement sans clé
+        utilisable, type `urn:medimage:problem:service-not-configured`, sans Retry-After : attendre ne sert à rien, un
+        administrateur doit agir. Ce dernier cas est journalisé et lève une alerte.
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
   schemas:
     Uuid:
       type: string
       pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    Curseur:
+      description: place dans une liste ; opaque pour la PWA, ni secret ni droit d'accès
+      type: string
+      pattern: '^[A-Za-z0-9_-]{32}$'
     Sha256Hex:
       type: string
       pattern: '^[0-9a-f]{64}$'
@@ -912,7 +1328,7 @@ components:
       enum: [clinique, recherche]
     Modalite:
       type: string
-      enum: [CR, DX, CT, MR]
+      enum: [CR, DX, CT, MR, MG]
     EtatImage:
       type: string
       enum: [analyse_en_cours, roni_proposee, marquable, non_marquable]
@@ -937,32 +1353,44 @@ components:
         modalite: { $ref: '#/components/schemas/Modalite' }
         lignes: { type: integer, minimum: 1, maximum: 8192 }
         colonnes: { type: integer, minimum: 1, maximum: 8192 }
-        libelle:
+        referenceDossier:
           type: string
-          maxLength: 64
-          description: description d'examen issue du fichier (non fiable) ; affichée comme texte seulement (SEC-W01)
+          pattern: '^[A-Za-z0-9._:-]{1,64}$'
+          description: |
+            Référence de dossier opaque, tirée au hasard à l'import (jamais issue du fichier). Donnée au clinicien
+            seulement, à l'import et à la lecture d'une image ; absente de la liste.
         importeeLe: { type: string, format: date-time }
         sha256: { $ref: '#/components/schemas/Sha256Hex' }
         roni:
           type: object
           required: [blocs, blocsRequis, versionProfil]
           properties:
-            blocs: { type: integer, minimum: 0, description: blocs 8 × 8 de la RONI proposée }
+            blocs: { type: integer, minimum: 290, description: blocs 8 × 8 de la RONI proposée }
             blocsRequis: { type: integer, const: 290 }
             versionProfil: { type: string, maxLength: 16 }
+        validationAutrePersonne:
+          const: true
+          description: |
+            Présent si ce compte ne peut pas valider la RONI proposée : il a importé l'image, et l'établissement exige
+            une deuxième personne. Absent de la liste.
     DecisionRoni:
       oneOf:
         - type: object
-          required: [decision]
+          required: [decision, aucunTexteIncruste]
           additionalProperties: false
           properties:
             decision: { const: valider }
+            aucunTexteIncruste: { const: true, description: attestation de la personne qui valide }
         - type: object
           required: [decision, motif]
           additionalProperties: false
           properties:
             decision: { const: refuser }
-            motif: { type: string, minLength: 3, maxLength: 500 }
+            motif: { $ref: '#/components/schemas/MotifRefusRoni' }
+    MotifRefusRoni:
+      description: liste fermée ; aucun texte libre (une donnée de santé pourrait y être écrite)
+      type: string
+      enum: [zone_utile_couverte, masque_incorrect, texte_incruste, qualite_insuffisante, autre]
     Destinataire:
       type: object
       required: [id, libelle, etablissement, flux]
@@ -987,6 +1415,11 @@ components:
         imageId: { $ref: '#/components/schemas/Uuid' }
         destinataireId: { $ref: '#/components/schemas/Uuid' }
         modeDegradeAccepte: { type: boolean }
+        motifNonMarquee: { $ref: '#/components/schemas/MotifNonMarquee' }
+    MotifNonMarquee:
+      description: raison d'une émission sans marque quand l'image porte un texte incrusté ; ignorée sinon
+      type: string
+      enum: [urgence, avis_diagnostique, continuite_soins]
     DemandeExport:
       type: object
       required: [imageId, laboratoireId, protocoleId, attestationAucunIdentifiantIncruste]
@@ -1009,6 +1442,12 @@ components:
         - identifiant_residuel
         - attestation_absente
         - original_altere
+        - mode_degrade_interdit
+        - service_non_configure
+        - depot_refuse
+        - delai_depasse
+        - refusee_par_destinataire
+        - texte_incruste_interdit
     Emission:
       type: object
       required: [id, imageId, destinataireId, flux, etat, creeeLe]
@@ -1022,14 +1461,13 @@ components:
         creeeLe: { type: string, format: date-time }
     CopieRecue:
       type: object
-      required: [id, flux, emetteur, recueLe, modalite]
+      required: [id, flux, emetteur, recueLe, modalite, degradee]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
         flux: { $ref: '#/components/schemas/Flux' }
-        emetteur: { type: string, maxLength: 128, description: établissement émetteur }
+        emetteur: { type: string, maxLength: 128, description: 'établissement émetteur ; affiché comme texte (SEC-W01)' }
         recueLe: { type: string, format: date-time }
         modalite: { $ref: '#/components/schemas/Modalite' }
-        libelle: { type: string, maxLength: 64, description: texte non fiable, affiché comme texte (SEC-W01) }
         degradee: { type: boolean, description: copie non marquée émise en mode dégradé }
     EtatTraitement:
       type: string
@@ -1071,8 +1509,13 @@ components:
       properties:
         destinataireId: { $ref: '#/components/schemas/Uuid' }
         libelle: { type: string, maxLength: 128 }
-        score: { type: number }
-        confiance: { type: string, enum: [elevee, moyenne, faible] }
+        score: { type: number, description: toujours au-dessus du seuil }
+        confiance:
+          type: string
+          enum: [elevee, moyenne, faible]
+          description: >-
+            Niveau indicatif, calculé d'après le rapport du score au seuil. Ce n'est ni une probabilité ni une preuve ; la
+            seule règle d'accusation est le seuil.
     Analyse:
       type: object
       required: [id, etat]
@@ -1083,73 +1526,148 @@ components:
           type: string
           enum: [attribue, incertain, impossible]
           description: aucun destinataire n'est désigné sans franchissement du seuil (RM09)
-        seuil: { type: number }
+        seuil: { type: number, description: absent si l'analyse est impossible }
         accuses:
           type: array
           items: { $ref: '#/components/schemas/Accuse' }
         sha256: { $ref: '#/components/schemas/Sha256Hex' }
+    NumeroEntree:
+      description: numéro d'une entrée du journal de l'établissement
+      type: string
+      pattern: '^[1-9][0-9]{0,15}$'
     RegleAlerte:
       type: string
-      enum: [A1, A2, A3, A4, A5, A6, A7]
+      enum: [A1, A1B, A2, A3, A4, A5, A6, A7, ANCHOR_FAILURE, VERIFICATION_STALE, DEGRADED_EMISSION,
+             SAME_ORIGIN_ACTIVATION, SERVICE_NOT_CONFIGURED, ORPHAN_FILES, KEY_NOT_EXPORTED]
     Alerte:
       type: object
       required: [id, regle, horodatage, gravite]
       properties:
-        id: { $ref: '#/components/schemas/Uuid' }
+        id: { $ref: '#/components/schemas/NumeroEntree' }
         regle: { $ref: '#/components/schemas/RegleAlerte' }
         horodatage: { type: string, format: date-time }
         gravite: { type: string, enum: [haute, moyenne, basse] }
-        acteur: { type: string, maxLength: 64, description: identifiant pseudonyme }
+        acteur: { type: string, maxLength: 64, description: compte de l'événement déclencheur ; absent s'il est inconnu }
+        detail: { type: string, maxLength: 64, description: 'précision de la règle : code ou identifiant technique' }
         correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
     EvenementAudit:
       type: object
       required: [id, horodatage, type, resultat]
       properties:
-        id: { $ref: '#/components/schemas/Uuid' }
+        id: { $ref: '#/components/schemas/NumeroEntree' }
         horodatage: { type: string, format: date-time }
         type: { type: string, pattern: '^[A-Z_]{1,40}$' }
         acteur: { type: string, maxLength: 64 }
         ressource: { type: string, maxLength: 64, description: identifiant opaque }
         resultat: { type: string, enum: [succes, refus, echec] }
         correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+    IdentifiantCompte:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9._-]{2,63}$'
     Compte:
       type: object
-      required: [id, identifiant, roles, actif]
+      required: [id, identifiant, roles, etab, actif, etat]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
-        identifiant: { type: string, pattern: '^[a-z0-9._-]{3,64}$' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
         roles:
           type: array
           items: { $ref: '#/components/schemas/Role' }
         etab: { type: string, maxLength: 32 }
-        actif: { type: boolean }
+        actif: { type: boolean, description: faux si un administrateur a désactivé le compte }
+        etat:
+          type: string
+          enum: [a_activer, actif, desactive]
+          description: a_activer, le titulaire doit encore utiliser un code d'activation
+        codeExpireLe:
+          type: string
+          format: date-time
+          description: échéance du code ouvert d'un compte à activer ; le code lui-même n'est jamais relu
+    CompteEtCode:
+      type: object
+      required: [compte, codeActivation, expireLe]
+      properties:
+        compte: { $ref: '#/components/schemas/Compte' }
+        codeActivation:
+          type: string
+          pattern: '^[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){3}$'
+          description: usage unique, montré une seule fois, jamais journalisé
+        expireLe: { type: string, format: date-time }
     NouveauCompte:
       type: object
       required: [identifiant, roles]
       additionalProperties: false
       properties:
-        identifiant: { type: string, pattern: '^[a-z0-9._-]{3,64}$' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
         roles:
           type: array
           minItems: 1
+          uniqueItems: true
           items: { $ref: '#/components/schemas/Role' }
-        etab: { type: string, maxLength: 32 }
+        etab:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,32}$'
+          description: unité du compte ; absente, celle de l'administrateur
     ModificationCompte:
       type: object
+      minProperties: 1
       additionalProperties: false
       properties:
         roles:
           type: array
           minItems: 1
+          uniqueItems: true
           items: { $ref: '#/components/schemas/Role' }
         actif: { type: boolean }
+    DebutActivation:
+      type: object
+      required: [tenant, identifiant, code]
+      additionalProperties: false
+      properties:
+        tenant: { $ref: '#/components/schemas/Uuid' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
+        code: { type: string, maxLength: 32, description: 'majuscules ou minuscules, tirets et espaces ignorés' }
+    FinActivation:
+      type: object
+      required: [tenant, identifiant, code, motDePasse, totp]
+      additionalProperties: false
+      properties:
+        tenant: { $ref: '#/components/schemas/Uuid' }
+        identifiant: { $ref: '#/components/schemas/IdentifiantCompte' }
+        code: { type: string, maxLength: 32 }
+        motDePasse: { type: string, description: 'tel que saisi, sous TLS ; 12 à 128 caractères pour un nouveau' }
+        totp: { type: string, pattern: '^[0-9]{6}$' }
+    ErreurIam:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    CleParametre:
+      type: string
+      enum: [emission_degradee, deuxieme_personne, texte_incruste, refus_copies_non_marquees]
+    OuiNon:
+      type: string
+      enum: [oui, non]
     Parametre:
       type: object
-      required: [cle, valeur]
+      required: [cle, valeur, description]
       properties:
-        cle: { type: string, pattern: '^[a-z0-9._-]{1,64}$' }
-        valeur: { type: string, maxLength: 256 }
+        cle: { $ref: '#/components/schemas/CleParametre' }
+        valeur: { $ref: '#/components/schemas/OuiNon' }
         description: { type: string, maxLength: 256 }
+    Kid:
+      description: numéro de clé, unique sur la plateforme
+      type: integer
+      minimum: 1
+      maximum: 65535
+    NumeroCle:
+      type: object
+      required: [kid]
+      properties:
+        kid: { $ref: '#/components/schemas/Kid' }
+    MotifRevocation:
+      type: string
+      enum: [compromission, perte_de_controle, erreur_enregistrement, autre]
     UsageCle:
       type: string
       enum: [signature_w, ancrage_journal]
@@ -1157,22 +1675,12 @@ components:
       type: object
       required: [kid, etablissement, usage, clePublique, valideDu, statut]
       properties:
-        kid: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+        kid: { $ref: '#/components/schemas/Kid' }
         etablissement: { type: string, maxLength: 128 }
         usage: { $ref: '#/components/schemas/UsageCle' }
         clePublique: { type: string, pattern: '^[A-Za-z0-9_-]{43}$', description: clé Ed25519 brute, base64url (32 octets) }
         valideDu: { type: string, format: date-time }
         valideAu: { type: string, format: date-time }
-        statut: { type: string, enum: [active, expiree, revoquee, remplacee] }
+        statut: { type: string, enum: [active, remplacee, revoquee] }
         revoqueeLe: { type: string, format: date-time }
-    NouvelleCle:
-      type: object
-      required: [kid, etablissement, usage, clePublique, valideDu]
-      additionalProperties: false
-      properties:
-        kid: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
-        etablissement: { type: string, maxLength: 128 }
-        usage: { $ref: '#/components/schemas/UsageCle' }
-        clePublique: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
-        valideDu: { type: string, format: date-time }
-        valideAu: { type: string, format: date-time }
+        motif: { $ref: '#/components/schemas/MotifRevocation' }

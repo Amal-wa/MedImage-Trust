@@ -22,7 +22,8 @@ import java.util.Objects;
  * {@code sub} pseudonyme (uuid du compte), {@code tid} (tenant du compte), {@code aud} ({@code medimage-api} et {@code medimage-iam}), {@code iat},
  * {@code nbf}, {@code exp ≤ iat + 5 min}, {@code jti} aléatoire de 128 bits, {@code roles}, {@code auth_time},
  * {@code amr}, {@code fph} (empreinte d'un cookie {@code __Secure-Fgp} neuf), {@code etab} et {@code fam} (famille de
- * la connexion : un rejeu ou une déconnexion l'inscrit dans la liste de révocation, et le jeton est refusé).
+ * la connexion : un rejeu ou une déconnexion l'inscrit dans la liste de révocation, et le jeton est refusé)
+ * et {@code roles_version} (rôles du compte changés depuis : jeton refusé).
  *
  * <p><b>Sans état.</b> Aucun souvenir de la clé précédente : l'événement {@code KEY_ROTATION} est écrit par le script
  * de rotation ({@code scripts/wildfly/iam-rotate-key.sh}, outil {@code iam.cli.RecordKeyRotation}) avant que la
@@ -66,7 +67,7 @@ public final class TokenIssuer {
         FingerprintCookie.Fingerprint fingerprint = FingerprintCookie.generate();
         AccessTokenClaims claims = new AccessTokenClaims(settings.issuer(), account.id().toString(),
                 account.tenant().toString(), settings.audiences(), now, now, exp, jti, account.roles(), authTime, amr, fingerprint.hash(),
-                account.etab(), family);
+                account.etab(), family, account.rolesVersion());
         String token = PasetoV4Public.sign(claims.toJson(), new Footer(key.paserkId()).toBytes(),
                 AccessTokenVerifier.IMPLICIT_ASSERTION, key.privateKey());
         return new Issued(token, jti, exp, fingerprint.cookieValue());

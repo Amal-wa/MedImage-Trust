@@ -42,7 +42,7 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li><b>disable</b> : le compte ne peut plus se connecter ; iam refuse aussi tout échange de code, tout
  *       rafraîchissement (la famille présentée est révoquée) et toute ré-authentification ; un jeton d'accès déjà émis
- *       expire en 5 minutes au plus. <b>enable</b> annule la désactivation.</li>
+ *       est refusé dès la requête suivante. <b>enable</b> annule la désactivation, sans rouvrir ces sessions.</li>
  *   <li><b>reset-mfa</b> : nouveau secret TOTP, non confirmé (la prochaine connexion exige un code TOTP juste), et
  *       10 nouveaux codes de secours ; les anciens codes et l'ancien secret ne servent plus. Secret et codes sont
  *       affichés une seule fois : terminal interactif exigé (jamais dans un tube ni un fichier).</li>
@@ -182,7 +182,7 @@ public final class AccountAdmin {
         if (account.isEmpty() || !audited(audit, clock, o, account.get(), out)) {
             return Optional.empty();
         }
-        if (!store.setDisabled(o.tenant(), account.get().id(), disabled)) {
+        if (!store.setDisabled(o.tenant(), account.get().id(), disabled, clock.instant())) {
             out.println("Compte introuvable au moment de l'écriture : rien n'est changé.");
             return Optional.empty();
         }
@@ -198,6 +198,11 @@ public final class AccountAdmin {
                                               TotpSecretCipher cipher, PasswordHasher hasher, SecureRandom random,
                                               PrintWriter out) {
         Optional<Account> account = target(store, o, out);
+        if (account.isPresent() && account.get().passwordPhc() == null) {
+            out.println("Compte jamais activé : il n'a pas encore de second facteur. Un administrateur émet un nouveau "
+                    + "code d'activation dans l'application. Rien n'est changé.");
+            return Optional.empty();
+        }
         if (account.isEmpty() || !audited(audit, clock, o, account.get(), out)) {
             return Optional.empty();
         }

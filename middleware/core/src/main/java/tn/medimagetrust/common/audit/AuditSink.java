@@ -16,4 +16,13 @@ public interface AuditSink {
      * @throws RuntimeException si l'événement n'a pas pu être écrit : l'appelant refuse l'opération
      */
     void record(AuditEvent event);
+
+    /**
+     * Signale un événement que la base a déjà écrit elle-même ({@code deposit_reception}) : seules les règles d'alerte
+     * sont évaluées, l'événement n'est pas écrit une seconde fois. Sans effet par défaut.
+     *
+     * @throws RuntimeException si une alerte n'a pas pu être écrite
+     */
+    default void observe(AuditEvent event) {
+    }
 }

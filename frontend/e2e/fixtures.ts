@@ -27,8 +27,30 @@ export async function logout(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: /Connexion/ })).toBeVisible()
 }
 
-export async function nav(page: Page, label: string): Promise<void> {
+/** Lien du menu → titre de l'écran attendu. */
+const TITRE = {
+  Import: 'Importer une image DICOM',
+  'Images et RONI': 'Images de l’établissement',
+  'Émission clinique': 'Émission clinique',
+  'Export de recherche': 'Export de recherche',
+  'Extraction du lien': 'Extraction du lien patient',
+  'Boîte de réception': 'Boîte de réception',
+  Vérification: 'Vérification d’une copie',
+  'Analyse de copie': 'Analyse d’une copie suspecte',
+  Alertes: 'Alertes',
+  Journal: 'Journal d’audit',
+  Clés: 'Registre des clés publiques',
+  Administration: 'Administration',
+} as const
+
+/**
+ * Suit un lien du menu et attend l'écran demandé. React affiche l'écran suivant dans une transition : juste après le
+ * clic, l'ancien écran est encore là. Sans cette attente, un champ de même nom (« Image », présent dans « Émission
+ * clinique » et « Export de recherche ») peut être rempli dans l'ancien écran, puis perdu.
+ */
+export async function nav(page: Page, label: keyof typeof TITRE): Promise<void> {
   await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('link', { name: label, exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1, name: TITRE[label], exact: true })).toBeVisible()
 }
 
 /** Fichier DICOM synthétique (marqueur de scénario en tête, préambule, « DICM »). */

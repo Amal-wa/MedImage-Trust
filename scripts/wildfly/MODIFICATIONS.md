@@ -6,8 +6,8 @@ fournies). Leurs sommes SHA-256 sont figées dans [`fournis.sha256`](fournis.sha
 
 Nos versions sont des copies dans `scripts/wildfly/`. Elles reçoivent :
 
-- **une seule correction** (un défaut des scripts fournis qui casse l'application) : CORS avec cookies. Chaque ligne ajoutée porte
-  le commentaire `# CORRECTION MedImage-Trust` ;
+- **deux corrections** (défauts des scripts fournis) : CORS avec cookies ; dernière ligne `reload` de `default-host.cli` retirée.
+  Chaque ligne ajoutée porte le commentaire `# CORRECTION MedImage-Trust` ;
 - **des durcissements** (en-têtes de sécurité, aucune fonction changée), demandés après la revue du prompt 08. Chaque
   ligne ajoutée porte le commentaire `# DURCISSEMENT MedImage-Trust`.
 
@@ -32,6 +32,7 @@ doit correspondre au motif du domaine).
 | `default-host.cli` | après 25 → 31-32 | — | 1 ligne de commentaire, puis `/subsystem=undertow/server=default-server/host=default-host/filter-ref="Vary-Origin":add(predicate=$escaped)` |
 | `add-host.cli` | après 17 → 18-19 | — | 1 ligne de commentaire, puis `/subsystem=undertow/server=default-server/host=${host.key}-host/filter-ref="Vary-Origin":add(predicate=$escaped)` |
 | `add-api.cli` | après 15 → 18-19 | — | 1 ligne de commentaire, puis `/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Vary-Origin":add(predicate=$escaped)` |
+| `default-host.cli` | dernière ligne, 32 → 56-57 | `reload` | 2 lignes de commentaire : le rechargement est fait par `configure_wildfly`, qui contrôle l'état réel du serveur (`jboss-cli` peut perdre la réponse et sortir en erreur) |
 
 **Vérifié** sur WildFly 42.0.0.Final en mode `embed-server` (jboss-cli, sans démarrer le serveur) : les trois scripts
 passent, et le modèle contient bien `expression-filter=Access-Control-Allow-Origin` avec l'expression ci-dessus.
@@ -52,7 +53,7 @@ réponse (200 ou 404) ne porte d'en-tête `Server` ni `X-Powered-By` ; après no
 nosniff` est présent sur www, admin, api et iam. Le test de fumée de `deploy.sh` vérifie ces trois points sur les
 quatre hôtes à chaque déploiement.
 
-Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que la correction et ces durcissements.
+Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que les corrections et ces durcissements.
 
 ## Constats sur les scripts fournis, non corrigés
 
@@ -75,7 +76,7 @@ Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que la cor
 | Fichier | Rôle |
 |---|---|
 | `tls.cli` | magasin PKCS#12, gestionnaire de clés et `server-ssl-context` Elytron en TLSv1.3 seulement, sur l'écouteur HTTPS |
-| `limits.cli` | `max-post-size` et `read-timeout` de l'écouteur HTTPS ; `managed-executor-service` `medimage-imaging` |
+| `limits.cli` | `max-post-size`, `read-timeout` et `enable-http2` (`false`) de l'écouteur HTTPS ; `managed-executor-service` `medimage-imaging` |
 | `cors.cli` | CORS de la PWA sur les hôtes api et iam, sans toucher aux copies (comme `hsts.cli`) : remplace la valeur des filtres `Access-Control-Allow-Headers` (`repr-digest` en plus) et `Access-Control-Expose-Headers` (`retry-after`, `x-correlation-id`, `www-authenticate` en plus), et le prédicat des sept `filter-ref` CORS d'`api-host` et d'`iam-host` par `equals(%{i,Origin},'https://www.<domaine>')` : origine de la PWA seulement, égalité exacte (le constat 1 ne s'applique plus à ces deux hôtes). Idempotent (`write-attribute`), appliqué par `install-wildfly.sh` et à chaque `deploy.sh`. **Vérifié** sur WildFly 42.0.0.Final (conteneur local, après `default-host.cli` et `add-api.cli` intacts) : `https://www.medimage.localhost` reçoit les en-têtes ; `admin.`, `wwwxmedimage.localhost` et un site étranger n'en reçoivent aucun ; www garde le motif des scripts fournis |
 | `hsts.cli` | remplace la valeur du filtre `hsts-header` (créé par `default-host.cli`, valeur fixe du script fourni) par `hsts.value` de l'environnement ; `default-host.cli` reste inchangé |
 | `api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |

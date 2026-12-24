@@ -136,6 +136,25 @@ class AlertEngineTest {
     // ------------------------------------------------------------------ A5 / A6
 
     @Test
+    void serviceNonConfigureAlerteDesLaPremiereFois() {
+        emit(T0, EventType.SERVICE_NOT_CONFIGURED, "erin");
+        assertEquals(1, sink.alerts(AlertRule.SERVICE_NOT_CONFIGURED).size());
+    }
+
+    @Test
+    void emissionDegradeeEcriteParLaBaseEstSignaleeEtCompteeSansEtreReecrite() {
+        for (int i = 0; i < 3; i++) {
+            log.observe(event(T0.plusSeconds(i), EventType.COPY_ISSUED_DEGRADED, "erin"));
+        }
+        assertEquals(3, sink.alerts(AlertRule.DEGRADED_EMISSION).size(), "chaque copie non marquée est signalée");
+        assertTrue(store.head().isEmpty(), "rien n'est réécrit : la base a déjà inscrit l'émission et son alerte");
+        log.observe(event(T0.plusSeconds(3), EventType.COPY_ISSUED_DEGRADED, "erin"));
+        assertEquals(1, sink.alerts(AlertRule.A4).size());
+        assertEquals("A4", store.head().orElseThrow().event().resource());
+        assertEquals(1, store.head().orElseThrow().seq());
+    }
+
+    @Test
     void a5_toutChangementDePrivilegeAlerteACHaqueFois() {
         emit(T0, EventType.ROLE_CHANGE, "admin-1");
         emit(T0.plusSeconds(1), EventType.ROLE_CHANGE, "admin-1");

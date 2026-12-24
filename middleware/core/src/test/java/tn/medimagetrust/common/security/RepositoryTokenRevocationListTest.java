@@ -62,6 +62,23 @@ class RepositoryTokenRevocationListTest {
     }
 
     @Test
+    @DisplayName("État des sessions : base injoignable, unité absente, compte ou instant absent ou mal formé → session fermée")
+    void sessionStateFailsClosed() {
+        RepositoryTokenRevocationList down = new RepositoryTokenRevocationList(
+                RepositoryTokenRevocationListTest::broken);
+        String account = java.util.UUID.randomUUID().toString();
+        for (RepositoryTokenRevocationList list : java.util.List.of(down, new RepositoryTokenRevocationList())) {
+            assertTrue(list.isSessionClosed(TENANT, account, Instant.now(), 1));
+            assertTrue(list.isSessionClosed(null, account, Instant.now(), 1));
+            assertTrue(list.isSessionClosed(TENANT, account, null, 1));
+            assertTrue(list.isSessionClosed(TENANT, account, Instant.now(), null));
+            for (String subject : new String[] {null, "", "u-7f3a9c", "1-1-1-1-1", account + " "}) {
+                assertTrue(list.isSessionClosed(TENANT, subject, Instant.now(), 1), String.valueOf(subject));
+            }
+        }
+    }
+
+    @Test
     @DisplayName("Usage unique (markUsed) : base injoignable ou unité absente → exception (code ou rafraîchissement refusé)")
     void markUsedFailsClosed() {
         RepositoryTokenRevocationList down = new RepositoryTokenRevocationList(

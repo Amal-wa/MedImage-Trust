@@ -1,6 +1,6 @@
 import { getConfig } from '../config'
 import { getAccessToken } from '../auth/tokenStore'
-import { ApiError, kindForStatus, parseRetryAfter, readProblem } from './errors'
+import { ApiError, kindForProblem, parseRetryAfter, readProblem } from './errors'
 
 /** Type du problème renvoyé par core (Problems.REAUTHENTICATION_REQUIRED) pour une authentification trop ancienne. */
 export const REAUTH_PROBLEM = 'urn:medimage:problem:reauthentication-required'
@@ -16,12 +16,17 @@ export interface ApiRequest {
   headers?: Record<string, string>
   timeoutMs?: number
   accept?: string
+  /** Hôte appelé : api (par défaut), ou iam pour les comptes. */
+  host?: 'api' | 'iam'
 }
 
 type Handler = () => void
 let unauthenticatedHandler: Handler = () => {}
 
-/** Appelé sur 401 (hors ré-authentification) : purge de la session et retour à la connexion (SEC02). */
+/**
+ * Appelé sur 401 (hors ré-authentification) quand le jeton refusé est celui de la session en cours : purge de la session
+ * et retour à la connexion (SEC02).
+ */
 export function setUnauthenticatedHandler(h: Handler): void {
   unauthenticatedHandler = h
 }
@@ -32,14 +37,14 @@ export function apiPath(strings: TemplateStringsArray, ...values: string[]): str
 }
 
 /**
- * Appel de l'API (hôte api). Jeton en en-tête Authorization (jamais dans l'URL), cookie d'empreinte par
+ * Appel de l'API (hôte api, ou iam pour les comptes). Jeton en en-tête Authorization (jamais dans l'URL), cookie d'empreinte par
  * credentials: 'include', cache: 'no-store' (SEC04). Les erreurs deviennent des ApiError (SEC07).
  * Aucun rafraîchissement n'est tenté sur 401 : le jeton est rafraîchi avant son expiration par la session ; un 401
  * signifie une session révoquée ou invalide, d'où le retour direct à la connexion, sans boucle.
  */
 export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Response> {
   if (!path.startsWith('/') || path.startsWith('//')) throw new Error('chemin d’API invalide')
-  const { apiOrigin } = getConfig()
+  const { apiOrigin, iamOrigin } = getConfig()
   const headers = new Headers(req.headers)
   headers.set('Accept', req.accept ?? 'application/json, application/problem+json')
   const token = getAccessToken()
@@ -53,7 +58,7 @@ export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Resp
   }
   let res: Response
   try {
-    res = await fetch(`${apiOrigin}/api${path}`, {
+    res = await fetch(req.host === 'iam' ? `${iamOrigin}${path}` : `${apiOrigin}/api${path}`, {
       method: req.method ?? 'GET',
       headers,
       body,
@@ -74,10 +79,12 @@ export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Resp
     if (problem.type === REAUTH_PROBLEM || challenge.includes('insufficient_user_authentication')) {
       throw new ApiError('reauth_required', { status: 401, correlationId: problem.correlationId ?? null })
     }
-    unauthenticatedHandler()
+    // Réponse tardive à un ancien jeton (session fermée, ou jeton renouvelé entre-temps) : l'appel échoue, mais elle ne dit
+    // rien de la session en cours, qui reste ouverte. Un jeton courant refusé la ferme toujours.
+    if (token !== null && token === getAccessToken()) unauthenticatedHandler()
     throw new ApiError('unauthenticated', { status: 401, correlationId: problem.correlationId ?? null })
   }
-  const kind = kindForStatus(res.status)
+  const kind = kindForProblem(res.status, problem.type)
   throw new ApiError(kind, {
     status: res.status,
     correlationId: problem.correlationId ?? null,

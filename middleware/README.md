@@ -193,7 +193,7 @@ obligatoire absente ou invalide rend toute opération OAuth indisponible (503), 
 | `medimage.iam.keystore.path` | magasin PKCS#12 des clés (Ed25519, AES du TOTP) ; mot de passe dans la variable d'environnement `MEDIMAGE_IAM_KEYSTORE_PASSWORD` | obligatoire | `/opt/medimage/iam/iam-keys.p12` |
 
 `medimage.iam.issuer` est commune à api et iam. Sources de données (`scripts/wildfly/iam-datasources.cli`) :
-`java:jboss/datasources/MedImageDS` pour api (compte membre de `revocation_reader`, lecture de `revoked_token` par
+`java:jboss/datasources/MedImageDS` pour api (compte membre de `revocation_reader`, `api_app` et `app_role` ; unité `api` : données métier et audit ; lecture de `revoked_token` par
 `common.security.RepositoryTokenRevocationList`, bean CDI de core, sur l'unité de persistance `revocation`) et
 `java:jboss/datasources/MedImageIamDS` pour iam (unité `iam` : écriture dans `revoked_token` — révocations, usages
 uniques des codes et jetons de rafraîchissement, familles —, comptes, compteurs de ralentissement, audit) :
@@ -332,13 +332,19 @@ Ces valeurs sont à reprendre dans les futurs fichiers `.properties` de dev et d
 
 ## Documentation des packages
 
+- [`api/docs/droits.md`](api/docs/droits.md) : matrice des droits, ordre des contrôles.
+- [`api/docs/schema.md`](api/docs/schema.md) : tables métier, registre des clés, dépôt entre établissements.
+- [`api/docs/images.md`](api/docs/images.md) : import, aperçu, masque et décision RONI.
+- [`api/docs/emission.md`](api/docs/emission.md) : émission, mode dégradé, export de recherche, réception.
+- [`api/docs/controle-copies.md`](api/docs/controle-copies.md) : vérification, extraction du lien, analyse d'une fuite.
+- [`api/docs/stockage.md`](api/docs/stockage.md) : KEK, export, fichiers chiffrés, mémoire et file, mode dégradé.
 - [`api/docs/crypto.md`](api/docs/crypto.md) : hiérarchie des clés (KEK seule), formats HKDF et AAD, API.
 - [`api/docs/embedding.md`](api/docs/embedding.md) : profil 4 (RONI par blocs, argument de stabilité du masque, remplissage), Δ(B), mode signé, condensats, `FBlockChannel`, bilan mémoire, décisions de conception, limites connues.
 - [`api/docs/dicom.md`](api/docs/dicom.md) : lecture sûre (ordre des contrôles, motifs de rejet), écriture de la copie, décisions de conception, écarts avec le dossier v2.6.
 - [`api/docs/stego.md`](api/docs/stego.md) : format 2 du jeton S (aucun octet en clair), indistinguabilité, extraction en échec fermé, écart avec le dossier v2.6.
 - [`api/docs/fingerprint.md`](api/docs/fingerprint.md) : code de Tardos v2.4 sur `FBlockChannel`, simulation SEC-D04.
 - [`api/docs/watermark.md`](api/docs/watermark.md) : charge W de 208 octets, cohérence avec embedding, écarts.
-- [`api/docs/audit.md`](api/docs/audit.md) : journal chaîné, ancrage, infrastructure à fournir.
+- [`api/docs/audit.md`](api/docs/audit.md) : journal chaîné, ancrage quotidien, contrôles quotidiens, alertes.
 - [`iam/docs/iam.md`](iam/docs/iam.md) : fournisseur d'identité (points d'accès, mots de passe, TOTP, ralentissement, jetons, clés Elytron, base, tests, limites).
 
 ## Comment crypto et fingerprint travaillent ensemble
@@ -367,14 +373,14 @@ JWK ; seul le code Java porte un nom distinct.
 |---|---|---|---|
 | Watermark ↔ registre | B_eff, clé publique du kid et version du jeton S sont fournis par l'appelant ; le registre réel n'est pas encore branché | lecture du registre à l'étape d'intégration (prompt 14) | Nour, Amel |
 | Vérification de W | clé dérivée de la KEK locale, pas le registre des clés publiques | registre des clés publiques (§4.2, SEC-K05) | Nour |
-| Production des clés | `ElytronKeyProvider` (credential store WildFly) pas encore écrit | KEK seule dans Elytron (§8.2, §8.6) | api, côté REST |
+| Production des clés | KEK dans un credential store Elytron (`KekStore`), mot de passe masqué ; le masquage n'est pas une protection (`api/docs/stockage.md`) | credential store ouvert par un mot de passe masqué (§8.2, §8.6) : conforme | Azure Key Vault en v2 |
 | Découverte de `NoStoreFilter` | vérifiée sans serveur (`NoStoreFilterPackagingTest`) ; contrôlée sur serveur par le test de fumée de `scripts/deploy.sh` (job CD dev), **pas encore exécuté** | en-tête `Cache-Control: no-store` sur `/api/health` et `/iam/health` | premier passage du job CD dev |
 | Test de fumée `/api/whoami` | endpoint livré (`WhoAmIResource`, `@RolesAllowed` tous rôles) : sans jeton, 401 `application/problem+json`. La tolérance du 404 reste dans `scripts/deploy.sh` et `LoadBench` (`TODO(prompt-12)`), hors du périmètre de ce prompt | contrôle strict | retirer la tolérance au prochain passage sur `scripts/` |
 | Liste de révocation | `RepositoryTokenRevocationList` (core, table `revoked_token`, dépôt Jakarta Data) : bean CDI sur l'unité `revocation` ; base injoignable : tout jeton est refusé (échec fermé). Une source `MedImageDS` non déclarée fait échouer le déploiement (dépendance de l'unité de persistance) | source de données configurée sur le serveur (`iam-datasources.cli`) | installation |
 | Émission des jetons | iam émet les jetons et publie `/.well-known/jwks.json` (prompt 13) ; pas de page de connexion (la PWA poste vers `/oauth/authorize`) ; non exécuté sur un WildFly réel | page de connexion d'iam (EP01) | prompt dédié |
-| Journal d'audit | `AuditChainSink` écrit dans la chaîne du package `audit`, **en mémoire** (`InMemoryAuditStore`) ; alertes dans `InMemoryAlertSink` | chaîne persistante, alertes livrées | prompt 14 |
+| Journal d'audit | `AuditChainSink` écrit dans la table `audit_log` (`PostgresAuditStore`) ; alertes inscrites dans la chaîne et signalées dans le journal du serveur ; fenêtres de comptage propres à une instance | alertes livrées au responsable sécurité | phase 4b |
 | Schéma de la chaîne | `audit.EventType` est la seule liste des types de la chaîne (recopiée dans le `CHECK` SQL) ; chaque type commun y a une image testée (`AuditAdaptersTest`) : `TOKEN_REVOKED` → `LOGOUT`, `DOWNLOAD` → `COPY_DOWNLOADED`, `EMISSION` → `COPY_ISSUED`. Seuls regroupements, figés par le test : `LOGIN_FAILURE` et `MFA_FAILURE` → `AUTH_FAILURE` (alertes A1, A1B), refus → `ACCESS_DENIED`. Pas de champ « motif » : le type exact et le motif (ou la ressource) sont gardés dans `resource` (`TYPE:motif`) | chaîne persistante | prompt 14 |
-| TLS du jeu de clés en dev | `JwksKeyResolver` exige https et utilise le magasin de confiance de la JVM : le certificat autosigné `*.medimage.localhost` doit y être ajouté, sinon api refuse tous les jetons | lecture du jeu de clés d'iam | installation dev |
+| TLS du jeu de clés en dev | `JwksKeyResolver` exige https : `tune_dev_trust` (`scripts/lib/common.sh`) fait confiance au certificat autosigné de dev, en dev seulement | lecture du jeu de clés d'iam | fait, vérifié par le banc `e2e-iam` |
 | Découverte des fournisseurs de core | filtres, mappers et beans CDI de core vérifiés sans serveur ; leur découverte réelle par WildFly (comme `NoStoreFilter`) n'est **pas encore exécutée** sur serveur | 401 sur `/api/whoami`, `X-Correlation-ID` sur toutes les réponses | premier passage du job CD dev |
 | iam | fournisseur d'identité (prompt 13) ; écarts et limites dans `iam/docs/iam.md` (SHA3-224 côté client retiré, ralentissement du dossier, TOTP pour tous les rôles, PKCS#12 plutôt que credential-store) | — | — |
 
@@ -391,7 +397,7 @@ pas QIM proportionnel à la profondeur Δ(B) et copie en entier signé 16 bits s
 |---|---|---|
 | Insertion | DCT/QIM pour F, puis LSB pour S et W (implémenté dans `embedding`) | v2.4 §4.1 |
 | AAD du jeton S | `MIT-S-v1 ‖ version ‖ emissionId ‖ issuerId ‖ kid` (`CryptoService.sealTokenS`, format 2 : S sans octet en clair, voir `api/docs/stego.md`) | v2.4 §8.2, écart à reporter dans la v2.7 |
-| Révocation d'une clé de signature | refus de toutes les copies signées par un kid révoqué, même antérieures à la révocation : la date de W est écrite par le signataire et une clé révoquée est présumée compromise ; acceptation des copies antérieures (date d'émission du registre) et émission de `KEY_REGISTRY_CHANGE` au prompt 14 (voir `api/docs/watermark.md`) | v2.6 §8.4 (V4), écart à reporter dans la v2.7 |
+| Révocation d'une clé de signature | refus de toutes les copies signées par un kid révoqué, même antérieures à la révocation : la date de W est écrite par le signataire et une clé révoquée est présumée compromise ; exception d'api pour une copie inscrite au registre avant la révocation, avec la même empreinte de W (voir `api/docs/watermark.md`) | v2.6 §8.4 (V4), écart à reporter dans la v2.7 |
 | Format de W | charge binaire fixe `MIT-W-v1` de 208 octets, signature Ed25519 sur `MIT-W-v1 ‖ 0x00 ‖ octets 0 à 143` | v2.4 §8.3 |
 | Rôles dans `ATTRIBUTION.md` | Nour watermarking, Nourhen fingerprinting, Amel stéganographie | v2.4 §10.1 |
 | Structure Maven | trois modules : core, api, iam ; frontières entre packages gardées par ArchUnit | décision d'architecture |

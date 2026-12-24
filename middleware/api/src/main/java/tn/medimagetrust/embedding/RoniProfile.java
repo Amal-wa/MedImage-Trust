@@ -36,12 +36,18 @@ public final class RoniProfile {
      * @param cutIndex indice de la coupe de marge retenue ({@link EmbeddingProfile#blockCut(int)}), −1 si sans objet
      */
     RoniProfile(int rows, int cols, int threshold, BackgroundPolarity polarity, int cutIndex, int[] roniBlocks) {
+        this(rows, cols, threshold, polarity, cutIndex, roniBlocks, roniBlocks.length);
+    }
+
+    /** Les {@code count} premiers blocs de {@code roniBlocks} seulement (tampon réutilisé par l'appelant). */
+    RoniProfile(int rows, int cols, int threshold, BackgroundPolarity polarity, int cutIndex, int[] roniBlocks,
+                int count) {
         this.rows = rows;
         this.cols = cols;
         this.threshold = threshold;
         this.polarity = polarity;
         this.cutIndex = cutIndex;
-        this.roniBlocks = roniBlocks.clone();
+        this.roniBlocks = Arrays.copyOf(roniBlocks, count);
         this.blockCols = cols / EmbeddingProfile.BLOCK;
         this.blockRows = rows / EmbeddingProfile.BLOCK;
         this.blockBits = Bits.alloc(blockRows * blockCols);
@@ -123,14 +129,30 @@ public final class RoniProfile {
      * complété par des zéros (encodage de {@code maskDigest}). Copie.
      */
     public byte[] packedMask() {
-        int n = rows * cols;
-        byte[] out = new byte[(n + 7) / 8];
-        for (int i = 0; i < n; i++) {
-            if (inRoniUnchecked(i)) {
+        byte[] out = new byte[(rows * cols + 7) / 8];
+        packedMask(0, out);
+        return out;
+    }
+
+    /**
+     * Morceau de {@link #packedMask()} à partir du pixel {@code from} (multiple de 8), écrit au début de {@code out}.
+     *
+     * @return nombre d'octets écrits
+     */
+    int packedMask(int from, byte[] out) {
+        int pixels = (int) Math.min((long) rows * cols - from, out.length * 8L);
+        Arrays.fill(out, (byte) 0);
+        for (int i = 0; i < pixels; i++) {
+            if (inRoniUnchecked(from + i)) {
                 out[i >>> 3] |= (byte) (0x80 >>> (i & 7));
             }
         }
-        return out;
+        return (pixels + 7) / 8;
+    }
+
+    /** Même masque par bloc que {@code bits}, pour une image de mêmes dimensions. */
+    boolean hasBits(long[] bits) {
+        return Arrays.equals(blockBits, bits);
     }
 
     /** Même géométrie et même masque par pixel (le seuil et la polarité peuvent différer). */

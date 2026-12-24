@@ -285,7 +285,8 @@ public final class LoginService {
                 reason = RefusalReason.LOCKED;
             } else if (!passwordOk) {
                 store.recordFailure(tenant, account.id(), now); // atomique : ligne du compte verrouillée
-                reason = RefusalReason.BAD_PASSWORD;
+                // Compte à activer (aucun mot de passe) : même calcul et même réponse, seule la raison écrite change.
+                reason = account.passwordPhc() == null ? RefusalReason.ACCOUNT_PENDING : RefusalReason.BAD_PASSWORD;
             } else {
                 store.recordFailure(tenant, account.id(), now);
                 reason = second.refusal();

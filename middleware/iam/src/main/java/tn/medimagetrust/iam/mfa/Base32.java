@@ -12,7 +12,7 @@ final class Base32 {
     }
 
     static String encode(byte[] data) {
-        StringBuilder out = new StringBuilder((data.length * 8 + 4) / 5);
+        StringBuilder out = new StringBuilder(Math.ceilDiv(Math.multiplyExact(data.length, Byte.SIZE), 5));
         int buffer = 0;
         int bits = 0;
         for (byte b : data) {

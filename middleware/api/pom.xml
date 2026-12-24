@@ -22,9 +22,9 @@
     <!--
       Exclus de mvn -B test par défaut : le budget mémoire (36 Mpx, tag « memory ») et les tests sur le corpus réel
       (tag « corpus », fichiers hors du dépôt, dossier MEDIMAGE_CORPUS_DIR), et la mesure du coût du vérificateur
-      (tag « perf », fantôme de 36 Mpx ; -Dgroups=perf).
+      (tag « perf », fantôme de 36 Mpx ; -Dgroups=perf). « postgres » : dépôts sur PostgreSQL (Testcontainers).
     -->
-    <api.excludedGroups>memory,corpus,perf</api.excludedGroups>
+    <api.excludedGroups>memory,corpus,perf,postgres</api.excludedGroups>
   </properties>
 
   <!--
@@ -41,6 +41,24 @@
     <dependency>
       <groupId>jakarta.platform</groupId>
       <artifactId>jakarta.jakartaee-api</artifactId>
+    </dependency>
+    <!-- Dépôts Jakarta Data : StatelessSession d'Hibernate. Fourni par WildFly. -->
+    <dependency>
+      <groupId>org.hibernate.orm</groupId>
+      <artifactId>hibernate-core</artifactId>
+    </dependency>
+    <!-- Magasin d'identifiants des KEK. Fourni par WildFly (module public org.wildfly.security.elytron). -->
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-credential-store</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-password-impl</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-encryption</artifactId>
     </dependency>
     <!-- Lecture et écriture DICOM : réservées au package dicom (règle ArchUnit). -->
     <dependency>
@@ -66,6 +84,49 @@
       <artifactId>parsson</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Contrat OpenAPI de la PWA (frontend/openapi/medimage.yaml), comparé à la matrice des droits. -->
+    <dependency>
+      <groupId>org.yaml</groupId>
+      <artifactId>snakeyaml</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Dépôts et outils sur PostgreSQL (Testcontainers), groupe « postgres », schéma des migrations Flyway. -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>com.tngtech.archunit</groupId>
       <artifactId>archunit-junit5</artifactId>
@@ -81,6 +142,12 @@
         <artifactId>maven-war-plugin</artifactId>
         <configuration>
           <failOnMissingWebXml>false</failOnMissingWebXml>
+          <archive>
+            <manifestEntries>
+              <!-- API publique d'Elytron (credential store des KEK), demandée explicitement. -->
+              <Dependencies>org.wildfly.security.elytron</Dependencies>
+            </manifestEntries>
+          </archive>
         </configuration>
       </plugin>
       <plugin>

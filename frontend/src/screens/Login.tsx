@@ -1,12 +1,12 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
-import { Navigate, useLocation } from 'react-router'
-import { loadEtablissements, type Etablissement } from '../config/etablissements'
+import { Link, Navigate, useLocation } from 'react-router'
 import { canonicalRecoveryCode, LOGIN_RULE, normalizeLogin, TOTP_RULE } from '../auth/credentials'
 import { clearTransit } from '../auth/pkceTransit'
 import { startLogin, takeEndReason } from '../auth/session'
 import { useSession } from '../auth/useSession'
 import { Notice } from '../ui/Notice'
 import { RetryAfter } from '../ui/RetryAfter'
+import { useEtablissements } from '../ui/useEtablissements'
 
 /**
  * CU01 : établissement, identifiant, mot de passe (envoyé tel que saisi, en POST, sous TLS : SEC02) et TOTP ou code
@@ -29,8 +29,8 @@ export function Login() {
   const location = useLocation()
   const navState = (location.state ?? {}) as LoginState
   const [endReason] = useState(() => takeEndReason())
-  const [etablissements, setEtablissements] = useState<readonly Etablissement[] | 'erreur' | null>(null)
-  const [tenant, setTenant] = useState('')
+  const etablissements = useEtablissements()
+  const [choix, setChoix] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [mode, setMode] = useState<'totp' | 'secours'>('totp')
@@ -40,24 +40,11 @@ export function Login() {
   const [sending, setSending] = useState(false)
   const id = useId()
 
-  useEffect(() => {
-    clearTransit()
-    let live = true
-    loadEtablissements().then(
-      (list) => {
-        if (!live) return
-        setEtablissements(list)
-        setTenant((t) => t || (list[0]?.id ?? ''))
-      },
-      () => live && setEtablissements('erreur'),
-    )
-    return () => {
-      live = false
-    }
-  }, [])
+  useEffect(() => clearTransit(), [])
 
   if (session) return <Navigate to="/" replace />
   const ready = Array.isArray(etablissements)
+  const tenant = choix || (ready ? (etablissements[0]?.id ?? '') : '')
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -107,7 +94,7 @@ export function Login() {
       <form onSubmit={onSubmit} noValidate>
         <div className="field">
           <label htmlFor={`${id}-etab`}>Établissement</label>
-          <select id={`${id}-etab`} value={tenant} onChange={(e) => setTenant(e.target.value)} disabled={!ready}>
+          <select id={`${id}-etab`} value={tenant} onChange={(e) => setChoix(e.target.value)} disabled={!ready}>
             {ready &&
               etablissements.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -173,6 +160,9 @@ export function Login() {
           {sending ? 'Connexion…' : 'Se connecter'}
         </button>
       </form>
+      <p>
+        <Link to="/activation">J’ai un code d’activation</Link>
+      </p>
     </main>
   )
 }

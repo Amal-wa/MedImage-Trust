@@ -61,6 +61,40 @@ pixel non modifié. En mode non signé, tous les attributs d'interprétation son
 voir `embedding.md`) ; un original 8 bits est réécrit sur 2 octets par pixel ; `PixelPaddingValue` passe en `SS` avec
 la même valeur.
 
+## En-tête d'une copie de recherche (SEC-D06)
+
+`ResearchHeader`, liste `MIT-RECH-v2`, écrite dans `DeidentificationMethod`. C'est une **liste d'autorisation stricte** :
+l'en-tête est construit à neuf. Un attribut absent de la liste ne sort jamais, qu'il soit connu ou non.
+
+| Traitement | Attributs |
+|---|---|
+| Gardés, valeur contrôlée | `SOPClassUID` (8 classes admises), `Modality`, `SamplesPerPixel`, `PhotometricInterpretation`, `Rows`, `Columns`, `BitsAllocated`, `BitsStored`, `HighBit`, `PixelRepresentation`, `PixelPaddingValue`, `PixelPaddingRangeLimit`, `PixelSpacing`, `ImagerPixelSpacing`, `PixelAspectRatio`, `RescaleIntercept`, `RescaleSlope`, `RescaleType`, `WindowCenter`, `WindowWidth`, `VOILUTFunction`, `PresentationLUTShape`, `LossyImageCompression` |
+| Présents mais vides (la norme les exige) | nom, identifiant, naissance, sexe, date, heure et numéro d'étude, numéro de demande, médecin |
+| Remplacés | UID d'étude, de série et de repère : pseudonyme calculé avec une clé (`K_uid`), le même pour un même protocole, différent d'un protocole à l'autre. UID d'image : neuf à chaque export |
+| Constantes | `ImageType` = `DERIVED\SECONDARY`, `PatientIdentityRemoved` = `YES`, `DeidentificationMethod`, `LongitudinalTemporalInformationModified` = `REMOVED` |
+| Supprimés | tout le reste : balises privées, séquences, dates et heures, textes libres, appareil, établissement, position dans la série |
+
+- **Valeur inattendue dans un attribut gardé** (type, nombre de valeurs, plage, code inconnu) : export annulé. Exception :
+  une unité `RescaleType` inconnue devient `US` (non précisée).
+- **`ModalityLUTSequence` présente** : export annulé. Sans elle, l'image serait mal lue ; avec elle, une séquence sortirait.
+- **Texte incrusté** : image refusée si l'en-tête le déclare (`BurnedInAnnotation` ou `RecognizableVisualFeatures` autre que
+  `NO`), ou si la personne l'a signalé à la validation de la RONI. Sinon, l'attestation reste obligatoire.
+- **Relecture** : le fichier produit est relu avec la même liste. Un attribut en trop annule l'export.
+- **Fichier** : préambule et méta-informations écrits à neuf, rien après le jeu de données.
+
+**Options du profil DICOM PS3.15 (annexe E)**
+
+- **Aucune conformité n'est revendiquée**, ni au profil de base, ni à une option. Aucun code de profil n'est écrit dans la copie
+  (`DeidentificationMethodCodeSequence` est absente).
+- Aucune option n'est appliquée : ni option « Retain » (dates, caractéristiques du patient, appareil, établissement, UID,
+  balises privées sûres), ni option « Clean » (pixels, visage reconnaissable, graphiques, contenu structuré, textes).
+- La liste s'inspire du profil de base sur trois points : identité vidée, UID remplacés de façon cohérente, dates supprimées. Le
+  tableau E.1-1 n'a pas été comparé ligne à ligne.
+- Les pixels ne sont pas nettoyés. L'option « Clean Pixel Data » ne s'applique donc pas : il y a un refus et une attestation.
+
+**Risques résiduels.** Un texte incrusté que personne n'a déclaré ni vu n'est pas détecté. Les dimensions, l'espacement et le
+fenêtrage peuvent aider à reconnaître un type d'appareil. Une anatomie rare peut rester reconnaissable.
+
 ## Décisions de conception
 
 1. **Syntaxes de transfert.** Entrée : Explicit VR Little Endian (1.2.840.10008.1.2.1) **et** Implicit VR Little Endian
@@ -76,7 +110,7 @@ la même valeur.
 4. **Relecture d'une copie signée.** `signedCopyImage(B, PixelRepresentation)` a besoin de B **et** de la
    représentation de l'original : pour un original signé, la valeur stockée de la copie vaut valeur de l'embedding
    moins 2^(B − 1). Les deux valeurs viennent du registre d'émission, jamais de la copie : le registre doit donc aussi
-   enregistrer `PixelRepresentation` de l'original (ajout au registre SEC06, à prévoir dans la couche REST).
+   enregistrer `PixelRepresentation` de l'original (colonne `emission.pixel_representation`, V8).
 5. **Plage de remplissage (profil 4, prompt 11).** `PixelPaddingValue` et `PixelPaddingRangeLimit` sont transmis
    ensemble à l'embedding (`PixelImage.withPixelPaddingRange`, même décalage que les pixels) : toute valeur de la plage
    est du remplissage, jamais modifiée, et son bloc n'entre pas dans la RONI. `PADDING_RANGE_UNSUPPORTED` est supprimé.

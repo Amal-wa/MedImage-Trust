@@ -19,6 +19,9 @@ public final class WatermarkPayload {
     public static final int TOTAL_SIZE = 208;
     public static final byte[] DOMAIN_LABEL = "MIT-W-v1".getBytes(StandardCharsets.UTF_8);
 
+    /** 9999-12-31T23:59:59Z : dernière date qu'une charge peut porter. */
+    static final long MAX_EPOCH_SECOND = 253_402_300_799L;
+
     private final byte version;
     private final int kid; // unsigned 16-bit (0..65535)
     private final int issuerId;
@@ -128,7 +131,12 @@ public final class WatermarkPayload {
         long msb = buf.getLong();
         long lsb = buf.getLong();
         UUID emissionId = new UUID(msb, lsb);
-        Instant issuedAt = Instant.ofEpochSecond(buf.getLong());
+        // Octets non authentifiés à ce stade : une date hors de l'intervalle d'Instant lèverait une autre exception.
+        long seconds = buf.getLong();
+        if (seconds < 0 || seconds > MAX_EPOCH_SECOND) {
+            throw new WatermarkFormatException(WatermarkFormatException.Code.DATE_HORS_PLAGE);
+        }
+        Instant issuedAt = Instant.ofEpochSecond(seconds);
         FlowType flow = FlowType.fromCode(buf.get());
 
         byte[] roiDigest = new byte[32];

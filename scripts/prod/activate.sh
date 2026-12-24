@@ -93,6 +93,11 @@ main() {
     # Outil de migration (db-migrate.jar, lib/), configuration Flyway et dossiers de migrations de la version.
     db_check_tool "$TARGET"
 
+    # Magasin des KEK, répertoire de données et tas mémoire préparés avant les migrations (docs/mise-en-production.md) :
+    # sinon, arrêt ici, base et version active inchangées.
+    api_prepared "${MIT_BASE}/wildfly" \
+        || die "serveur non préparé pour api : lancer d'abord ${TARGET}/scripts/prod/prepare-api.sh"
+
     # Base d'abord : un échec ici arrête tout avant la bascule (version active inchangée, base inchangée).
     migrate_database
     MIT_IAM_WAR="$iam_war" MIT_IAM_CLI_LIB="${TARGET}/middleware/iam/target/cli-lib" \

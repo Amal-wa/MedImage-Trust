@@ -34,31 +34,51 @@ entry_hash  = SHA-256("MIT-LOG-v1" ‖ 0x00 ‖ prev_hash ‖ canonique)      pr
 ancrage     = "MIT-LOG-v1" ‖ 0x00 ‖ 0x01 ‖ kid(2) ‖ jour(4) ‖ lastSeq(8) ‖ headHash(32) ‖ Ed25519(64)   (122 octets)
 ```
 
-## À implémenter côté infrastructure
+## Dans api (phase 4b)
 
-* `AuditStore` / `AuditPurgeStore` sur PostgreSQL. **Schéma prêt et testé : [`audit-schema.md`](audit-schema.md)** (`db/migration/V1__audit_log.sql`). Squelette initial, conservé pour mémoire :
+| Élément | Classe | Rôle |
+|---|---|---|
+| Stockage de la chaîne | `api.data.AuditRepository`, schéma [`audit-schema.md`](audit-schema.md) | ajout sous verrou, lecture par pages, `INSERT` et `SELECT` seulement |
+| Clé d'ancrage | `api.journal.ChainKeys` | établissement avec une KEK active : K_log, dérivée d'elle ; sinon clé propre à cette chaîne, dérivée de la KEK de la plateforme (« MIT-KCHAIN-v1 », puis « MIT-CHAIN-v1 ») |
+| Deux volumes | `api.journal.AnchorVolumes` | `<données>/anchors/<tenant>` ; copie : `medimage.anchors.copy.path`, sinon `<données>/anchors-copy/<tenant>` ; 700 et 600 |
+| Vérification, ancrage | `api.journal.JournalService` | à la demande (`POST /journal/verification`, une à la fois, sinon 503) et chaque jour |
+| Tâches quotidiennes | `api.journal.DailyChecks` | passage toutes les heures ; chaque contrôle une fois par jour (UTC), d'après le journal lui-même |
+| Outil | `ApiAdmin`, `journal-verify` | toutes les chaînes, code 3 en cas d'anomalie |
 
-```sql
-CREATE TABLE audit_log (
-  seq BIGINT PRIMARY KEY,                       -- l'unicité fait échouer les écritures concurrentes
-  ts_ms BIGINT NOT NULL, type TEXT NOT NULL, actor TEXT NOT NULL, resource TEXT NOT NULL,
-  result TEXT NOT NULL, corr TEXT NOT NULL, digest TEXT NOT NULL DEFAULT '',
-  prev_hash BYTEA NOT NULL CHECK (length(prev_hash) = 32),
-  entry_hash BYTEA NOT NULL CHECK (length(entry_hash) = 32)
-);
-REVOKE ALL ON audit_log FROM app_role;  GRANT INSERT, SELECT ON audit_log TO app_role;   -- SEC09 : ni UPDATE ni DELETE
--- DELETE (purge) réservé à audit_maint_role, jamais au rôle applicatif.
-```
-  `append` doit lever `AuditConflictException` sur violation de `seq` (SQLState 23505).
-* `LogKeyProvider` en production : graine K_log = HKDF(KEK, « MIT-LOG-v1 », kid), puis clé Ed25519 ; la KEK est la
-  seule entrée du credential store WildFly Elytron, ouvert par un mot de passe masqué (credential-reference). Pas de
-  keystore PKCS#12, pas de Docker (dossier v2.4, §8.2).
-* `AnchorStore` : `FileAnchorStore` sur un dossier dédié du système de fichiers du serveur (écriture réservée au
-  service d'audit) et une
-  seconde instance sur la copie séparée.
+Ordre de chaque jour : vérifier, puis ancrer. **Une chaîne en anomalie n'est jamais ancrée** : l'ancrage ne doit pas valider une chaîne
+modifiée. Puis chaque original est relu, un par un, et comparé à son empreinte (`INTEGRITY_FAILURE`, alerte A6). Enfin, l'export hors
+ligne de la clé active et les fichiers orphelins ([`stockage.md`](stockage.md)). Un contrôle en échec n'empêche pas les suivants.
+
+| Alerte | Cause |
+|---|---|
+| A7 | chaîne rompue, ancrage faux, absent d'un volume ou des deux (`ANCHOR_MISSING`) |
+| `ANCHOR_FAILURE` | ancrage du jour impossible |
+| `VERIFICATION_STALE` | plus de 26 heures sans vérification réussie ou non |
+| A6 | original altéré ou illisible |
+| `KEY_NOT_EXPORTED` | clé active sans export hors ligne ; chaîne de l'établissement, ou de la plateforme pour sa clé |
+| `ORPHAN_FILES` | fichiers chiffrés sans ligne en base ; chaîne de la plateforme |
+
+Chacune est levée une fois par jour au plus et par règle. L'inscription `CHAIN_ANCHORED` au journal rend visible un ancrage effacé des
+deux volumes.
+
+**Chaîne historique** (tenant par défaut, constat 55 de `docs/revue-coherence.md`) : les entrées d'avant V2 partent d'une genèse à zéro.
+La base rend cette genèse pour ce seul tenant (`audit_chain_genesis()`) ; les entrées ne sont ni réécrites ni recalculées, et la chaîne
+entière se vérifie et s'ancre comme les autres. Test : `OversightPostgresTest.legacyChain`.
+
+**Chaînes sans clé d'établissement** (plateforme, laboratoire ou établissement non déclaré) : ancrées comme les autres, avec la KEK de la
+plateforme (`api-admin.sh platform-key-new`). Une paire par chaîne : l'ancrage d'une chaîne ne vaut pour aucune autre. Le kid écrit dans
+l'ancrage dit quelle clé l'a signé : un ancien ancrage reste valide quand l'établissement reçoit sa propre clé. Une clé absente du magasin
+n'est jamais remplacée par l'autre. Sans KEK de plateforme : alerte `ANCHOR_FAILURE` chaque jour. Tests : `OversightPostgresTest`
+(`platformAnchors`, `rewrittenPlatformChain`, `anchorOfAnotherChain`, `missingPlatformKey`).
+
+Aucun compte n'appartient à la plateforme : ses alertes ne sont pas dans la PWA. `journal-verify` montre celles des 7 derniers jours.
 
 ## Limites assumées
 
 * Suppression des **dernières** lignes après le dernier ancrage : non détectable par la chaîne ; fenêtre bornée à un jour.
 * Un attaquant qui obtient K_log **et** l'accès aux deux volumes peut forger un historique : K_log doit rester hors de portée
   de l'administrateur (SEC10).
+* Les deux volumes sont sur le même disque tant que `medimage.anchors.copy.path` n'est pas réglé (`docs/mise-en-production.md`).
+* Les clés d'ancrage sont dérivées de KEK présentes sur le même serveur : la prise du compte `deploy` donne la base **et** la clé. La trace qui
+  reste est l'empreinte de tête écrite chaque jour dans le journal du serveur, si elle est recopiée ailleurs.
+* Une chaîne sans KEK n'est protégée que par la base : sa réécriture complète n'est pas détectable.

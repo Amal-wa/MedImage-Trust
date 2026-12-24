@@ -21,7 +21,7 @@ en temps constant ; tout écart (kid ou version faux, autre émission ou autre �
 différente, bourrage non nul, taille invalide) donne le même refus, sans détail ni donnée partielle.
 
 Le kid et la version ne sont plus dans S : l'appelant les fournit. En pratique, ils viennent de la charge W (lecture
-branchée au prompt 14) ; le registre d'émission enregistre aussi le kid de chaque émission et peut les fournir.
+branchée en phase 3b) ; le registre d'émission enregistre aussi le kid de chaque émission et peut les fournir.
 Flux recherche sans autorisation : S = 64 octets de `SecureRandom` (`embedWithoutToken`), indistinguables d'un jeton
 sans la clé.
 

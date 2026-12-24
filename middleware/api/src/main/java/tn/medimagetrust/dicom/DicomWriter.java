@@ -8,6 +8,8 @@ import java.nio.ByteBuffer;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
@@ -43,11 +45,24 @@ import tn.medimagetrust.embedding.PixelImage;
  * stockée d'origine pour tout pixel non modifié.</p>
  */
 public final class DicomWriter {
+    /** Racine des UID tirés d'un UUID (PS3.5 B.2). */
+    static final String UUID_ROOT = "2.25.";
     private static final int CHUNK = 64 * 1024;
 
     /** Attributs de valeurs extrêmes, retirés de la copie. */
     static final Set<Integer> EXTREME_VALUE_TAGS = Set.of(Tag.SmallestImagePixelValue, Tag.LargestImagePixelValue,
             Tag.SmallestPixelValueInSeries, Tag.LargestPixelValueInSeries);
+
+    private final Supplier<String> uids;
+
+    public DicomWriter() {
+        this(DicomWriter::newUid);
+    }
+
+    /** Source des nouveaux {@code SOPInstanceUID} donnée (tests : toutes les longueurs possibles). */
+    DicomWriter(Supplier<String> uids) {
+        this.uids = Objects.requireNonNull(uids, "uids");
+    }
 
     /**
      * Écrit la copie marquée.
@@ -61,6 +76,25 @@ public final class DicomWriter {
      */
     public String writeCopy(DicomImage original, EmbeddingResult marked, OutputStream out) throws IOException {
         Objects.requireNonNull(original, "original");
+        return writeMarked(original, sanitizedCopy(original.dataset()), marked, false, out);
+    }
+
+    /**
+     * Écrit une copie marquée pour la recherche : en-tête nettoyé et contrôlé par {@link ResearchHeader}, pixels et
+     * attributs d'interprétation comme {@link #writeCopy}.
+     *
+     * @param pseudonyms 16 octets stables pour un UID d'origine, sans lien calculable avec lui
+     * @throws ResearchHeader.ResidualIdentifierException identifiant restant ; rien n'est utilisable dans {@code out}
+     */
+    public String writeResearchCopy(DicomImage original, EmbeddingResult marked, Function<String, byte[]> pseudonyms,
+                                    OutputStream out) throws IOException {
+        Objects.requireNonNull(original, "original");
+        Objects.requireNonNull(pseudonyms, "pseudonymes");
+        return writeMarked(original, ResearchHeader.clean(original.dataset(), pseudonyms), marked, true, out);
+    }
+
+    private String writeMarked(DicomImage original, Attributes ds, EmbeddingResult marked, boolean research,
+                                      OutputStream out) throws IOException {
         Objects.requireNonNull(marked, "copie marquée");
         Objects.requireNonNull(out, "flux de sortie");
         if (!original.markability().markable()) {
@@ -72,8 +106,7 @@ public final class DicomWriter {
             throw new IllegalArgumentException("copie marquée sans rapport avec l'original");
         }
 
-        Attributes ds = sanitizedCopy(original.dataset());
-        String sopInstanceUid = newUid();
+        String sopInstanceUid = uids.get();
         ds.setString(Tag.SOPInstanceUID, VR.UI, sopInstanceUid);
         boolean signed = marked.signedOutput();
         int bitsAllocated = original.bitsAllocated();
@@ -88,12 +121,39 @@ public final class DicomWriter {
             bitsAllocated = a.bitsAllocated();
             outputSigned16 = true;
         }
+        if (research) {
+            ResearchHeader.check(ds);
+        }
+        write(original, ds, image, bitsAllocated, outputSigned16, out);
+        return sopInstanceUid;
+    }
+
+    /**
+     * Écrit une copie <strong>non marquée</strong> (mode dégradé, SEC-D08) : mêmes pixels et mêmes attributs
+     * d'interprétation, fichier reconstruit et filtré comme une copie marquée, nouvel identifiant. Ce n'est jamais le
+     * fichier d'origine (SEC-F05).
+     *
+     * @return le nouveau {@code SOPInstanceUID} de la copie
+     * @throws IOException erreur d'écriture
+     */
+    public String writeUnmarkedCopy(DicomImage original, OutputStream out) throws IOException {
+        Objects.requireNonNull(original, "original");
+        Objects.requireNonNull(out, "flux de sortie");
+        Attributes ds = sanitizedCopy(original.dataset());
+        String sopInstanceUid = uids.get();
+        ds.setString(Tag.SOPInstanceUID, VR.UI, sopInstanceUid);
+        write(original, ds, original.image(), original.bitsAllocated(), false, out);
+        return sopInstanceUid;
+    }
+
+    private static void write(DicomImage original, Attributes ds, PixelImage image, int bitsAllocated,
+                              boolean outputSigned16, OutputStream out) throws IOException {
         Attributes fmi = ds.createFileMetaInformation(UID.ExplicitVRLittleEndian);
 
         int offset = original.storedValueOffset();
         int bytesPerPixel = bitsAllocated / 8;
         long count = (long) image.pixelCount() * bytesPerPixel;
-        int length = (int) (count + (count & 1));
+        int length = Math.toIntExact(count + (count & 1));
         try (DicomOutputStream dos = new DicomOutputStream(new NonClosing(out), UID.ExplicitVRLittleEndian)) {
             dos.writeDataset(fmi, ds);
             dos.writeHeader(Tag.PixelData, bytesPerPixel == 2 ? VR.OW : VR.OB, length);
@@ -103,7 +163,6 @@ public final class DicomWriter {
             }
             dos.finish();
         }
-        return sopInstanceUid;
     }
 
     private static void writePixels(OutputStream dos, PixelImage image, int offset, int bytesPerPixel,
@@ -135,7 +194,15 @@ public final class DicomWriter {
         ByteBuffer b = ByteBuffer.allocate(16);
         b.putLong(uuid.getMostSignificantBits());
         b.putLong(uuid.getLeastSignificantBits());
-        return "2.25." + new BigInteger(1, b.array());
+        return uid(b.array());
+    }
+
+    /** {@code 2.25.<entier non signé de 16 octets>}. */
+    static String uid(byte[] id16) {
+        if (id16.length != 16) {
+            throw new IllegalArgumentException("16 octets attendus");
+        }
+        return UUID_ROOT + new BigInteger(1, id16);
     }
 
     /**

@@ -446,6 +446,8 @@ main() {
     # Magasin de clés d'iam au format d'iam sans état avant le test de fumée (idempotent ; rien à faire en général).
     migrate_iam_keys "$HOME_WF" "$ENV_NAME"
     check_frontend_inputs
+    # Serveur en cours de démarrage ou de rechargement (retour arrière après un échec) : attendu avant toute écriture.
+    wait_running "$HOME_WF"
     deploy_wars
     deploy_frontend
     # En-têtes de la PWA et CORS (idempotents) : un serveur installé avant ces réglages les reçoit aussi.

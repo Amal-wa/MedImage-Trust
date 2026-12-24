@@ -1,5 +1,6 @@
 package tn.medimagetrust.iam.store;
 
+import tn.medimagetrust.iam.account.Activation;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 
 import java.time.Instant;
@@ -63,13 +64,17 @@ public interface IamStore {
     /** Remplace l'état de ralentissement du compte (remise à zéro après un succès). */
     void saveThrottle(UUID tenant, UUID id, ThrottlePolicy.State state);
 
-    /** Désactive ({@code true}) ou réactive un compte ; faux si le compte n'existe pas dans ce tenant. */
-    boolean setDisabled(UUID tenant, UUID id, boolean disabled);
+    /**
+     * Désactive ({@code true}) ou réactive un compte ; faux si le compte n'existe pas dans ce tenant. Désactivé, ses
+     * sessions ouvertes avant {@code now} ne seront plus prolongées, même après une réactivation.
+     */
+    boolean setDisabled(UUID tenant, UUID id, boolean disabled, Instant now);
 
     /**
      * Nouveau second facteur : secret TOTP {@code sealedSecret} non confirmé (la prochaine connexion exige un code
      * TOTP juste), enrôlement en cours abandonné, anciens codes de secours invalidés et remplacés par
-     * {@code recoveryPhcs}, en une transaction. Faux si le compte n'existe pas dans ce tenant.
+     * {@code recoveryPhcs}, code d'activation ouvert annulé, sessions ouvertes avant {@code now} fermées, en une
+     * transaction. Faux si le compte n'existe pas dans ce tenant.
      */
     boolean resetSecondFactor(UUID tenant, UUID id, byte[] sealedSecret, List<String> recoveryPhcs, Instant now);
 
@@ -95,6 +100,55 @@ public interface IamStore {
 
     /** Confirmation de l'enrôlement : le secret en attente devient le secret actif ; faux si l'attente a changé. */
     boolean activatePendingTotp(UUID tenant, UUID id, byte[] expectedPending, byte[] sealedForActive, long step);
+
+    // ----------------------------------------------------------------- comptes gérés par l'API, activation
+
+    /**
+     * Comptes de personnes du tenant (ni compte de service), par identifiant de connexion.
+     *
+     * @param after identifiant de connexion du dernier compte déjà lu ; vide pour la première page
+     */
+    List<Account> listAccounts(UUID tenant, String after, int limit);
+
+    /** Codes d'activation ouverts (échus compris) de ces comptes. */
+    List<Activation> openActivations(UUID tenant, List<UUID> accounts);
+
+    /**
+     * Compte sans mot de passe ni second facteur, et son code d'activation, en une transaction. Faux si l'identifiant de
+     * connexion est déjà pris dans ce tenant : rien n'est créé.
+     */
+    boolean createPendingAccount(UUID tenant, String login, List<String> roles, String etab, Activation activation);
+
+    /**
+     * Change les rôles et l'état d'un compte, seulement s'ils sont encore ceux de {@code expected} ; sinon faux, et rien
+     * n'est changé. Compte désactivé : ses sessions ouvertes avant {@code now} ne seront plus prolongées.
+     */
+    boolean updateAccess(Account expected, List<String> roles, boolean disabled, Instant now);
+
+    /** Ce qu'un nouveau code d'activation retire au compte, en plus de fermer l'ancien code. */
+    enum Reset {
+        /** Rien : le compte attend déjà son activation. */
+        NONE,
+        /** Second facteur et codes de secours d'un compte activé ; le mot de passe est gardé. */
+        SECOND_FACTOR,
+        /** Mot de passe, second facteur et codes de secours d'un compte qui a un mot de passe. */
+        PASSWORD
+    }
+
+    /**
+     * Nouveau code d'activation d'un compte, en une transaction ; l'ancien code ouvert est fermé. Sauf {@link Reset#NONE}, les
+     * sessions ouvertes sont fermées. Faux si le compte est désactivé ou si son état ne permet pas {@code reset} : rien n'est
+     * changé. Le compte garde son identifiant, son unité, ses rôles et son historique.
+     */
+    boolean issueActivation(UUID tenant, Activation activation, Reset reset);
+
+    /**
+     * Fin de l'activation, en une transaction : code fermé, second facteur en attente {@code expectedPending} confirmé au
+     * pas {@code step}, codes de secours posés, mot de passe {@code passwordPhc} posé s'il n'est pas nul. Faux si le code
+     * est déjà fermé ou échu, si le compte est désactivé ou si l'attente a changé : rien n'est changé.
+     */
+    boolean completeActivation(UUID tenant, Activation activation, byte[] expectedPending, long step,
+                               String passwordPhc, List<String> recoveryPhcs, Instant now);
 
     // ----------------------------------------------------------------- codes de secours
 

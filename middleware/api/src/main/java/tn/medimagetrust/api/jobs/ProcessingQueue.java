@@ -1,0 +1,163 @@
+package tn.medimagetrust.api.jobs;
+
+import jakarta.annotation.Resource;
+import jakarta.enterprise.concurrent.ManagedExecutorService;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.ws.rs.ServiceUnavailableException;
+
+import java.util.Objects;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+/**
+ * Traitements d'image et envois de fichiers, bornés (SEC08, §7.3).
+ *
+ * <ul>
+ *   <li>Traitements : pool {@code medimage-imaging} de WildFly ({@code limits.cli} : 4 fils, file de 20). File
+ *       pleine : 503 avec {@code Retry-After}, rien n'est mis en attente ailleurs. Une tâche en file ne porte que des
+ *       identifiants : elle lit son fichier chiffré quand elle commence, jamais avant.</li>
+ *   <li>Envois : {@value #UPLOADS} corps de requête de 80 Mio au plus en mémoire en même temps ; au-delà, 503.</li>
+ *   <li>Aperçus et masques : {@value #RENDERS} à la fois.</li>
+ *   <li>Émissions : {@value #COMPUTATIONS} calculées à la fois, les autres tâches du pool attendent. Copies envoyées :
+ *       {@value #DOWNLOADS} à la fois.</li>
+ * </ul>
+ */
+@ApplicationScoped
+public class ProcessingQueue {
+
+    /** Envois lus en même temps, y compris une copie à vérifier, à analyser ou dont on extrait le lien. */
+    public static final int UPLOADS = 3;
+    /** Aperçus et masques rendus en même temps ; chacun relit un original de 80 Mio au plus. */
+    public static final int RENDERS = 2;
+    /** Attente d'une place de rendu, en secondes, avant le 503. */
+    static final long RENDER_WAIT_SECONDS = 5;
+    /** Attente d'une place de calcul par le contrôle d'une copie, en secondes, avant le 503. */
+    static final long CHECK_WAIT_SECONDS = 30;
+    /** Délai conseillé au client, en secondes. */
+    public static final long RETRY_AFTER_SECONDS = 15;
+
+    /**
+     * Calculs lourds en même temps, émissions et contrôles de copies ensemble : chacun garde jusqu'à deux images de 80 Mio
+     * en mémoire.
+     */
+    public static final int COMPUTATIONS = 2;
+    /** Copies envoyées en même temps ; chacune est en mémoire jusqu'à la fin de l'envoi. */
+    public static final int DOWNLOADS = 2;
+
+    private final Semaphore uploads = new Semaphore(UPLOADS);
+    private final Semaphore computations = new Semaphore(COMPUTATIONS, true);
+    private final Semaphore downloads = new Semaphore(DOWNLOADS);
+    private final Semaphore renders = new Semaphore(RENDERS, true);
+
+    @Resource(lookup = "java:jboss/ee/concurrency/executor/medimage-imaging")
+    ManagedExecutorService managed;
+
+    private final Executor given;
+
+    /** Bean CDI : pool de WildFly. */
+    public ProcessingQueue() {
+        this(null);
+    }
+
+    /** Exécuteur donné (tests). */
+    public ProcessingQueue(Executor executor) {
+        this.given = executor;
+    }
+
+    /**
+     * Confie une tâche au pool.
+     *
+     * @throws ServiceUnavailableException file pleine ou pool arrêté (503, {@code Retry-After}) ; la tâche n'est pas
+     *                                     lancée
+     */
+    public void submit(Runnable task) {
+        Objects.requireNonNull(task, "tâche");
+        try {
+            (given != null ? given : managed).execute(task);
+        } catch (RejectedExecutionException e) {
+            throw busy();
+        }
+    }
+
+    /**
+     * Lit un envoi dans une place réservée.
+     *
+     * @throws ServiceUnavailableException toutes les places sont prises (503, {@code Retry-After})
+     */
+    public <T> T upload(Supplier<T> work) {
+        if (!uploads.tryAcquire()) {
+            throw busy();
+        }
+        try {
+            return work.get();
+        } finally {
+            uploads.release();
+        }
+    }
+
+    /**
+     * Rend un aperçu dans une place réservée, après une courte attente (un écran demande l'aperçu puis le masque).
+     *
+     * @throws ServiceUnavailableException toutes les places restent prises (503, {@code Retry-After})
+     */
+    public <T> T render(Supplier<T> work) {
+        return waiting(renders, RENDER_WAIT_SECONDS, work);
+    }
+
+    /**
+     * Contrôle une copie dans une place de calcul partagée avec les émissions, après une attente bornée.
+     *
+     * @throws ServiceUnavailableException toutes les places restent prises (503, {@code Retry-After})
+     */
+    public <T> T check(Supplier<T> work) {
+        return waiting(computations, CHECK_WAIT_SECONDS, work);
+    }
+
+    private static <T> T waiting(Semaphore places, long seconds, Supplier<T> work) {
+        try {
+            if (!places.tryAcquire(seconds, TimeUnit.SECONDS)) {
+                throw busy();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw busy();
+        }
+        try {
+            return work.get();
+        } finally {
+            places.release();
+        }
+    }
+
+    /** Dans une tâche du pool : attend une place de calcul, puis lance {@code work}. */
+    public void compute(Runnable work) {
+        computations.acquireUninterruptibly();
+        try {
+            work.run();
+        } finally {
+            computations.release();
+        }
+    }
+
+    /**
+     * Réserve une place d'envoi de copie ; {@link #endDownload} la rend.
+     *
+     * @throws ServiceUnavailableException toutes les places sont prises (503, {@code Retry-After})
+     */
+    public void beginDownload() {
+        if (!downloads.tryAcquire()) {
+            throw busy();
+        }
+    }
+
+    public void endDownload() {
+        downloads.release();
+    }
+
+    private static ServiceUnavailableException busy() {
+        return new ServiceUnavailableException(RETRY_AFTER_SECONDS);
+    }
+}

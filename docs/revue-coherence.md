@@ -376,7 +376,7 @@ chemin fourni par le client pour une ressource. Modèle et règle pour les table
 | N° | Gravité | Fichier(s) | Constat | Preuve | Correction proposée | Risque de la correction | Statut |
 |---|---|---|---|---|---|---|---|
 | 54 | Moyen | `core/.../token/AccessTokenVerifier.java`, constructeur public à `Predicate<String>` | Le constructeur gardé pour les tests lit la liste de révocation **sans tenant** (`tenantBlind`). Un futur appel de production par ce constructeur ignorerait le tenant de la révocation. | Recherche dans `src/main` : seuls `AuthenticationFilter` et `OAuthService.verifyIamToken` construisent un vérificateur, tous deux par `ofTenants`. Le constructeur reste nécessaire à `EndToEndTest` (gelé). | Règle ArchUnit 16 (api et iam) : aucune classe de production, core compris, n'appelle ce constructeur ; il ne reste utilisable que depuis `src/test`. | Faible. | Corrigé : `ArchitectureTest.R16_VERIFICATEUR_PAR_TENANT`, `IamArchitectureTest.R16_VERIFICATEUR_PAR_TENANT` ; `ArchitectureRuleSelfTest` et `IamArchitectureRuleSelfTest` (classe factice `TenantBlindVerifier` / `IamTenantBlindVerifier` détectée ; code de production accepté) |
-| 55 | Faible | api : `AuditStore.genesis()`, `AuditVerifier` | La chaîne écrite avant la migration (tenant par défaut, `tenant.legacy_chain`) part de la genèse à zéro ; un futur `AuditStore` en base devra rendre cette genèse pour ce seul tenant, sinon `AuditVerifier` refusera la chaîne historique. | `V2__audit_log_multi_tenant.sql` : `legacy_chain` vrai seulement si `audit_log` avait des lignes ; magasin d'api encore en mémoire. | Au prompt 14 (magasin PostgreSQL d'api) : `genesis()` = zéro si `legacy_chain`, sinon `audit_genesis(tenant)` ; test sur une base migrée avec des lignes. | Faible. | Signalé (prompt 14) |
+| 55 | Faible | api : `AuditStore.genesis()`, `AuditVerifier` | La chaîne écrite avant la migration (tenant par défaut, `tenant.legacy_chain`) part de la genèse à zéro ; un futur `AuditStore` en base devra rendre cette genèse pour ce seul tenant, sinon `AuditVerifier` refusera la chaîne historique. | `V2__audit_log_multi_tenant.sql` : `legacy_chain` vrai seulement si `audit_log` avait des lignes ; magasin d'api encore en mémoire. | `audit_chain_genesis()` (V7) : zéro si `legacy_chain`, sinon `audit_genesis(tenant)`, lue par `PostgresAuditStore`. | Faible. | Corrigé (section 16, constat 111) |
 | 56 | Faible | api, filtres de core | Un tenant suspendu ne coupe pas les jetons d'accès déjà émis : api ne lit pas le registre (droit refusé à `app_role`). | `TenantIsolationTest.suspendedTenantStopsRefresh` : rafraîchissement refusé ; le jeton d'accès vit encore 5 min au plus. | Au besoin, révocation des familles du tenant à la suspension (outil d'administration). | Faible. | Accepté, documenté (`iam.md`) |
 | 57 | Faible | `LoginService.loginKey`, `login_throttle` | Le compteur d'un identifiant inconnu est indexé par « tenant déclaré/identifiant » : varier le tenant donne un compteur neuf par couple. Le compteur par adresse IP (tenant plateforme) reste commun, et un compte réel n'est atteint qu'en déclarant son tenant (compteur du compte). | Lecture ; `ThrottleTest`, `EndToEndTest.ipThrottle` (inchangé). | Aucune. | — | Accepté, documenté (`iam.md`) |
 | 58 | Faible | `cli/CreateAccount.java` ; PWA | L'outil de création n'avait pas de test automatique (mots de passe lus au clavier) ; la PWA n'a pas encore de page de connexion et devra envoyer `tenant`. | Aucune classe de test ne l'appelait ; aucun formulaire de connexion dans `frontend/`. | Lecture des options, choix du tenant et création extraits de `main`, testés sans console ; page de connexion avec le choix de l'établissement. | Faible : `main` garde la saisie au clavier et l'affichage. | Outil : corrigé (`CreateAccountTest`, 6 tests dont 1 PostgreSQL) ; PWA : signalé |
@@ -570,3 +570,572 @@ ni push.
 | actionlint (image Docker `rhysd/actionlint` déjà présente) sur `ci.yml` et `cd.yml` | 0 erreur |
 | `gitleaks git --pre-commit --staged` (après `git add -A`) | aucune fuite (un faux positif corrigé : mot de passe faux du test de contrat désormais dérivé pendant le test) |
 | Job `e2e-iam` sur un runner GitHub | **non lancé** (ni commit ni push) |
+
+## 16. Endpoints métier (`feat/endpoints-metier`), phase 1 : socle, constats 109 à 126
+
+Socle seulement : schéma, droits, clés, stockage, outils. Aucun endpoint métier n'est encore servi (phases 2 à 5). Le
+serveur de prod n'a pas été touché. Ni commit ni push.
+
+### 16.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Données métier persistantes, cloisonnées par établissement, rôle applicatif sans DDL ni `BYPASSRLS` | `V7__api_core.sql`, `V8__api_emission_exchange.sql` ; rôles `api_owner`, `api_app`, `api_admin` ; `middleware/api/docs/schema.md` | `003_api_business_test.sql` ; `ApiPostgresTest` ; `DatabaseRolesTest` (aucune table sans `ENABLE` + `FORCE`, sauf `tenant`) |
+| Dépôts Jakarta Data, plus de registre en mémoire en production | `api/data/*Repository`, `PostgresAuditStore`, `PostgresKeyRegistry` | `ApiPostgresTest`, `ApiPersistenceXmlTest` |
+| Matrice des droits en source unique, parcourue en entier ; autre tenant : 404 | `AccessMatrix`, `AccessMatrixFeature`, `AccessMatrixFilter` ; `middleware/api/docs/droits.md` | `AccessMatrixTest` : chaque rôle × chaque endpoint du contrat |
+| Dépôt chez un autre établissement, sans lecture possible | `tenant_exchange`, `deposit_reception` (`SECURITY DEFINER`) | `003_api_business_test.sql`, `ApiPostgresTest` (dépôts croisés simultanés) |
+| Rôle dédié à l'API des comptes, jamais `iam_admin` dans WildFly | rôle `iam_account_manager` créé par `roles.conf` ; droits et code en phase 4a | — (phase 4a) |
+| KEK par établissement, kid unique sur la plateforme, export chiffré et restauration | `KekStore`, `TenantKeyProvider`, `KekArchive`, `ApiAdmin` (`key-new`, `key-export`, `key-restore`) | `KekStoreTest`, `KekArchiveTest`, `ApiAdminPostgresTest.exportAndRestore`, banc `e2e-iam` |
+| Fichiers chiffrés hors de `releases/`, noms aléatoires, compte `deploy` seul | `EncryptedFileStore` ; `middleware/api/docs/stockage.md` | `EncryptedFileStoreTest` (droits POSIX : sous Linux) |
+| Tas explicite, file bornée, 503 avec `Retry-After` | `tune_api_conf` (`common.sh`), `ProcessingQueue` | `ProcessingQueueTest`, banc (`wildfly.sh check-api`) |
+| Ordre des étapes du serveur, script idempotent | `prepare-api.sh`, arrêt d'`activate.sh` avant la migration ; `docs/mise-en-production.md` | banc pour les fonctions communes ; `prepare-api.sh` lui-même jamais exécuté sur un serveur |
+
+### 16.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 109 | Moyen | api, contrat de la PWA | Un rôle interdit recevait 403 : la réponse révélait que l'endpoint ou la ressource existe. | 404 partout sur les endpoints métier, même corps que « ressource absente », événement `ACCESS_DENIED`. | `AccessMatrixTest` | Corrigé côté serveur ; contrat et mock : phases 2 à 5 |
+| 110 | Moyen | core : `WebApplicationExceptionMapper` | Un 403 levé par le serveur ou un cadre ne laissait aucune trace. | Événement `ACCESS_DENIED` ; audit impossible : 503. | `ExceptionMappersTest` | Corrigé |
+| 111 | Faible | `PostgresAuditStore`, V7 | Constat 55 : genèse à zéro d'une chaîne antérieure à V2. | `audit_chain_genesis()`. | `003_api_business_test.sql`, `ApiPostgresTest` | Corrigé |
+| 112 | Élevé | api | Le journal d'audit et les alertes d'api étaient en mémoire : perdus à chaque redémarrage. | Chaîne dans `audit_log` ; alertes inscrites dans la chaîne. | `ApiPostgresTest` | Corrigé |
+| 113 | Moyen | KEK | Le dossier (§8.2, §8.6) demande un credential store à mot de passe masqué. Ici : key-store PKCS#12, mot de passe dans un fichier 600, l'environnement de WildFly et `standalone.xml`, comme iam. | Credential store Elytron à mot de passe masqué (section 17, constat 128). | `KekStoreTest`, banc | Corrigé en phase 2 |
+| 114 | Faible | ordre des étapes | La consigne voulait la KEK avant la migration. Le kid vient d'une séquence créée par V7. | Magasin, mot de passe et rôles SQL avant ; KEK juste après. Sans KEK, import et émission refusés. | — | Écart accepté |
+| 115 | Moyen | KEK | La perte du serveur sans export des KEK rend tous les fichiers illisibles. Rien n'oblige à faire l'export. | Procédure écrite ; à faire après chaque `key-new`. | `exportAndRestore` | Procédure manuelle |
+| 116 | Moyen | sauvegardes | Base et fichiers chiffrés sont sauvegardés sur le même serveur. | À prévoir : copie hors serveur à rétention immuable. | — | Écart noté |
+| 117 | Moyen | conservation | Aucune suppression ni durée de conservation des images en v1. La loi organique tunisienne n° 2004-63 du 27 juillet 2004 (protection des données à caractère personnel) encadre la conservation. | Rien en v1, par décision. À définir avec le responsable du traitement : durée, suppression, preuve de la suppression. | — | Écart noté |
+| 118 | Moyen | alertes | Les fenêtres de comptage sont propres à une instance. Les événements écrits par une fonction SQL ou par iam ne passent pas par le moteur. | Phase 4b. | — | Ouvert |
+| 119 | Faible | audit | Pas de type d'événement pour l'annuaire, les protocoles et les relations d'échange. | Audités en `ROLE_CHANGE`, avec une ressource distincte. Un type dédié demande une migration. | `ApiAdminPostgresTest` | Écart assumé |
+| 120 | Moyen | iam : `CreateAccount` | Un compte peut cumuler administrateur et responsable sécurité : une seule personne peut agir et surveiller. | Phase 4a. | — | Ouvert |
+| 121 | Moyen | api : `DicomWriter` | Refuse d'écrire une copie non marquée : l'émission dégradée est impossible en l'état. | Phase 3a. | — | Ouvert |
+| 122 | Faible | contrat de la PWA | 12 motifs de vérification au contrat, 8 dans `VerificationReason`. | Contrat corrigé en phase 3b. | — | Ouvert |
+| 123 | Faible | stockage | Un arrêt brutal entre le fichier et la ligne en base laisse un fichier chiffré sans ligne. Les fichiers temporaires ne sont pas encore nettoyés au démarrage. | Nettoyage branché en phase 2 ; contrôle quotidien en phase 4b. | `EncryptedFileStoreTest.cleanTemporaries` | Nettoyage branché au démarrage (phase 2) ; contrôle quotidien ouvert |
+| 124 | Faible | annuaire | `recipient-add` ne vérifie pas que le compte destinataire a un rôle de réception. | Phase 3a. | — | Ouvert |
+| 125 | Moyen | réception | Une copie déposée ailleurs reste chiffrée sous la KEK de l'émetteur, que `TenantKeyProvider` refuse au destinataire. | Décidé : en phase 3a, re-chiffrement au dépôt avec la KEK du destinataire, en une seule opération atomique, sans copie en clair sur le disque. | — | Ouvert (phase 3a) |
+| 126 | Faible | mémoire | Tas de 2,5 Go, 4 traitements et 3 envois : valeurs calculées, pas mesurées. | Mesure avec des tailles réelles en phases 2 et 3. | — | Ouvert |
+
+### 16.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266 (265 avant), api 560 (531 avant ; 1 sauté, même raison), iam 206 |
+| Tests POSIX du stockage et du magasin des KEK, sous Linux (conteneur) | succès : 10 tests, 0 sauté |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 20 (nouveaux), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh` | succès : 116 et 71 contrôles |
+| `flyway-empty-db.sh`, `db-window-test.sh`, `check-migrations-immutable.sh main` | succès : 8 migrations sur base vide ; V1 à V6 inchangées |
+| `frontend/` : `lint`, `typecheck`, Vitest | succès : 141 tests (frontend inchangé) |
+| Playwright, mocks et build de production | succès : 17 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 6 scénarios ; KEK créée, exportée, restaurée dans un magasin vide ; tas et répertoire de données contrôlés |
+| ShellCheck (38 scripts), actionlint, gitleaks (fichiers modifiés) | 0 alerte |
+| CI GitHub, `prepare-api.sh`, `api-admin.sh` et copie des fichiers sur le vrai serveur | **non lancés** |
+
+Trouvé par ces vérifications et corrigé, dans les tests seulement : avec une grappe fournie par `MEDIMAGE_TEST_PG_URL`,
+`PostgresSupport` appliquait les migrations en superutilisateur (sans effet en CI, qui utilise Testcontainers) ; le test
+« écriture d'audit refusée » utilisait le compte d'api, qui a maintenant ce droit : il utilise un compte sans rôle.
+
+## 17. Endpoints métier (`feat/endpoints-metier`), phase 2 : import et RONI, constats 127 à 141
+
+Import, liste, lecture, aperçu, masque et décision servis par la vraie api. Détail : `middleware/api/docs/images.md`.
+Aucune migration nouvelle. Le serveur de prod n'a pas été touché. Ni commit ni push.
+
+### 17.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| CU02, SEC-F01 à F04 : import contrôlé, empreinte recalculée | `ImageResource`, `ImageService`, `DicomReader` | `ImageResourceTest`, `ImagePostgresTest`, banc |
+| SEC03 : autre établissement introuvable | tenant du jeton (Hibernate et RLS), 404 uniforme | `ImagePostgresTest.otherTenant`, banc (deux établissements) |
+| CU16, SEC-M02 : décision humaine, attestation, motif de la liste fermée | `RoniDecision`, garde de la base (V7) | `ImageResourceTest`, `ImagePostgresTest` (dont deux décisions en même temps) |
+| SEC-M04 : image non marquable jamais forcée | motifs de l'analyse | `ImagePostgresTest.notMarkable` |
+| SEC04 : aperçu sans métadonnée ni cache | `PreviewRenderer`, `@NoStore` | `PreviewRendererTest`, banc |
+| SEC08 : mémoire et places bornées, 503 | `ProcessingQueue` (3 envois, 2 rendus) | `ProcessingQueueTest`, `ImageResourceTest`, banc (charge) |
+| Audit d'abord, sans donnée du fichier | `IMPORT`, `RONI_VALIDATED`, `RONI_REFUSED` | `AuditAdaptersTest`, `ImagePostgresTest`, banc |
+| KEK dans un credential store à mot de passe masqué (§8.2, §8.6) | `KekStore`, `MaskedStorePassword`, `KekStoreInit`, `api-keys.cli` | `KekStoreTest`, `MaskedStorePasswordTest`, banc |
+
+### 17.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 127 | Moyen | test Playwright P3 | Échec en CI : le champ « Image » était rempli dans l'écran précédent pendant le changement d'écran. Ni le contrat, ni le mock, ni les motifs n'avaient changé. | `nav()` attend l'écran demandé. Aucune assertion affaiblie. | P1 à P5, séquence de la CI | Corrigé ; à confirmer par la CI |
+| 128 | Moyen | KEK | Constat 113. | Credential store Elytron, mot de passe masqué. **Le masquage n'est pas une protection** : sur un seul serveur, la prise du compte `deploy` donne les KEK. Azure Key Vault : amélioration v2. | `KekStoreTest`, banc | Corrigé, limite écrite |
+| 129 | Élevé | dev et banc | La JVM de WildFly ne reconnaissait pas le certificat autosigné d'iam : api refusait **tous** les jetons (échec fermé). Jamais vu, car aucun scénario n'appelait api avec un jeton. | `tune_dev_trust`, en dev seulement ; nom d'iam résolu dans le banc. | banc | Corrigé |
+| 130 | Élevé | WildFly, HTTP/2 | Un envoi de 72 Mo prenait plus d'une minute, et plusieurs envois se bloquaient : fenêtre de réception de 64 Kio partagée par la connexion. Portée à 1 Mio, l'envoi se bloque complètement. | HTTP/1.1 seulement (`limits.http2=false`), confirmé par les mesures de la section 18.3. | banc | Corrigé |
+| 131 | Moyen | import | Un envoi refusé en 503 sans lire le corps : la connexion était souvent coupée et le client perdait la réponse. | Corps lu et jeté, sans le garder. | `ImageResourceTest.uploadsAreBounded`, banc | Corrigé |
+| 132 | Moyen | import | Un envoi très lent pouvait garder une place sans limite de durée totale. | 120 s au total, puis 408. Un corps totalement muet dépend du délai de lecture de WildFly (120 s). | `ImageResourceTest.slowUpload` | Corrigé |
+| 133 | Moyen | contrat | `Image.libelle` venait du fichier et pouvait porter un nom. | Retiré ; libellé fait de la modalité, des dimensions, de la date et d'un identifiant court. `CopieRecue.libelle` retiré en phase 3a. | `xss.test.tsx`, `csp.spec.ts` | Corrigé |
+| 134 | Moyen | contrat | Le motif de refus était un texte libre. | Liste fermée ; attestation obligatoire pour valider. | `roni.test.tsx`, `ImageResourceTest` | Corrigé |
+| 135 | Moyen | aperçu | Une image à annotation incrustée déclarée pouvait être affichée. | 409, et la PWA ne demande pas l'aperçu. | `ImagePostgresTest.notMarkable`, `roni.test.tsx` | Corrigé |
+| 136 | Moyen | aperçu | Un texte incrusté **non déclaré** n'est pas détecté : la personne qui valide le voit à l'écran. | Attestation humaine. Pas de détection automatique en v1. | — | Écart assumé |
+| 137 | Faible | dossier | La RONI devait être analysée après l'import. | Analyse pendant l'import : un seul décodage, aucune image oubliée après un arrêt. | `ImagePostgresTest` | Écart validé |
+| 138 | Faible | référence de dossier | Qui la voit ? | Clinicien seulement, à l'import et à la lecture d'une image ; jamais dans la liste. | `ImagePostgresTest` | Validé |
+| 139 | Faible | RONI | La même personne peut importer et valider ; un refus est définitif, l'image se réimporte. | Politique de l'établissement « deuxième personne », désactivée par défaut ; refus définitif validé. | `ImagePostgresTest.secondPerson`, SQL `004`, banc | Corrigé (section 18) |
+| 140 | Faible | liste | 200 images les plus récentes, sans page suivante. | Pagination par curseur. | `ImagePostgresTest.pages`, `PageTest`, `pages.test.tsx` | Corrigé (section 18) |
+| 141 | Faible | établissement sans KEK | L'import répond 500, corps générique ; rien n'est enregistré. | 503 « service non configuré », audit, alerte. | `ImagePostgresTest.siteWithoutKey`, banc | Corrigé (section 18) |
+
+### 17.3 Contrat de la PWA
+
+`frontend/openapi/medimage.yaml`, la PWA, le mock et leurs tests ont changé ensemble : `libelle` retiré,
+`referenceDossier` ajouté, `MG` et Implicit VR ajoutés, motifs de refus fermés, attestation, 408 à l'import, 409 et 503
+à l'aperçu, 404 et 503 au masque.
+
+### 17.4 Mesure de la charge
+
+Banc local, WildFly 42 en conteneur, images de 6 000 × 6 000 pixels (72 Mo, la taille maximale), une connexion par appel :
+cinq envois et quatre rendus en même temps, trois fois de suite.
+
+| Tas maximal | Import seul | Envois simultanés | Pic de l'ancienne génération | Mémoire épuisée |
+|---|---|---|---|---|
+| 2 560 Mio (réglage livré) | 1,9 s | 3 acceptés en 3,2 s au plus, 2 refusés en 503 | 1 878 Mio | non |
+| 2 000 Mio | 2,0 s | idem | 1 824 Mio | non |
+| 1 500 Mio | 1,9 s | idem | 1 370 Mio | non |
+
+Le réglage livré garde donc environ 1 Go pour les traitements de la phase 3, à mesurer alors. Une VM de prod plus lente
+donnera d'autres durées.
+
+### 17.5 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 593 (560 avant ; 1 sauté, même raison), iam 206 |
+| Tests du stockage et du magasin des KEK sous Linux (conteneur, compte sans privilège) | succès : 20 tests, 0 sauté |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 28 (20 avant), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 116 et 71 contrôles ; 8 migrations, aucune modifiée |
+| `frontend/` : `lint`, `typecheck`, Vitest | succès : 142 tests (141 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 17 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 9 scénarios (6 avant) ; charge à taille maximale ; KEK exportée et restaurée |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck (38 scripts), actionlint, gitleaks (fichiers modifiés) | 0 alerte |
+| CI GitHub, Chromium sous Linux, `prepare-api.sh` et réglages sur le vrai serveur | **non lancés** |
+
+## 18. Endpoints métier (`feat/endpoints-metier`), phase 3a : émission et réception, constats 142 à 159
+
+Quatre décisions sur la phase 2, puis émission clinique et réception entre deux établissements. Détail :
+`middleware/api/docs/emission.md`. Migration nouvelle : V9. Le serveur de prod n'a pas été touché. Ni commit ni push.
+
+### 18.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Validation par une deuxième personne, au choix de l'établissement | `tenant_policy.second_person_required`, règle de la base et 409 typé, commande `second-person` | `ImagePostgresTest.secondPerson` (activée et désactivée), SQL `004`, `roni.test.tsx`, banc |
+| Établissement sans KEK : refus explicite | `ServiceNotConfiguredException`, 503 typé, `SERVICE_NOT_CONFIGURED`, alerte | `ImagePostgresTest.siteWithoutKey`, `EmissionPostgresTest.notConfigured`, `ImageResourceTest.notConfigured`, banc |
+| Pagination par curseur (images et copies reçues) | `Page`, `{images, suivant}`, `{copies, suivant}` | `PageTest`, `ImagePostgresTest.pages`, `pages.test.tsx`, `contract.test.ts` |
+| CU03, SEC-M03 : copie marquée, relue avant dépôt | `EmissionService`, `CopyMaker` | `CopyMakerTest`, `EmissionPostgresTest`, banc |
+| Dépôt chiffré sous la KEK du destinataire, atomique | `DepositKeyProvider`, `deposit_targets()`, `deposit_reception()` (V9) | `EmissionPostgresTest`, SQL `004`, banc |
+| SEC-D08 : mode dégradé jamais silencieux | alerte écrite par la base avec le dépôt ; un marquage en échec annule | `EmissionPostgresTest`, SQL `004`, `emission.test.tsx`, banc |
+| SEC-D05 : 64 destinataires par image | déclencheur `emission_check_recipients`, 409 typé | `EmissionPostgresTest.recipientLimit`, SQL `004` |
+| SEC03, CU15 : destinataire seulement, lecture journalisée | `ReceptionService`, `COPY_VIEWED`, `COPY_DOWNLOADED` | `EmissionPostgresTest`, `AccessMatrixTest`, banc |
+| SEC05 : fichier altéré | empreinte à chaque lecture, `ORIGINAL_HASH_MISMATCH`, alerte A6 | `ImagePostgresTest`, `EmissionPostgresTest` |
+
+### 18.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 142 | Élevé | V8, dépôt | La réception reprenait le fichier et le kid de l'émetteur : le destinataire n'aurait pas pu la déchiffrer sans la KEK d'un autre établissement. | V9 : fichier distinct, chiffré avec la KEK active du destinataire ; la base refuse tout autre kid. | SQL `004`, banc | Corrigé |
+| 143 | Moyen | mode dégradé | Une alerte écrite après l'émission pouvait manquer si le serveur s'arrêtait entre les deux. | Événement et alerte dans la transaction du dépôt. | SQL `004` | Corrigé |
+| 144 | Moyen | WildFly, HTTP/2 | La fenêtre agrandie ne règle rien. | Mesures en 18.3 ; HTTP/1.1 gardé. | banc | Tranché |
+| 145 | Moyen | mode dégradé | Une image à annotation incrustée déclarée peut sortir non marquée, si l'établissement l'a permis : un nom peut être lisible dans les pixels. | Émission refusée par défaut ; politique à part et motif fermé pour l'autoriser. Aperçu refusé au destinataire ; interdit en recherche. | `EmissionPostgresTest` | Corrigé (section 19) |
+| 146 | Faible | audit | Aucun type pour une consultation de copie ni pour un service non configuré. | `COPY_VIEWED` et `SERVICE_NOT_CONFIGURED`, ajoutés par V9. Les entrées existantes ne changent pas. | `AuditSchemaSyncTest` | Corrigé |
+| 147 | Faible | contrat | Le téléchargement ne prévoyait ni saturation ni conflit. | 409 et 503 ajoutés à l'aperçu et à la copie ; motifs d'annulation en liste fermée ; `degradee` toujours présent. | `contract.test.ts` | Corrigé |
+| 148 | Faible | suivi | Une émission en cours lors d'un arrêt du serveur n'est pas reprise. | Dite annulée après 5 min ; rien n'a été déposé. À redemander. | `EmissionPostgresTest` | Écart assumé |
+| 149 | Faible | stockage | Un arrêt brutal entre l'écriture des fichiers et la transaction laisse deux fichiers chiffrés sans ligne. | Contrôle quotidien, phase 4b. | — | Ouvert |
+| 150 | Faible | relation fermée | Une copie déjà reçue reste lisible après la fermeture de la relation d'échange. | Rappel d'une copie impossible une fois téléchargée ; documenté. Fermeture journalisée. | `EmissionPostgresTest` | Accepté (section 19) |
+| 151 | Faible | politique dégradée | L'établissement destinataire ne peut pas refuser les copies non marquées ; seul l'émetteur décide. | Politique « refuser les copies non marquées », vérifiée par la fonction de dépôt. | `EmissionPostgresTest` | Corrigé (section 19) |
+| 152 | Moyen | validité des clés | W date une émission à la seconde entière, la clé débutait à la microseconde : une émission faite dans la seconde de création de la clé était annulée. | Début de validité à la seconde entière. | `ApiAdminPostgresTest.keyRotation` | Corrigé |
+| 153 | Faible | banc | Le test du message générique lisait l'écran parfois avant l'arrivée de la liste des établissements. | Il attend l'écran complet ; l'assertion compare les textes. | banc | Corrigé |
+| 154 | Moyen | archive des KEK | Alerte CodeQL (calcul sur une donnée non fiable). Les paramètres Argon2id lus dans le fichier pouvaient demander jusqu'à 1 Gio et 10 passes avant toute authentification ; 65 536 KEK auraient écrit un compteur à 0 ; le fichier pouvait grandir entre la mesure de sa taille et sa lecture. | Longueur, version, puis chaque nombre borné avant tout calcul ; paramètres égaux à ceux que la version écrit ; 65 535 KEK au plus ; `addExact` et `multiplyExact` ; lecture bornée ; un seul message de refus. | `KekArchiveTest` (archives forgées), `ApiAdminPostgresTest.exportAndRestore` | Corrigé |
+| 155 | Moyen | charge W | La date de W, lue avant la signature, n'était pas bornée : une valeur hors de l'intervalle de Java levait une exception non prévue dans `verifyWatermark`. | Date entre 1970 et 9999, sinon « preuve absente ». | `WatermarkMessagesTest.dateHorsPlage`, `WatermarkServiceTest.dateDeWHorsDeLIntervalleRefuseeSansException` | Corrigé |
+| 156 | Faible | fichiers chiffrés, ancrages | Un fichier remplacé sur le disque était lu en entier, quelle que soit sa taille. | Taille bornée avant l'allocation (80 Mio en clair) ; ancrage : 123 octets lus au plus. | `EncryptedFileStoreTest.boundedSize`, `AnchorTest` | Corrigé |
+| 157 | Info | autres lecteurs binaires | Jeton S (64 octets), W (208), ancrage (122), curseur de page (24), secret TOTP : taille fixe, vérifiée avant la lecture. DICOM : tailles et dimensions bornées avant l'allocation. Jetons PASETO et jeu de clés : longueur plafonnée. | Calculs restants de `CopyMaker`, `DicomWriter`, `PreviewRenderer` et `AesGcm` rendus exacts, par prudence : leurs entrées étaient déjà bornées. | tests existants | Vérifié |
+| 158 | Moyen | banc | Alerte CodeQL (validation du certificat désactivée) : `rejectUnauthorized: false` dans les appels directs, et `ignoreHTTPSErrors: true` dans le navigateur. | Validation active. Node : `NODE_EXTRA_CA_CERTS`, nom compris. Navigateur : confiance à la seule clé publique du certificat de dev ; nom et dates contrôlés par Node avant le premier scénario. Rien d'installé sur le poste. | `certificat-iam.spec.ts` : autre certificat ou autre nom, refus | Corrigé |
+| 159 | Info | tout le dépôt | Recherche des validations TLS désactivées (frontend, scripts, Java, workflows) : aucune autre. | `LoadBench` : magasin de confiance ; `deploy.sh` : `--cacert` ; vérifications de production : `-verify_return_error`. | — | Vérifié |
+
+### 18.3 HTTP/2 : mesures
+
+Même envoi de 72 Mo (image synthétique), banc local, WildFly 42 en conteneur.
+
+| Réglage de l'écouteur HTTPS | Un envoi, client direct | Trois envois ensemble, client direct | Depuis le navigateur |
+|---|---|---|---|
+| HTTP/2 par défaut (fenêtre 65 535 octets, trame 16 Kio) | 4,4 à 5,4 s | 2 sur 3 coupés, le troisième en 12,3 à 14,6 s | plus de 20 s, délai dépassé |
+| `http2-initial-window-size` 4 Mio | bloqué (plus de 20 s) | bloqué | bloqué |
+| `http2-initial-window-size` 16 Mio | bloqué | bloqué | bloqué |
+| 16 Mio et `http2-max-frame-size` 1 Mio | bloqué | bloqué | bloqué |
+| **HTTP/1.1** | **2,0 s** | **7,1 à 7,2 s** | **aucun échec** |
+
+Cause : en HTTP/2, la connexion a sa propre fenêtre, de 65 535 octets au départ quel que soit le réglage. Undertow
+n'agrandit que la fenêtre de chaque flux. Avec 4 ou 16 Mio, le client voit celle de la connexion tomber à 0 et ne plus se
+rouvrir : l'envoi s'arrête. Aucun attribut de l'écouteur ne change la fenêtre de la connexion. HTTP/2 reste
+donc désactivé. À remesurer à chaque montée de version de WildFly.
+
+### 18.4 Mesure de la charge
+
+Pire cas joué par le banc : quatre émissions demandées ensemble (deux calculées à la fois), trois envois et deux aperçus,
+images de 6 000 × 6 000 pixels (72 Mo).
+
+| Tas maximal | Quatre émissions finies en | Pic de l'ancienne génération | Mémoire épuisée |
+|---|---|---|---|
+| 2 560 Mio (réglage livré) | 9,2 s | 2 520 Mio | non |
+| 2 000 Mio | 9,1 s | 1 988 Mio | non |
+
+Le pic suit la taille du tas : il compte aussi des objets morts, pas encore ramassés. La même charge passe avec 2 000 Mio,
+donc le réglage livré garde au moins 560 Mio. **Non mesuré** : la même charge avec deux téléchargements en plus, et une VM de
+prod plus lente.
+
+### 18.5 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 615 (593 avant ; 1 sauté, même raison), iam 206 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 48 (28 avant), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 134 (116 avant) et 71 contrôles ; 9 migrations, V1 à V8 inchangées |
+| `frontend/` : `lint`, `typecheck`, Vitest, deux builds | succès : 150 tests (142 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 17 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 18 scénarios (9 avant), dont émission et réception entre deux établissements, et refus d'un autre certificat ; pic du tas 2 515 Mio sur 2 560 |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck (39 scripts), actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
+| CI GitHub, Chromium sous Linux, `prepare-api.sh` et réglages sur le vrai serveur | **non lancés** |
+
+
+## 19. Endpoints métier (`feat/endpoints-metier`), phase 3b : recherche, vérification, extraction, analyse, constats 160 à 174
+
+Quatre décisions sur la phase 3a, puis export de recherche, vérification, extraction du lien et analyse d'une fuite. Détail :
+`middleware/api/docs/emission.md` et `controle-copies.md`. Migration nouvelle : V10. Le serveur de prod n'a pas été touché. Ni
+commit ni push.
+
+### 19.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Texte incrusté : refus par défaut ; politique et motif fermé pour l'autoriser | `burned_in_emission_allowed`, `emission.unmarked_reason`, règle de la base, commande `burned-in` | `EmissionPostgresTest` (refusé, autorisé, retiré), SQL `005`, `emission.test.tsx`, Playwright P3 |
+| Le destinataire peut refuser les copies non marquées | `reject_unmarked_copies`, `deposit_reception()`, `COPY_REFUSED` dans les deux chaînes, commande `unmarked-copies` | `EmissionPostgresTest.refusedByRecipient`, SQL `005`, `emission.test.tsx` |
+| Fermeture d'une relation journalisée ; copie reçue lisible | déclencheur `tenant_exchange_closed`, `EXCHANGE_CLOSED` | `EmissionPostgresTest`, SQL `005` |
+| Pic du tas sous 75 % | copie chiffrée au fil de l'écriture, places de calcul partagées, recherche du masque sans copie ; seuil contrôlé par le banc | `CopyMakerTest`, `EncryptedFileStoreTest`, `ProcessingQueueTest`, `RoniDetectorTest`, banc |
+| CU04, RM02, RM05, RM08, SEC-D06 : export de recherche | `EmissionService`, `ResearchHeader` (`MIT-RECH-v1`, remplacé en section 20 par `MIT-RECH-v2`), habilitation, protocole | `ResearchExportPostgresTest`, `ResearchHeaderTest`, `export.test.tsx`, banc |
+| CU06 : vérification, clé révoquée | `CopyCheckService.verify`, `emission_registry_lookup()` | `CopyCheckPostgresTest`, `CopyCheckServiceTest`, SQL `005`, banc |
+| CU05, CUS05 : extraction du lien, refus identiques, alerte A3 | `CopyCheckService.extract` | `CopyCheckPostgresTest.link`, `noLink`, `researchLink`, banc |
+| CU08, RM09, SEC-D04 : personne n'est cité sous le seuil | `CopyCheckService.analyze`, déclencheur `analysis_accusation_check_insert` | `CopyCheckPostgresTest.leak`, `nobodyAccused`, SQL `005`, `analysis.test.tsx`, banc |
+
+### 19.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 160 | Élevé | mode dégradé | L'annotation déclarée par le fichier n'est pas le seul cas : une image refusée par une personne pour `texte_incruste` pouvait aussi sortir sans marque. | Les deux cas suivent la même règle. | `EmissionPostgresTest` | Corrigé |
+| 161 | Moyen | mémoire | Une émission gardait trois images et deux tampons chiffrés. | Deux images au plus, chiffrement au fil de l'écriture. | `CopyMakerTest`, banc | Corrigé |
+| 162 | Moyen | contrat | `/analyses` ne disait pas à quelle image comparer la copie. | `imageId` obligatoire. L'écran demande l'identifiant technique : le responsable sécurité n'a pas accès aux images. | `analysis.test.tsx`, banc | Corrigé |
+| 163 | Moyen | analyse | Une partition F prise à une autre copie aurait fait citer un destinataire innocent. | Si W, encore valide, désigne quelqu'un d'autre : `incertain`, aucun nom. | `CopyCheckPostgresTest.nobodyAccused` | Corrigé |
+| 164 | Moyen | analyse | Après un changement de clé, une comparaison par kid multipliait les chances d'accuser à tort. | Un seul seuil, calculé sur le total des comparaisons. | `CopyCheckPostgresTest.leak` | Corrigé |
+| 165 | Moyen | vérification | Une preuve valide recopiée sous l'identifiant d'une autre copie passait la seule cryptographie. | Émission, clé et empreinte de W comparées au registre. | `CopyCheckPostgresTest.otherIdentifier` | Corrigé |
+| 166 | Faible | contrat | Verdict et rapport « en cours », puis suivi. | Calcul fait pendant l'envoi : le 202 porte le résultat. Le suivi reste. 400, 408, 415 et 503 « non configuré » ajoutés. | `AccessMatrixTest`, `contract.test.ts` | Corrigé |
+| 167 | Faible | en-tête de recherche | Attributs codés gardés sans contrôle de leur valeur ; aucune conformité PS3.15 revendiquée. | Liste d'autorisation stricte, valeurs contrôlées (section 20, constat 178). | `ResearchHeaderTest` | Corrigé |
+| 168 | Faible | analyse | Bornes de confiance (1,25 et 2 fois le seuil) choisies ici : le dossier n'en donne pas. | Affichage seulement, mention « indicatif » dans la PWA, le contrat et la doc. | `CopyCheckServiceTest`, `analysis.test.tsx` | Validé |
+| 169 | Faible | aperçu | Une image refusée par une personne pour `texte_incruste` garde son aperçu dans son établissement. | Il faut voir l'image pour juger ; l'annotation déclarée, elle, bloque l'aperçu. | — | À valider |
+| 170 | Info | outils Java | Sans borne, un outil d'administration pouvait prendre le quart de la VM. | `-Xmx512m`. | banc (migrations) | Corrigé |
+| 171 | Info | journal | Le responsable sécurité trouvera l'identifiant d'une image au journal, servi en phase 4b. | D'ici là, il est affiché sur la page de l'image (clinicien, spécialiste). | `analysis.test.tsx` | Phase 4b |
+| 172 | Élevé | `persistence.xml` d'api | Les trois tables de V10 manquaient dans la configuration déployée : vérification et analyse répondaient 500 sur le vrai serveur. Les tests Java ouvrent la base sans ce fichier. | Tables ajoutées. | `ApiPersistenceXmlTest`, banc | Corrigé |
+| 173 | Moyen | contrôle des copies | Trois vérifications pouvaient calculer en plus de deux émissions. | Deux places de calcul pour tous ; 30 s d'attente au plus, puis 503 avec `Retry-After`. | `ProcessingQueueTest`, banc | Corrigé |
+| 174 | Moyen | recherche du masque | Tous les masques possibles gardés ensemble : jusqu'à 650 Mio pour une copie de 36 millions de pixels au pire cas. | Un masque à la fois, tampons réutilisés. | `RoniDetectorTest` (mêmes masques, allocation bornée) | Corrigé |
+
+### 19.3 Suites données aux constats 145, 150 et 151
+
+145 : émission refusée par défaut (décision 1). 150 : accepté, documenté, fermeture journalisée (décision 3). 151 : politique
+ajoutée chez le destinataire (décision 2).
+
+### 19.4 Mesures mémoire, avant et après
+
+Banc réel, tas de 2 560 Mio, images de 6 000 × 6 000 pixels (72 Mo). Limite fixée : 75 %, soit 1 920 Mio. « Phase 3a » : quatre
+émissions, trois envois et deux aperçus ensemble. « Complet » : le même scénario, plus trois analyses puis trois vérifications
+ensemble.
+
+| État du code | Scénario | Pic de l'ancienne génération | Quatre émissions finies en | Mémoire résidente de WildFly |
+|---|---|---|---|---|
+| Avant | phase 3a | 2 515 Mio (98 %) | 6,9 s | non mesurée |
+| Émission allégée | phase 3a | 1 740 Mio (68 %) | 7,0 s | 2 478 Mio |
+| Émission allégée | complet | 1 847 Mio (72 %) | 7,1 s | 2 397 Mio |
+| Places de calcul partagées | complet | **1 931 Mio (75,4 %) : banc en échec** | 8,9 s | 2 769 Mio |
+| Vérification allégée (code livré), passage 1 | complet | **1 492 Mio (58 %)** | 6,2 s | 2 668 Mio |
+| Vérification allégée (code livré), passage 2 | complet | **1 753 Mio (68 %)** | 6,5 s | 2 916 Mio |
+
+- **Émission** : deux images en mémoire au lieu de trois, chiffrement au fil de l'écriture.
+- **Concurrence** : deux calculs lourds à la fois, émissions et contrôles de copies ensemble. Seule, cette mesure ne suffit pas.
+- **Vérification** : la recherche du masque fait jusqu'à 288 essais. Elle recréait ses tableaux à chaque essai : 1 680 Mio alloués
+  pour une image de 36 millions de pixels, 48 Mio maintenant. Masques comparés à ceux de l'ancien code : identiques.
+
+Le pic compte aussi des objets morts, pas encore ramassés : il change d'un passage à l'autre (261 Mio d'écart ici, même code).
+Deux passages seulement ont été faits sur le code livré. Avec un journal du ramasse-miettes, il restait environ 630 Mio
+utiles après chaque nettoyage, avant l'allègement de la vérification.
+
+Essayé et écarté : ramassage déclenché plus tôt (`InitiatingHeapOccupancyPercent=30`), 1 810 Mio, gain dans la marge de
+variation. Partage de la VM avec PostgreSQL et le système : `docs/mise-en-production.md`, « Mémoire d'une VM de 8 Go ».
+**Non mesuré** : une vraie VM de 8 Go, une grande base, deux téléchargements en plus de la charge.
+
+### 19.5 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` (modules en parallèle, `-T 3`) | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 649 (615 avant ; 1 sauté, même raison), iam 206 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 71 (48 avant), iam 38, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 173 (134 avant) et 71 contrôles ; 10 migrations, V1 à V9 inchangées |
+| `frontend/` : `lint`, Vitest, deux builds (avec `tsc`) | succès : 155 tests (150 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 18 tests (17 avant) |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès, deux fois sur le code livré : 23 scénarios (18 avant) |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck (38 scripts), actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
+| CI GitHub, Chromium sous Linux, réglages sur le vrai serveur | **non lancés** |
+
+### 19.6 Tests de la PWA instables en CI, constats 175 à 177
+
+Échec en CI sur `4601c67`, étape « Tests unitaires » : `roni.test.tsx`, « annotation incrustée déclarée ». Reproduit sur le poste :
+5 échecs sur 12. Ni l'heure ni le fuseau ne sont en cause. Le test précédent finissait pendant le chargement de son aperçu ; le
+401 arrivait après la connexion du test suivant et fermait sa session.
+
+| # | Gravité | Où | Constat | Correction | Test | État |
+|---|---|---|---|---|---|---|
+| 175 | Moyen | `api/client.ts` | Un 401 reçu pour un ancien jeton fermait la session en cours, même renouvelée. | Seul le refus du jeton courant ferme la session. L'appel échoue dans les deux cas. | `auth.test.ts` | Corrigé |
+| 176 | Faible | `PreviewImage.tsx` | Écran quitté pendant le chargement : l'URL `blob:` de l'aperçu restait jusqu'à la déconnexion, et le masque était encore demandé. | URL révoquée dès l'arrivée de l'image, masque non demandé. | `roni.test.tsx` | Corrigé |
+| 177 | Info | `tests/setup.ts` | Des requêtes passaient d'un test au suivant ; attente d'un élément limitée à 1 s. | Fin des requêtes attendue avant le test suivant ; attente de 5 s. Vérifications inchangées. | suite entière, ordre aléatoire | Corrigé |
+
+## 20. Endpoints métier (`feat/endpoints-metier`), export de recherche revu et phase 4a : comptes, constats 178 à 191
+
+Livré : export de recherche en liste stricte, réponse 202 précisée, confiance « indicatif », comptes sur l'hôte iam avec code d'activation
+à usage unique, migration V11, écrans Administration et Activation. Ni commit ni push.
+
+### 20.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| SEC-D06 : rien d'autre que la lecture de l'image ne sort | `ResearchHeader` (`MIT-RECH-v2`), relecture du fichier produit | `ResearchHeaderTest` (fichiers piégés), `ResearchExportPostgresTest`, banc |
+| CU09 : comptes créés sans mot de passe donné | `AccountService`, `ActivationCode`, table `account_activation` | `AccountResourceTest`, `ActivationCodeTest`, SQL `004`, `admin.test.tsx`, Playwright P6, banc |
+| Activation par le titulaire, usage unique, 24 h | `ActivationService`, `/activation/debut`, `/activation/fin` | `ActivationResourceTest`, `PostgresRepositoriesTest.activationIsSingleUseUnderConcurrency`, `activation.test.tsx`, banc |
+| SEC02 : ré-authentification, second facteur réinitialisé | `@RequireRecentAuth`, `sessions_from`, mot de passe actuel exigé | `AccountResourceTest`, `ActivationResourceTest`, banc |
+| SEC03, SEC10 : rôle interdit, séparation des rôles | `AdminOnlyFilter` (404 et audit), règle `account_admin_exclusive` | `AccountResourceTest`, SQL `004`, `AccountContractTest`, banc |
+| WildFly sans `iam_admin` | rôle `iam_account_manager` (V11) | `DatabaseRolesTest`, `PostgresRepositoriesTest`, SQL `004` |
+
+### 20.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 178 | Élevé | export de recherche | Des attributs gardés n'avaient pas de contrôle de valeur : un nom pouvait sortir dans un champ inattendu. | Liste d'autorisation, valeurs contrôlées, export annulé au moindre écart. | `ResearchHeaderTest` | Corrigé |
+| 179 | Info | `dicom.md` | Options PS3.15. | Aucune option appliquée, aucune conformité revendiquée : écrit tel quel. | — | Documenté |
+| 180 | Moyen | contrat des comptes | L'ancien contrat plaçait les comptes sur api et ne disait pas comment la personne obtenait son mot de passe. | Hôte iam, code d'activation, sept opérations comparées au code. | `AccountContractTest`, `AccessMatrixTest`, `contract.test.ts` | Corrigé |
+| 181 | Moyen | rôles | La PWA n'interdisait que certains cumuls avec l'administrateur. | Administrateur exclusif de tout autre rôle, plus strict que SEC10 : PWA, service, outil et base. V11 échoue si un compte existant cumule. | SQL `004`, `CreateAccountTest`, `admin.test.tsx` | À valider |
+| 182 | Moyen | code d'activation | L'administrateur connaît le code : il pourrait activer lui-même un compte neuf. | Audité ; le titulaire voit son code refusé. Second facteur réinitialisé : mot de passe actuel exigé. Alerte « même origine » depuis (constat 195). | `ActivationResourceTest` | Risque résiduel réduit |
+| 183 | Faible | sessions | Après désactivation ou réinitialisation, un jeton d'accès déjà émis reste valable 5 minutes au plus. | Rafraîchissement refusé tout de suite (`sessions_from`) ; puis refus immédiat du jeton (constat 194). | `ActivationResourceTest`, banc | Corrigé (V12) |
+| 184 | Faible | mot de passe oublié | Aucune procédure. | Nouveau code pour le même compte (constat 196). | `ActivationResourceTest`, banc | Corrigé (V12) |
+| 185 | Info | second facteur | Un pas TOTP ne sert qu'une fois, même après un changement de secret : un refus 422 est possible pendant 30 s. | Anti-rejeu voulu ; message « attendez le code suivant ». | `ActivationResourceTest` | Accepté |
+| 186 | Info | écran d'activation | Pas de QR code. | Ajouté ensuite (constat 197) ; clé à copier gardée. | `activation.test.tsx` | Corrigé |
+| 187 | Info | écran Administration | L'écran disait que le responsable sécurité était notifié. Rien ne l'envoyait. | Texte retiré ; alerte prévue en phase 4b. | — | Phase 4b |
+| 188 | Info | tests de droits | Un test affirmait que la connexion d'iam ne peut pas désactiver un compte. Elle le peut maintenant, par le rôle dédié. | Assertion remplacée : refus vérifiés pour `iam_app` seul, et pour identifiant, unité, suppression et mot de passe. | `PostgresRepositoriesTest` | À relire |
+| 189 | Élevé | comptes, vrai serveur | `GET /admin/comptes` répondait 503 : WildFly impose des requêtes strictement conformes à Jakarta Persistence et refusait une fonction. Les tests Java n'avaient pas ce réglage. | Réglage déclaré dans les `persistence.xml` d'api et d'iam, dans les tests et dans les outils ; requête corrigée. | `PostgresRepositoriesTest`, `PersistenceXmlTest`, banc | Corrigé |
+| 190 | Moyen | journal d'iam | Un 503 des comptes ne laissait aucune trace. | Types d'exception, endroit et code SQL au journal, jamais les messages. Les autres points d'accès d'iam restent muets. | `FailureOriginTest` | Corrigé en partie |
+| 191 | Info | rafraîchissement | Après une désactivation, la PWA représente son ancien cookie : le journal note `REFRESH_REUSE`, comme pour un vol. | Comportement antérieur, sans effet sur l'accès. Traité ensuite (constat 194). | `ActivationResourceTest`, banc | Corrigé |
+
+### 20.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 266, api 656 (1 sauté, même raison), iam 236 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 71, iam 40, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 173 et 118 contrôles (71 avant) ; 11 migrations, V1 à V10 inchangées |
+| `frontend/` : `lint`, Vitest, deux builds (avec `tsc`) | succès : 177 tests (157 avant) |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 19 tests (18 avant) |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 25 scénarios (23 avant) ; pic du tas 56 % |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck, actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
+| CI GitHub, Chromium sous Linux, serveur de production | **non lancés** |
+
+`PasswordHasherTest.dummyCostsTheSame` compare deux durées. Il a échoué une fois (rapport 1,55 pour 1,5) quand les modules tournaient en
+parallèle (`-T 3`). Il passe dans la commande normale. Seuil inchangé.
+
+## 21. Endpoints métier (`feat/endpoints-metier`), corrections avant la phase 4b, constats 192 à 200
+
+Livré : comparaison des chemins du contrat sans expression construite, test de relecture DICOM corrigé, refus immédiat après une
+désactivation, mot de passe oublié, alerte « même origine », QR code, unité facultative, migration V12. Ni commit ni push.
+
+### 21.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Toute copie écrite se relit | `DicomWriter`, `DicomReader` | `DicomWriterTest.everyWrittenCopyIsReadableForEverySyntaxAndUidLength` |
+| SEC01, SEC02 : compte désactivé, requête suivante refusée | contrôle 9 d'`AccessTokenVerifier`, `TokenRevocationList.isSessionClosed`, V12 | `AccessTokenTenantTest`, `ActivationResourceTest`, `PostgresInterchangeabilityTest`, SQL `005`, banc |
+| CU09 : mot de passe oublié, même compte | `POST /admin/comptes/{compteId}/mot-de-passe`, `iam_forget_password` | `AccountResourceTest`, `ActivationResourceTest`, `PostgresRepositoriesTest`, SQL `005`, Playwright P6, banc |
+| SEC10 : code connu de l'administrateur | alerte `SAME_ORIGIN_ACTIVATION`, `account_activation.origin_ip` | `ActivationResourceTest`, `AuditAdaptersTest`, banc |
+| Enrôlement par QR code, sans réseau ni stockage | `Activation.tsx`, `qrcode.react` 4.2.0 | `activation.test.tsx`, Playwright P6 sous la CSP |
+
+### 21.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 192 | Faible | `contract.test.ts` | Une expression régulière était construite à partir d'un chemin, sans échapper la barre oblique inverse (CodeQL `js/incomplete-sanitization`). | Comparaison segment par segment, sans expression construite. | `contract.test.ts` : chemins piégés, chaque métacaractère | Corrigé |
+| 193 | Moyen | `CopyCheckPostgresTest` | Le test changeait un UID par remplacement de texte. Un UID `2.25.…` a une longueur variable : si elle changeait (2 à 3 % des tirages), les longueurs du fichier devenaient fausses, et le lecteur le refusait à raison. | Vraie réécriture DICOM dans le test. Code de production sain ; aller-retour ajouté pour chaque syntaxe et chaque longueur d'UID. | `DicomWriterTest`, `CopyCheckPostgresTest` | Corrigé |
+| 194 | Moyen | sessions | Un jeton d'accès restait valable 5 minutes au plus après une désactivation : seuls son numéro et sa famille étaient contrôlés. Et un cookie refusé était inscrit comme utilisé : représenté, il passait pour un vol. | État du compte relu à chaque requête (`disabled`, `sessions_from`). Cookie inscrit seulement s'il est échangé. | voir 21.1 | Corrigé |
+| 195 | Moyen | activation | Rien ne signalait un compte activé par l'administrateur lui-même. | Alerte si même adresse pseudonymisée ou même session ; écrite avant l'activation, sinon 503. | `ActivationResourceTest`, banc | Corrigé |
+| 196 | Moyen | mot de passe oublié | Le code seul donne le compte, par construction. | Alerte ci-dessus, audit `.pwd`, texte à l'écran : vérifier l'identité, remise en main propre. | `ActivationResourceTest`, `admin.test.tsx` | Risque résiduel |
+| 197 | Info | `frontend/package.json` | Nouvelle bibliothèque : `qrcode.react` 4.2.0, ISC (contient QR Code Generator, MIT), sans dépendance. | Version exacte, verrouillée ; SVG dans la page. | `activation.test.tsx` | Accepté |
+| 198 | Faible | alerte « même adresse » | Fausse alerte si tout un établissement sort par une seule adresse ; rien si l'administrateur change de réseau et de navigateur. | L'activation n'est pas bloquée ; le responsable sécurité vérifie auprès de la personne. | — | À valider |
+| 199 | Faible | rôles | Un rôle retiré reste dans un jeton déjà émis, 5 minutes au plus. | Version des rôles, comparée à chaque requête (section 23, constat 209). | section 23 | Corrigé |
+| 200 | Info | déploiement | Les nouveaux WAR lisent des colonnes ouvertes par V12. Sans elle, tout jeton est refusé. | Le déploiement migre avant la bascule ; ordre écrit dans `mise-en-production.md`. | banc | Documenté |
+
+### 21.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 268, api 658 (1 sauté, même raison), iam 248 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 71, iam 43, 0 sauté |
+| SQL : `api/db/test/run.sh`, `iam/db/test/run.sh`, `flyway-empty-db.sh`, `db-window-test.sh` | succès : 173 et 153 contrôles ; 12 migrations, V1 à V11 inchangées |
+| `frontend/` : `lint`, Vitest, deux builds (avec `tsc`) | succès : 187 tests |
+| Playwright, séquence de la CI (`CI=true`, un seul worker, `PW_CHANNEL=msedge` sous Windows) | succès : 19 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 25 scénarios ; pic du tas 63 % |
+| `check-hibernate-wildfly.sh` | Hibernate et Elytron alignés sur WildFly 42.0.0.Final |
+| ShellCheck, actionlint, gitleaks (contenu de l'index simulé) | 0 alerte |
+| CI GitHub (dont CodeQL), Chromium sous Linux, serveur de production | **non lancés** |
+
+
+## 22. PR #47, alertes CodeQL et échec Playwright, constats 201 à 205
+
+Avant la version des rôles et la phase 4b. Ni commit ni push. Aucune correction suggérée par GitHub n'est reprise.
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 201 | Info | `AccountResource.listerComptes` | CodeQL `java/user-controlled-bypass`. La « méthode sensible » était `validLogin`, un contrôle du format du curseur, reconnu à son nom ; la condition était `cursor != null`. **Aucun contournement** : rôle, tenant et ré-authentification sont vérifiés avant, sans valeur du client. | Contrôle de format toujours exécuté (`validCursor`). | `AccountResourceTest.clientValuesNeverSkipAuthorization` | Corrigé |
+| 202 | Faible | `AccountResource.run` | Trouvé en suivant ce chemin : l'administrateur était relu en base après la lecture du corps et des paramètres. Un ancien administrateur, avec un jeton encore valable, recevait 400 ou 404 selon sa requête. Aucune donnée ni action ne lui était ouverte. | Relecture en premier, sans condition, puis de nouveau par l'opération, juste avant d'agir. Même refus quelle que soit la requête. | même test : il échoue sans la correction | Corrigé |
+| 203 | Faible | `AccountService.list`, `Base32`, `PasetoV4Public` | CodeQL `java/tainted-arithmetic` et `java/uncontrolled-arithmetic` (2). La taille de page était bornée par la ressource, pas par le service qui calcule. Les deux autres calculs portent sur la longueur de tableaux courts. | Service : refus hors de 1 à 100, avant le calcul. `Math.addExact` et `Math.multiplyExact` aux trois endroits. | `AccountResourceTest.pages`, `TotpTest`, tests PASETO | Corrigé |
+| 204 | Info | `PostgresRepositoriesTest` | CodeQL `java/concatenated-sql-query` : requêtes de test assemblées par concaténation. | Valeurs liées ; nom du rôle cité par le serveur (`format('%I')`, `PostgresSupport.setRole`). | `PostgresRepositoriesTest` | Corrigé |
+| 205 | Info | `e2e/p6-comptes.spec.ts` | Échec en CI. Juste après le clic, React affiche encore l'écran de connexion, qui a lui aussi un champ « Identifiant ». Le test, plus rapide en CI, le remplissait là, puis la valeur disparaissait avec l'écran. L'application n'est pas en cause. | Le test attend le titre de l'écran demandé, comme `nav()`. Aucune vérification retirée. | Course reproduite en ralentissant React : l'ancien test échoue comme en CI, le nouveau passe | Corrigé |
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows), core 268, api 658 (1 sauté, même raison), iam 249 |
+| Groupe `postgres` | succès : api 71, iam 43 |
+| SQL, `flyway-empty-db.sh`, `db-window-test.sh`, migrations immuables | succès : 173 et 153 contrôles ; V1 à V12 inchangées |
+| `frontend/` : `lint`, deux builds, Vitest, Playwright (`CI=true`, un seul worker, `PW_CHANNEL=msedge`) | succès : 187 et 19 tests ; P6 rejoué 8 fois sans second essai : 8 sur 8 |
+| Banc réel | succès : 25 scénarios ; pic du tas 61 % |
+| ShellCheck, actionlint, gitleaks, `check-hibernate-wildfly.sh` | 0 alerte |
+| CI GitHub (dont CodeQL), Chromium sous Linux | **non lancés** sur ces corrections |
+
+## 23. Curseur de pagination, version des rôles, remise du code et phase 4b, constats 206 à 221
+
+Livré : analyse unique de la pagination, noms revus, version des rôles (V13), procédure de remise du code d'activation, puis phase 4b :
+registre des clés, paramètres, journal, alertes, ancrage quotidien, contrôle quotidien des originaux (V14). Ni commit ni push.
+
+### 23.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| Curseur toujours analysé, avant toute lecture | iam : `PageRequest` ; api : `Requests.entry` | `PageRequestTest`, `AccountResourceTest.cursor`, `OversightResourceTest`, banc |
+| Rôles changés : jeton refusé à la requête suivante | V13 (`account.roles_version`, déclencheur), `AccessTokenVerifier` | `AccessTokenTenantTest`, `ActivationResourceTest.changedRolesAreRefusedAtOnce`, `PostgresRepositoriesTest.rolesVersion`, SQL iam `006`, banc |
+| Remise du code d'activation | `middleware/iam/docs/iam.md`, « Remettre un code d'activation » | procédure, sans test |
+| CU17, F13 : clés publiques, rotation, révocation | `KeyResource`, `KeyRegistryService`, `kek_reserve`, `kek_activate`, `signing_key_revoke` | `OversightResourceTest`, `OversightPostgresTest.rotation` et `.revocation`, SQL api `006`, `keys.test.tsx`, banc |
+| CU09 : paramètres de l'établissement | `ParameterResource`, `PolicyService`, `tenant_policy_set` | `OversightPostgresTest.policy`, SQL api `006`, `admin.test.tsx`, banc |
+| CU10 : journal et alertes | `JournalResource`, `AlertResource`, `JournalSearch` | `OversightPostgresTest.reading` et `.alerts`, `readonly.test.tsx`, banc |
+| SEC09 : chaîne vérifiée, ancrée chaque jour hors de la base | `JournalService`, `AnchorVolumes`, `DailyChecks`, `journal-verify` | `OversightPostgresTest` (ancrage, chaîne modifiée ou tronquée, ancrage effacé, volume en panne), `ApiAdminPostgresTest.journalVerify`, banc |
+| SEC05 : originaux relus chaque jour | `DailyChecks.originals` | `OversightPostgresTest.originals` |
+| Constat 55 : chaîne historique du tenant par défaut | `audit_chain_genesis()` (V7) | `OversightPostgresTest.legacyChain` : vérifiée et ancrée comme les autres |
+
+### 23.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 206 | Info | `AccountService.list` | CodeQL `java/user-controlled-bypass`, encore. L'analyse montre que la « méthode sensible » était `Shown.login()`, reconnue à son nom, et que les deux conditions étaient les bornes de la **taille de page**, pas le curseur. Aucun contournement : rôle, tenant et ré-authentification sont vérifiés avant. | Curseur et taille analysés en un seul endroit (`PageRequest`), toujours, avant toute requête. Absent : première page. Mal formé : 400. | `PageRequestTest`, `AccountResourceTest.cursor` | Corrigé, à confirmer par CodeQL en CI |
+| 207 | Info | noms | Des méthodes de contrôle de forme portaient un nom de contrôle de sécurité (`validLogin`, `validRoles`, `authorizeRedirect`, `currentPassword`…). | Renommées selon leur rôle. Comportement inchangé. | tests existants | Corrigé |
+| 208 | Info | déploiement | Les jetons émis avant V13 n'ont pas de version : ils sont refusés une fois. | Échec fermé voulu ; les utilisateurs rechargent la page ou se reconnectent (`mise-en-production.md`). | `AccessTokenTenantTest` | Documenté |
+| 209 | Faible | rôles | Clôture du constat 199. La base écrit la version : aucune voie ne change les rôles sans elle, et elle ne revient jamais en arrière. | Session non fermée : le rafraîchissement donne les nouveaux rôles. | voir 23.1 | Corrigé |
+| 210 | Moyen | contrat `POST /cles` | Le contrat faisait coller une clé publique et envoyer une date de révocation. Une date fournie par le client pouvait antidater une révocation, donc choisir quelles copies restent valables. | **Contrat et PWA corrigés** : aucun corps, clé tirée sur le serveur, date de la base, motif d'une liste fermée. | `OversightResourceTest`, `keys.test.tsx`, banc | Corrigé |
+| 211 | Info | contrat journal, alertes | Pagination par numéro de page : les pages glissent quand le journal grandit. | Curseur, numéro d'entrée. | `OversightPostgresTest.reading` | Corrigé |
+| 212 | Moyen | révocation | Révoquer la clé active bloque l'import et l'émission jusqu'à une nouvelle clé. | Voulu (échec fermé). Ordre des gestes écrit. | `OversightPostgresTest.revocation` | Documenté |
+| 213 | Moyen | export des KEK | Une clé créée à l'écran n'est dans aucun export tant qu'il n'est pas refait à la main. Serveur perdu entre-temps : les fichiers de cette clé sont illisibles. | Rappel à l'écran et dans la procédure. Rien ne le vérifie. | `keys.test.tsx` | Réduit : alerte quotidienne, section 24 |
+| 214 | Moyen | ancrages | Les deux volumes sont sur le même disque tant qu'un second n'est pas réglé, et la clé d'ancrage vient d'une KEK du même serveur. | Propriété `medimage.anchors.copy.path` ; empreinte de tête aussi dans le journal du serveur. | banc : deux volumes identiques | Risque résiduel |
+| 215 | Faible | ancrages | Une chaîne sans KEK (plateforme, laboratoire non déclaré) n'a pas de clé pour signer. | Vérifiée chaque jour, non ancrée. | `OversightPostgresTest` | Corrigé, section 24 |
+| 216 | Faible | ancrages | Effacer un ancrage des deux volumes ne se voyait pas. | L'ancrage est inscrit au journal ; son absence lève une alerte (`ANCHOR_MISSING`). | `OversightPostgresTest.truncatedChainOrErasedAnchors` | Corrigé |
+| 217 | Faible | `scripts/lib/tool.sh` | L'outil aurait cherché la copie des ancrages au mauvais endroit si elle était sur un autre disque : fausse anomalie. | L'emplacement est lu dans la configuration de WildFly. | ShellCheck ; **non essayé sur un serveur** | Corrigé |
+| 218 | Info | `AccessMatrixTest` | Les classes factices `MatrixStubs` ne servaient qu'en attendant les endpoints. | Remplacées par les vraies ressources ; mêmes vérifications, aucun test retiré. | `AccessMatrixTest` | Fait |
+| 219 | Info | stockage | Un arrêt brutal peut laisser un fichier chiffré sans ligne en base. `stockage.md` prévoyait de le relever ici. | Non fait : sans danger, il occupe seulement du disque. | — | Corrigé, section 24 |
+| 220 | Faible | `GET /alertes` | Qualifier une alerte (CU10) n'est toujours pas prévu : lecture seule. | Écart E7 du frontend, inchangé. | — | À valider |
+| 221 | Info | consignes | Aucune consigne détaillée pour la version des rôles ni pour la remise du code n'était disponible. | Choix faits selon le constat 199 et le constat 196 ; à relire. | — | À valider |
+
+### 23.3 Vérifications
+
+| Vérification | Résultat |
+|---|---|
+| `mvn -B -f middleware/pom.xml clean verify` | succès : db 22 (1 sauté sous Windows : droits POSIX), core 270, api 713 (1 sauté, même raison), iam 282 |
+| Groupe `postgres` (`-pl api,iam`, Testcontainers `postgres:18`) | succès : api 85, iam 44, 0 sauté |
+| SQL, `flyway-empty-db.sh`, `db-window-test.sh`, migrations immuables | succès : api 205 et iam 176 contrôles ; 14 migrations, V1 à V12 inchangées |
+| `frontend/` : `lint`, deux builds, Vitest, Playwright (`CI=true`, un seul worker, `PW_CHANNEL=msedge`) | succès : 194 et 19 tests |
+| Banc réel `scripts/ci/e2e-iam/run.sh all` | succès : 30 scénarios (25 avant) ; pic du tas 61 % ; ancrages identiques sur les deux volumes ; `journal-verify` sans anomalie |
+| ShellCheck, actionlint, gitleaks, `check-hibernate-wildfly.sh` | 0 alerte |
+| CI GitHub (dont CodeQL), Chromium sous Linux, serveur de production | **non lancés** |
+
+Au premier passage, deux scénarios nouveaux du banc ont échoué par leur propre faute : code de secours avant la première connexion (refus
+voulu), puis une attente contraire au retour à la connexion après un refus. Scénarios corrigés ; application inchangée.
+
+## 24. Ancrage de la plateforme, fichiers orphelins, date d'export et phase 5, constats 222 à 245
+
+Trois compléments à la phase 4b (V15), puis la phase 5 : comparaison du contrat de la PWA et du serveur réel, contrôle de `iss`, pilote
+PostgreSQL sans téléchargement, pic du tas sur 5 passages. Ni commit ni push.
+
+### 24.1 Exigence, implémentation, test
+
+| Exigence | Implémentation | Test |
+|---|---|---|
+| SEC09 : toute chaîne d'audit ancrée, celle de la plateforme comprise | V15 (`platform_kek`), `PlatformKeyProvider`, `ChainKeys`, `CryptoService.chainKeyPair`, `platform-key-new` | `OversightPostgresTest.platformAnchors`, `.rewrittenPlatformChain`, `.anchorOfAnotherChain`, `.missingPlatformKey` ; `KeyHierarchyTest` ; SQL api `007` ; banc |
+| Fichiers chiffrés orphelins signalés, jamais supprimés | `DailyChecks.orphans`, `EncryptedFileStore.olderThan`, `orphan_files` (V15) | `OversightPostgresTest.orphans`, `EncryptedFileStoreTest.olderThan`, SQL api `007` |
+| Clé active sans export : alerte | `kek_exported` (V15), `ApiAdminService`, `DailyChecks.exports` | `OversightPostgresTest.exportAlert`, `ApiAdminPostgresTest.exportDates` et `.exportNotDated`, SQL api `007` |
+| RFC 9207 : `iss` vérifié au retour d'iam | `completeLogin` (`frontend/src/auth/session.ts`) | `auth.test.ts` (absent, vide, faux, répété), banc |
+| Contrat de la PWA identique au serveur réel | `frontend/e2e-iam/contrat.ts`, `observation.ts`, `zz-contrat-iam.spec.ts` ; OpenAPI de WildFly sur le banc seulement | `contrat-serveur.test.ts`, banc (job `e2e-iam`) |
+| Pilote PostgreSQL sans téléchargement par le CD | `jdbc_driver`, `install_jdbc_module` (`scripts/lib/common.sh`) | banc ; essai local : jar du build, cache Maven, somme fausse, absent |
+
+### 24.2 Constats
+
+| # | Gravité | Où | Constat | Correction ou décision | Test | État |
+|---|---|---|---|---|---|---|
+| 222 | Moyen | ancrages | Clôture du 215. Une chaîne sans clé d'établissement pouvait être réécrite en entier sans trace. | KEK propre à la plateforme ; une paire d'ancrage par chaîne. | voir 24.1 | Corrigé |
+| 223 | Faible | ancrages | La clé de la plateforme est dans le même magasin que les autres : la prise du compte `deploy` donne aussi celle-ci. | Même réserve qu'au 214 : copie des ancrages hors du serveur (`medimage.anchors.copy.path`), empreinte de tête dans le journal du serveur. | — | Risque résiduel |
+| 224 | Faible | alertes | Aucun compte n'appartient à la plateforme : ses alertes ne sont dans aucun écran. | `journal-verify` montre celles des 7 derniers jours. À lancer chaque semaine. | `ApiAdminPostgresTest.journalVerify` | À valider |
+| 225 | Faible | stockage | Clôture du 219. Un orphelin peut être le seul exemplaire d'un original, si la base a été restaurée d'une sauvegarde plus ancienne. | Signalé, jamais supprimé ; avertissement dans la procédure. | `OversightPostgresTest.orphans` | Corrigé |
+| 226 | Info | export des KEK | La date dit que le fichier d'export a été écrit, pas qu'il a été mis à l'abri. | Écrit dans la procédure. | — | Documenté |
+| 227 | Moyen | PWA, retour de connexion | `iss` était envoyé par iam et ignoré par la PWA. | Une seule valeur exigée, égale à l'origine d'iam ; sinon refus, sans échange du code. | `auth.test.ts` | Corrigé |
+| 228 | Info | contrat | Les ressources rendent du JSON déjà écrit : WildFly ne peut déduire ni les codes ni les schémas des réponses. | Seconde comparaison, sur les réponses réelles des scénarios. Un code prévu au contrat et jamais rencontré n'est pas prouvé. | banc | Limite connue |
+| 229 | Info | contrat | WildFly ne sait pas qu'un paramètre lu par le code est obligatoire. | Présence comparée, pas le caractère obligatoire ; celui-ci est testé dans les ressources. | tests des ressources | Limite connue |
+| 230 | Faible | première installation | `install-wildfly.sh` lancé depuis un simple clone n'a plus le pilote. | Refus avant toute action, message explicite ; procédure mise à jour (artefact `wars`). | essai local | Documenté |
+| 231 | Faible | `update-wildfly.sh` | Il repart d'une installation neuve : `medimage.anchors.copy.path` était perdu à chaque mise à jour de WildFly. | Réglages relevés avant l'arrêt, remis, puis comparés avant la bascule et après le dernier démarrage (`WildflySettings.java`). Perte : échec, réglage nommé, retour à l'ancienne instance. | `scripts/ci/update-wildfly-test.sh` | Corrigé |
+| 232 | Élevé | `update-wildfly.sh prod` | Le magasin `medimage-db` n'est déclaré que dans `standalone.xml` : il manquait à la nouvelle instance, les sources de données n'étaient pas créées et le test de fumée de la base échouait. Une mise à jour de prod ne pouvait que revenir en arrière. | Magasin repris avant les `.cli`. | `update-wildfly-test.sh`, `reussite` | Corrigé |
+| 233 | Moyen | `update-wildfly.sh` | Une taille de tas propre au serveur (`MIT_HEAP_*` à l'installation), les ports d'essai et les lignes ajoutées à `bin/standalone.conf` revenaient aux valeurs du dépôt. | Repris de l'ancienne instance, puis comparés. | `update-wildfly-test.sh` : tas lu dans la JVM, ligne ajoutée | Corrigé |
+| 234 | Moyen | `iam-datasources-prod.cli` | Le contrôle du magasin lisait la ressource entière : `jboss-cli` affichait son mot de passe en clair, sur le terminal de `bootstrap-postgres.sh`. | Un seul attribut lu (`location`). Si une sortie de ce script a été gardée ou copiée, renouveler les mots de passe des deux comptes et le magasin. | `update-wildfly-test.sh` : aucun secret dans le journal | Corrigé ; mot de passe à renouveler sur le serveur (237) |
+| 235 | Faible | `update-wildfly.sh dev` | La confiance au certificat de dev n'était pas remise dans la nouvelle instance. | `tune_dev_trust`, comme à l'installation. | — | Corrigé, non testé |
+| 236 | Info | `update-wildfly.sh` | HTTP/2, CORS, en-têtes, HSTS, TLS et limites viennent du dépôt. Une valeur changée à la main est remplacée. | Présence contrôlée ; différence écrite dans le journal ; HTTP/2 réactivé : échec. Journalisation et comptes d'administration de WildFly : non contrôlés. | `update-wildfly-test.sh` : chaque sorte de réglage retirée est signalée | Limite connue |
+| 237 | Moyen | magasin `medimage-db` | Rien ne permettait de changer le mot de passe du magasin. | `bootstrap-postgres.sh --renew-store` : accord demandé, trois mots de passe renouvelés, même commande à relancer après un arrêt. Étape 1 bis de la mise en production. | `scripts/ci/renew-store-test.sh` | Corrigé ; à lancer sur le serveur |
+| 238 | Élevé | `bootstrap-postgres.sh`, `cli_result` | `jboss-cli` sort en code 1 pour une opération refusée : le script lisait « console sans réponse ». Sur un serveur neuf, le magasin absent n'était donc jamais créé. | La réponse JSON décide, pas le code de sortie. | `renew-store-test.sh` : création du magasin sur une instance neuve | Corrigé |
+| 239 | Moyen | `bootstrap-postgres.sh` | Arrêté entre une modification de WildFly et son rechargement, le script ne pouvait plus être relancé : il attendait 180 s l'état « prêt », puis échouait. | Rechargement en attente fait au passage suivant. | `renew-store-test.sh`, `efface` | Corrigé |
+| 240 | Moyen | job `corpus` | TCIA interrogé avant la lecture du cache : TCIA injoignable, job en échec malgré un cache complet. Un téléchargement interrompu n'était pas gardé. | Fichiers présents vérifiés d'abord, TCIA pour les manquants seulement ; cache enregistré avant les tests. | `scripts/ci/fetch-corpus-test.sh` | Corrigé |
+| 241 | Moyen | `bootstrap-postgres.sh`, rechargement de WildFly | WildFly ferme sa console en rechargeant. Sur une machine chargée, `jboss-cli` perd parfois la réponse (`CancellationException`) et sort en erreur alors que le rechargement a lieu : le script s'arrêtait, service pourtant rechargé (16 fois sur 108 avec 4 instances pour 2 processeurs ; job `renew-store` du 24/12/2026). | L'état du serveur décide, pas la réponse : `running` attendu, demande refaite si `reload-required` dure 30 s. | `renew-store-test.sh`, `perdue`, `recharge` et `sources` | Corrigé |
+| 242 | Élevé | `lib/common.sh`, `reload_wildfly` (`deploy.sh`, `install-wildfly.sh`, `update-wildfly.sh`), fin de `default-host.cli` | Même défaut que 241 : réponse perdue lue comme un échec. Un déploiement sain pouvait s'arrêter après l'installation des WAR et déclencher un retour arrière. | Une seule implémentation (`wildfly_settle`, `wildfly_reload`), aussi pour `bootstrap-postgres.sh`, `prepare-api.sh` et `rollback.sh`. La demande est confiée au serveur (`reload-required`) : `running` ne revient qu'après un vrai rechargement. Délai maximal : `MIT_WILDFLY_TIMEOUT`, 300 s. | `scripts/ci/deploy-rollback-test.sh`, `perdue` | Corrigé |
+| 243 | Élevé | `prod/rollback.sh` | Rechargement qui ne revient jamais (processus mort ou figé) : `deploy.sh` échouait bien et `rollback.sh` était lancé, mais il redéployait sur un serveur muet et échouait aussi. | WildFly contrôlé d'abord ; muet 60 s : service redémarré, puis attendu. Service en panne : échec clair, `current` inchangé, même commande à relancer. | `deploy-rollback-test.sh`, `mort` et `fige` | Corrigé |
+| 244 | Moyen | `lib/common.sh`, `stop_wildfly` (`update-wildfly.sh`, passage à systemd) | Attente fixe de 5 s ; console muette prise pour une instance arrêtée. L'autre instance pouvait démarrer sur des ports encore pris. | Fin du processus attendue ; console sourde : SIGTERM après 30 s ; délai dépassé : échec. | `deploy-rollback-test.sh`, `arret` | Corrigé |
+| 245 | Faible | `prod/rollback.sh` | Il lance le `deploy.sh` de la version précédente, avec son ancien rechargement. Au premier déploiement seulement, une réponse perdue peut encore faire échouer le retour arrière. | Aucune : la version précédente ne se modifie pas. Relancer alors son `deploy.sh prod`. | — | Limite connue |
+
+### 24.3 Pic du tas, 5 passages
+
+Banc complet, 5 fois de suite, base neuve à chaque fois, sans autre charge sur le poste. Tas maximal : 2 560 Mio. Objectif : sous 75 %,
+contrôlé à chaque passage par `check-load`.
+
+| Passage | Pic de l'ancienne génération | Part du tas | Mémoire résidente maximale de WildFly |
+|---|---|---|---|
+| 1 | 1 283 Mio | 50 % | 2 224 Mio |
+| 2 | 1 481 Mio | 57 % | 2 332 Mio |
+| 3 | 1 340 Mio | 52 % | 2 212 Mio |
+| 4 | 1 488 Mio | 58 % | 2 414 Mio |
+| 5 | 1 696 Mio | 66 % | 2 740 Mio |
+| **Maximum** | **1 696 Mio** | **66 %** | **2 740 Mio** |
+
+### 24.4 Vérifications
+
+| Suite | Résultat |
+|---|---|
+| `mvn clean verify` | db 22 (1 ignoré), core 270, api 717 (1 ignoré), iam 282 |
+| Groupe `postgres` | api 92, iam 44 |
+| SQL | api 219, iam 176 |
+| PWA | build, build des mocks, ESLint ; Vitest 210 ; Playwright 19 |
+| Banc de bout en bout | 32 sur 32, 5 passages |
+| Mots de passe de la base | `scripts/ci/renew-store-test.sh` : 7 scénarios sur 7, vrais PostgreSQL et WildFly, en conteneur ; apt, systemd et sauvegarde non joués |
+| Corpus, téléchargement | `scripts/ci/fetch-corpus-test.sh` : 7 cas sur 7, TCIA simulé |
+| Déploiement et retour arrière | `scripts/ci/deploy-rollback-test.sh` : 4 scénarios sur 4, vrai WildFly, vrais `activate.sh`, `deploy.sh` et `rollback.sh` ; migrations, test de fumée et systemd simulés |
+| Mise à jour de WildFly | `scripts/ci/update-wildfly-test.sh` : 2 scénarios sur 2, vrai WildFly, en conteneur ; systemd, GitHub et `deploy.sh` simulés |
+| Outils | ShellCheck, actionlint, gitleaks, migrations immuables, base vide (15 migrations), fenêtre de migration, version d'Hibernate |
+
+Réalisé sur un poste local. La CI n'a pas encore joué cet état.

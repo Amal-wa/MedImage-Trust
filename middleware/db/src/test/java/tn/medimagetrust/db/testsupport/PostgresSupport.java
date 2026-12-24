@@ -1,4 +1,4 @@
-package tn.medimagetrust.iam.it;
+package tn.medimagetrust.db.testsupport;
 
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateResult;
@@ -7,7 +7,6 @@ import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
-import tn.medimagetrust.common.token.Base64Url;
 import tn.medimagetrust.db.DbMigrate;
 
 import java.io.IOException;
@@ -21,6 +20,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,7 +28,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Base PostgreSQL 18 pour les tests d'intégration JDBC (groupe {@code postgres}, job « iam (PostgreSQL) »).
+ * Base PostgreSQL 18 pour les tests d'intégration JDBC d'api et d'iam (groupe {@code postgres}, job « iam (PostgreSQL) »).
+ * Classe de test du module db, partagée par son jar de tests ({@code test-jar}) : jamais dans un WAR.
  *
  * <ul>
  *   <li>Si {@code MEDIMAGE_TEST_PG_URL} est défini (URL JDBC d'un superutilisateur d'une grappe jetable), elle est
@@ -50,14 +51,14 @@ import java.util.Map;
  */
 public final class PostgresSupport implements AutoCloseable {
 
-    /** Racine du dépôt : surefire travaille dans le module iam. */
-    static final Path ROOT = Path.of("..", "..");
+    /** Racine du dépôt : surefire travaille dans le dossier du module (api ou iam). */
+    public static final Path ROOT = Path.of("..", "..");
     /** Configuration Flyway commune (tests, CI, prod). */
     static final Path FLYWAY_CONF = ROOT.resolve(DbMigrate.CONF);
     /** Liste des rôles commune (tests, prod). */
     static final Path ROLES_CONF = Path.of("..", "db", "roles.conf");
     /** Dossiers des migrations : une seule base, numéros de version uniques sur les deux dossiers. */
-    static final List<Path> MIGRATIONS = DbMigrate.MIGRATION_DIRS.stream().map(ROOT::resolve).toList();
+    public static final List<Path> MIGRATIONS = DbMigrate.MIGRATION_DIRS.stream().map(ROOT::resolve).toList();
 
     /** Rôle de test → compte de production dont il prend les appartenances ({@code aucun} : aucune). */
     private static final Map<String, String> PRODUCTION_LOGIN = Map.of(
@@ -84,7 +85,7 @@ public final class PostgresSupport implements AutoCloseable {
         byte[] r = new byte[18];
         SecureRandom random = new SecureRandom();
         random.nextBytes(r);
-        this.rolePassword = Base64Url.encode(r);
+        this.rolePassword = Base64.getUrlEncoder().withoutPadding().encodeToString(r);
         byte[] s = new byte[6];
         random.nextBytes(s);
         this.suffix = HexFormat.of().formatHex(s);
@@ -99,7 +100,8 @@ public final class PostgresSupport implements AutoCloseable {
         try (Connection c = DriverManager.getConnection(urlFor(database), adminUser, adminPassword)) {
             prepareDatabase(c, roles, owner);
         }
-        this.migration = flyway(urlFor(database), owner, rolePassword).migrate();
+        // jdbcUrl(), sans les paramètres de l'URL d'administration : sinon « ?user=postgres » migrerait en superutilisateur.
+        this.migration = flyway(jdbcUrl(), owner, rolePassword).migrate();
     }
 
     /**
@@ -140,12 +142,12 @@ public final class PostgresSupport implements AutoCloseable {
      * ({@link DbMigrate#configuration(Path)} : dossiers {@link #MIGRATIONS}, {@link #FLYWAY_CONF}), la même qu'en CI
      * et en prod.
      */
-    static Flyway flyway(String url, String user, String password) {
+    public static Flyway flyway(String url, String user, String password) {
         return DbMigrate.configuration(ROOT).dataSource(url, user, password).load();
     }
 
     /** Clés {@code flyway.*} de {@link #FLYWAY_CONF}, lues par l'outil de migration. */
-    static Map<String, String> flywayConf() {
+    public static Map<String, String> flywayConf() {
         return DbMigrate.readConf(FLYWAY_CONF);
     }
 
@@ -173,6 +175,11 @@ public final class PostgresSupport implements AutoCloseable {
         try (Statement st = c.createStatement()) {
             st.execute(sql);
         }
+    }
+
+    /** {@code SET ROLE} sur cette connexion, nom du rôle cité par le serveur. */
+    public static void setRole(Connection c, String role) throws SQLException {
+        quoted(c, "SET ROLE %I", role);
     }
 
     /**

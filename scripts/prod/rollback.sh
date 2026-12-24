@@ -6,10 +6,12 @@
 #
 # 1. si « current » ne désigne pas <sha>, la bascule n'a pas eu lieu : rien à annuler (sortie 0, la version active
 #    n'a pas changé) ;
-# 2. sinon, « current » ← « previous » (version active avant la bascule) ; <sha> reste dans releases/ et est marquée
-#    FAILED (le déploiement raté reste visible) ;
-# 3. deploy.sh prod de la version précédente, avec ses propres scripts et WAR : redéploiement et test de fumée.
-# Échec fermé : sans version précédente, ou si son test de fumée échoue aussi, arrêt en erreur (intervention manuelle).
+# 2. sinon, <sha> reste dans releases/ et est marquée FAILED (le déploiement raté reste visible). WildFly doit répondre :
+#    s'il n'est pas prêt en 60 s (rechargement raté, processus mort ou figé), son service est redémarré, puis attendu ;
+# 3. « current » ← « previous » (version active avant la bascule) ;
+# 4. deploy.sh prod de la version précédente, avec ses propres scripts et WAR : redéploiement et test de fumée.
+# Échec fermé : sans version précédente, si WildFly ne revient pas (relancer alors la même commande une fois le service
+# réparé), ou si le test de fumée échoue aussi, arrêt en erreur (intervention manuelle).
 # La dernière ligne de la sortie standard est l'identifiant de la version active.
 set -euo pipefail
 
@@ -25,6 +27,18 @@ check_env prod
 RELEASES="${MIT_BASE}/releases"
 CURRENT="${MIT_BASE}/current"
 PREVIOUS="${MIT_BASE}/previous"
+
+# WildFly en service avant le redéploiement : la version en échec a pu le laisser arrêté, figé ou en cours de rechargement.
+ensure_wildfly() {
+    local home="${MIT_BASE}/wildfly"
+    if ( wait_running "$home" 60 ); then
+        return 0
+    fi
+    log "WildFly ne répond pas : redémarrage de ${MIT_SERVICE}"
+    sudo -n /usr/bin/systemctl restart "$MIT_SERVICE" \
+        || die "retour arrière : redémarrage de ${MIT_SERVICE} en échec ; intervention manuelle"
+    ( wait_running "$home" ) || die "retour arrière : WildFly ne revient pas après son redémarrage ; intervention manuelle"
+}
 
 main() {
     local active prev prev_sha
@@ -42,6 +56,7 @@ main() {
     [[ "$prev" != "$active" ]] || die "la version précédente est la version en échec : retour arrière impossible"
 
     [[ -f "${active}/FAILED" ]] || printf 'échec=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "${active}/FAILED"
+    ensure_wildfly
     ln -sfn "$prev" "${CURRENT}.new"
     mv -Tf "${CURRENT}.new" "$CURRENT"
     log "retour arrière : version active ${prev_sha} (au lieu de ${FAILED_SHA}, marquée FAILED)"

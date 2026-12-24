@@ -50,6 +50,21 @@ class WatermarkMessagesTest {
                 WatermarkFormatException.Code.VERSION_NON_SUPPORTEE);
     }
 
+    /** Octets non authentifiés : sans borne, la date lèverait une DateTimeException non prévue par l'appelant. */
+    @Test
+    void dateHorsPlage() {
+        byte[] brut = new byte[WatermarkPayload.TOTAL_SIZE];
+        brut[0] = WatermarkPayload.VERSION_1;
+        brut[31] = FlowType.CLINICAL.code();
+        for (long date : new long[] {Long.MIN_VALUE, -1, WatermarkPayload.MAX_EPOCH_SECOND + 1, Long.MAX_VALUE}) {
+            java.nio.ByteBuffer.wrap(brut).putLong(23, date);
+            verifierSansValeur(assertThrows(WatermarkFormatException.class, () -> WatermarkPayload.fromBytes(brut)),
+                    WatermarkFormatException.Code.DATE_HORS_PLAGE);
+        }
+        java.nio.ByteBuffer.wrap(brut).putLong(23, WatermarkPayload.MAX_EPOCH_SECOND);
+        WatermarkPayload.fromBytes(brut);
+    }
+
     @Test
     void kidHorsPlage() {
         verifierSansValeur(assertThrows(WatermarkFormatException.class, () ->

@@ -9,7 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.data.IamPersistence;
-import tn.medimagetrust.iam.it.PostgresSupport;
+import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.iam.mfa.TotpSecretCipher;
 import tn.medimagetrust.iam.password.PasswordHasher;
 import tn.medimagetrust.iam.password.PasswordPolicy;
@@ -88,6 +88,15 @@ class CreateAccountTest {
 
     private Optional<CreateAccount.Created> create(IamStore s, CreateAccount.Options o) {
         return CreateAccount.create(s, o, phc, cipher, hasher, random, out);
+    }
+
+    @Test
+    @DisplayName("Administrateur avec un autre rôle : refusé avec la raison (SEC10)")
+    void administratorHasNoOtherRole() {
+        String[] a = args("--tenant", UUID.randomUUID().toString());
+        a[java.util.Arrays.asList(a).indexOf(Roles.ADMINISTRATEUR)] = Roles.ADMINISTRATEUR + "," + Roles.CLINICIEN;
+        assertTrue(CreateAccount.options(a).isEmpty());
+        assertTrue(CreateAccount.problems(a).stream().anyMatch(p -> p.contains("un administrateur n'a aucun autre rôle")));
     }
 
     @Test

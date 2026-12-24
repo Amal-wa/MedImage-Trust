@@ -16,6 +16,8 @@ public enum ProblemKind {
     ANCHOR_UNKNOWN_KEY,
     /** Signature d'ancrage invalide. */
     ANCHOR_SIGNATURE_INVALID,
+    /** Ancrage inscrit au journal, mais absent des deux volumes : fichiers effacés. */
+    ANCHOR_MISSING,
     /** La ligne ancrée n'existe plus : journal tronqué ou vidé. */
     ANCHOR_ENTRY_MISSING,
     /** La ligne ancrée existe mais son condensat diffère : journal réécrit. */
