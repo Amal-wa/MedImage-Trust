@@ -3,7 +3,7 @@
 Package `tn.medimagetrust.stego` (module api). Dépend de `crypto` et d'`embedding` seulement (règle ArchUnit 11) :
 aucune dépendance vers `watermark` ni `fingerprint`. Exigence SEC-D01 (dossier §4.2 et §8.3).
 
-## Format (format 2, prompt 10b)
+## Format (format 2)
 
 Les 64 octets de la partition S sont le jeton scellé lui-même, sans aucun octet en clair :
 
@@ -20,8 +20,8 @@ Construction et ouverture dans `CryptoService.sealTokenS(kid, version, emissionI
 en temps constant ; tout écart (kid ou version faux, autre émission ou autre émetteur, octet modifié, version du clair
 différente, bourrage non nul, taille invalide) donne le même refus, sans détail ni donnée partielle.
 
-Le kid et la version ne sont plus dans S : l'appelant les fournit. En pratique, ils viennent de la charge W (lecture
-branchée en phase 3b) ; le registre d'émission enregistre aussi le kid de chaque émission et peut les fournir.
+Le kid et la version ne sont plus dans S : l'appelant les fournit. En pratique, ils viennent du registre d'émission, qui garde le kid et la
+version du jeton de chaque émission (`CopyCheckService`).
 Flux recherche sans autorisation : S = 64 octets de `SecureRandom` (`embedWithoutToken`), indistinguables d'un jeton
 sans la clé.
 
@@ -40,28 +40,13 @@ octet de jeton ni aucune référence dans un message ou un journal.
 ## Raisons du format
 
 - **Indistinguabilité (SEC-D01, §4.2).** Sans la clé, S est la sortie d'AES-GCM (nonce aléatoire, chiffré, étiquette) :
-  aucune position constante, aucune structure. Le format 1 (prompt 10) laissait en clair une version (`0x01`) et un kid :
+  aucune position constante, aucune structure. Le format 1 laissait en clair une version (`0x01`) et un kid :
   une partition S portant un jeton se distinguait de 64 octets aléatoires, et le flux recherche sans autorisation se
   reconnaissait.
 - **Liaison au contexte.** La version et le kid passent dans l'AAD : un appelant qui se trompe de kid ou de version
   échoue comme un attaquant. La version est aussi dans le clair, vérifiée à l'ouverture, et les 19 zéros forment une
   redondance contrôlée.
 - **Taille.** 12 + 36 + 16 = 64 octets : le clair occupe toute la place laissée par le nonce et l'étiquette.
-
-## Comparaison avec la proposition du prompt 10
-
-La proposition notée au prompt 10 était : imiter l'en-tête dans le S aléatoire (premier octet `0x01` et un kid actif),
-ou chiffrer l'en-tête. Le format 2 applique la seconde voie, en plus strict (plus d'en-tête du tout). La première
-voie est écartée :
-
-- elle rendait les deux flux identiques entre eux, mais pas indistinguables d'octets aléatoires : le premier octet
-  constant et le kid lisible signalent toujours une image marquée par MedImage-Trust, et le kid situe l'émission dans
-  le temps (période de clé) ;
-- le flux recherche devait connaître le kid actif pour l'imiter.
-
-Ce que coûte le format 2 : S ne se lit plus seul, il faut le kid et la version (W ou registre). Le registre enregistre
-déjà le kid de chaque émission (rotation des clés, `FingerprintService.forKid`) : ce coût ne justifie pas l'autre
-format.
 
 ## Écart avec le dossier v2.6 (à reporter dans la v2.7)
 

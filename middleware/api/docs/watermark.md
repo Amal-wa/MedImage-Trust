@@ -1,14 +1,14 @@
-# medimage-watermark — preuve d'origine W (SEC-D03)
+# Package `watermark` : preuve d'origine W (SEC-D03)
 
-> Ancien `README.md` du module Maven `medimage-watermark`, devenu le package `tn.medimagetrust.watermark` du module `api` (voir [`../../README.md`](../../README.md)). Les commandes se lancent depuis la racine du dépôt.
+Package `tn.medimagetrust.watermark` du module [api](../README.md).
 
-Responsable : Nour. Charge W binaire fixe de 208 octets, étiquette `MIT-W-v1`, signée Ed25519 par l'établissement
-émetteur, vérifiée en échec fermé (CU06). Référence : dossier v2.4 (`docs/MedImage-Trust_v2.4_complet.pdf`), §8.3
+Charge W binaire fixe de 208 octets, étiquette `MIT-W-v1`, signée Ed25519 par l'établissement
+émetteur, vérifiée en échec fermé (CU06). Référence : [dossier v2.6](../../../docs/MedImage-Trust_v2.6_complet.pdf), §8.3
 (format) et §8.4 (vérification V1 à V7).
 
 Dépend de `crypto` (voir [`crypto.md`](crypto.md)) et d'`embedding` (voir [`embedding.md`](embedding.md)).
 
-## Format (inchangé)
+## Format
 
 | Offset | Octets | Champ |
 |---|---|---|
@@ -25,8 +25,7 @@ Dépend de `crypto` (voir [`crypto.md`](crypto.md)) et d'`embedding` (voir [`emb
 | 144 | 64 | signature Ed25519 sur `"MIT-W-v1" ‖ 0x00 ‖ octets 0 à 143` |
 
 Les 208 octets sont tous utilisés : W n'a aucun champ réservé, donc la version du format du jeton S ne peut pas y être
-portée. Elle est fournie à part par l'appelant : `StegoService.TOKEN_S_VERSION` pour l'instant (voir « Points à
-brancher »).
+portée. Elle est fournie à part par l'appelant, qui la lit au registre d'émission (`emission.token_version`).
 
 ## Signature
 
@@ -73,7 +72,7 @@ la nouvelle clé. Une simple rotation (`EXPIRED` avec `validTo`) n'a pas cet eff
 restent valides (test `kidRetireValidePourUneCopieAnterieureAuRetraitSeulement`). Le refus total est vérifié par
 `kidRevoqueEstRefuseMemeSiLaDateDeWEstAnterieure`.
 
-**Exception par le registre** (phase 3b, `CopyCheckService.beforeRevocation`, hors de ce package). api accepte une copie
+**Exception par le registre** (`CopyCheckService.beforeRevocation`, hors de ce package). api accepte une copie
 signée par un kid révoqué si sa date d'inscription au **registre d'émission**, écrite par la base et non par le
 signataire, précède `revokedAt`, et si l'empreinte de W est celle du registre. La date lue dans W ne compte jamais. Voir
 [`controle-copies.md`](controle-copies.md).
@@ -147,38 +146,25 @@ par ArchUnit :
 - **Limite** : un message construit ailleurs puis passé en variable n'est pas vu ; la revue de code reste
   nécessaire pour ce cas.
 
-## Points à brancher (hors de ce package)
-
-1. **Registre** : B_eff et clé publique du kid viennent de l'appelant (registre).
-2. **Version du jeton S — `StegoService.TOKEN_S_VERSION`, à brancher en phase 3a (`emission.token_version`).** W n'a pas de champ libre et S
-   ne contient la version qu'en AAD : l'appelant de `StegoService.extract` la fournit. Pour l'instant c'est la
-   constante `StegoService.TOKEN_S_VERSION` (égale à `CryptoService.TOKEN_FORMAT_VERSION`), utilisée à l'émission et
-   dans `EmissionPipelineTest`. En phase 3a, elle doit être lue dans le registre d'émission, enregistrée avec
-   l'émission, pour qu'un futur format 3 ne casse pas la lecture des copies émises en format 2. Le commentaire de
-   `StegoService` qui disait la version « portée par W » est corrigé.
-3. **UUID de `fingerprint`** : `Messages.uuidBytes` n'est pas utilisable depuis `watermark`. Une méthode publique est
-   à ajouter dans `fingerprint` ; en attendant, les tests recopient l'encodage (UUID sur 16 octets gros-boutiste).
-4. **V1 et V7** (contrôles d'entrée DICOM et journalisation) relèvent de `dicom` et de la couche REST.
-
 ## Tests
 
-`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.watermark.**,tn.medimagetrust.pipeline.**'` :
-52 tests (plus 2 du corpus, exclus par défaut).
+`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.watermark.**,tn.medimagetrust.pipeline.**'` (les tests
+de corpus sont exclus par défaut).
 
-| Classe | Tests | Couverture |
-|---|---|---|
-| `WatermarkServiceTest` | 21 | charge valide, refus par motif, clé du registre (connue, inconnue, révoquée, retirée), signature valide d'un autre kid, un octet modifié dans chacun des 11 champs, condensats recalculés différents, `VerifiedEmission` |
-| `WatermarkSignedMessageTest` | 3 | message signé exact, seul le kid actif signe, kid du registre sur 16 bits |
-| `WatermarkMessagesTest` | 5 | messages sans valeur, codes de `WatermarkFormatException`, pas de concaténation |
-| `pipeline.EmissionPipelineTest` | 23 (+2 corpus) | voir ci-dessous |
+| Classe | Couverture |
+|---|---|
+| `WatermarkServiceTest` | charge valide, refus par motif, clé du registre (connue, inconnue, révoquée, retirée), signature valide d'un autre kid, un octet modifié dans chacun des 11 champs, condensats recalculés différents, `VerifiedEmission` |
+| `WatermarkSignedMessageTest` | message signé exact, seul le kid actif signe, kid du registre sur 16 bits |
+| `WatermarkMessagesTest` | messages sans valeur, codes de `WatermarkFormatException`, pas de concaténation |
+| `pipeline.EmissionPipelineTest` | voir ci-dessous |
 
 `EmissionPipelineTest` est dans `tn.medimagetrust.pipeline` : il relie dicom, fingerprint, stego et watermark comme
-le fera la couche d'orchestration, ce que la règle R5 interdit au code de production de watermark.
+le fait `api.emission`, ce que la règle R5 interdit au code de production de watermark.
 
-- **12 cas au niveau de l'image** (sans DICOM) : copie acceptée, jeton S rouvert avec l'émission vérifiée, fCommit de
+- **Cas au niveau de l'image** (sans DICOM) : copie acceptée, jeton S rouvert avec l'émission vérifiée, fCommit de
   fingerprint, image non marquée, pixel de ROI modifié, S remplacée, signature de W altérée, copie nulle, clé retirée,
   clé révoquée, B_eff hors plage, B_eff différent.
-- **Chaîne complète du point 8** (`EmissionChain`, test uniquement) :
+- **Chaîne complète** (`EmissionChain`, test uniquement) :
   - émission : `dicom.read` → `EmbeddingSession.open` (masque, B_eff) → `fingerprint.prepare` (code F, fCommit) →
     écriture de F → `stego.embed` → condensats → W signé → `finish()` → `dicom.writeCopy` ;
   - vérification : `dicom.read` → `watermark.verifyCopy` → `stego.extract` (référence de dossier) →

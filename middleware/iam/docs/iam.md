@@ -1,12 +1,32 @@
-# iam : fournisseur d'identité (prompt 13)
+# iam : fournisseur d'identité
 
-iam authentifie (OAuth 2.1, code d'autorisation + PKCE `S256` ; mot de passe + TOTP) et émet les jetons d'accès
-PASETO `v4.public` que vérifient api et iam par `AccessTokenVerifier` de core. Exigences : SEC01, SEC02, SEC07
-(dossier v2.6 §7, §8.2, annexe des exigences). Schéma : [`../db/migration/V3__iam.sql`](../db/migration/V3__iam.sql),
-[`../db/migration/V4__iam_stateless.sql`](../db/migration/V4__iam_stateless.sql) puis, après
-[`../../api/db/migration/V2__audit_log_multi_tenant.sql`](../../api/db/migration/V2__audit_log_multi_tenant.sql),
-[`../db/migration/V5__iam_multi_tenant.sql`](../db/migration/V5__iam_multi_tenant.sql). iam est **sans état** (voir « iam sans état ») et
-**multi-tenant** : un tenant = un établissement (voir « Multi-tenant »).
+iam authentifie (OAuth 2.1, code d'autorisation et PKCE `S256` ; mot de passe et TOTP) et émet les jetons d'accès PASETO
+`v4.public`. api et iam les vérifient avec [le même code](../../core/docs/socle-securite.md). Exigences : SEC01, SEC02, SEC07, SEC10.
+
+## Connexion
+
+```mermaid
+sequenceDiagram
+    actor U as Personne
+    participant P as PWA (www)
+    participant I as iam
+    participant A as api
+    U->>P: établissement, identifiant, mot de passe, code TOTP
+    P->>P: tire le vérificateur PKCE et le state
+    P->>I: POST /oauth/authorize (navigation de formulaire)
+    I->>I: Argon2id, puis TOTP
+    alt refus, quelle que soit la cause
+        I-->>P: 303 avec la même erreur générique
+    else accord
+        I-->>P: 303 avec code (60 s), state, iss
+        P->>P: contrôle state et iss
+        P->>I: POST /oauth/token (code, vérificateur)
+        I-->>P: jeton d'accès (5 min), cookies HttpOnly
+        P->>A: requête avec le jeton et le cookie d'empreinte
+        A->>A: signature, établissement, compte et rôles relus en base
+        A-->>P: réponse
+    end
+```
 
 ## Packages
 
@@ -30,7 +50,7 @@ tn.medimagetrust.iam
 │               RepositoryThrottleStore (login_throttle)
 ├── audit/      data/ : AuditLogEntry, AuditRepository (Jakarta Data), RepositoryAuditSink (audit_log, AuditChainFormat)
 ├── oauth/      OAuthSettings, Pkce, LoginService, TokenIssuer, OAuthService, OAuthError, GrantTokens,
-│               PasetoGrantTokens (codes et jetons de rafraîchissement v4.local), Tenant (« default » de la phase 2,
+│               PasetoGrantTokens (codes et jetons de rafraîchissement v4.local), Tenant (valeur « default » d'avant le multi-tenant,
 │               refusé)
 ├── account/    AccountService (comptes de l'établissement), ActivationService, ActivationCode, Activation
 ├── rest/       OAuthResource, LogoutResource, ReauthResource, MfaResource, AccountResource (AdminOnly), ActivationResource,
@@ -101,32 +121,33 @@ valeur d'une propriété déjà présente ; `deploy.sh` le réapplique et vérif
 
 ## Contrat avec la PWA
 
-Tableau unique de ce que la PWA envoie et de ce qu'iam attend. iam est la référence ; chaque écart trouvé a été corrigé côté PWA (revue de cohérence, section 15).
+Ce que la PWA envoie, ce qu'iam attend. iam est la référence. Les écarts trouvés puis corrigés sont dans la
+[revue de cohérence](../../../docs/revue-coherence.md), section 15. Au retour, la PWA contrôle `state`, puis `iss` (RFC 9207).
 
-| Élément | La PWA envoie | iam attend (référence) | Écart trouvé → correction |
-|---|---|---|---|
-| Page de départ | `https://www.<domaine>/connexion` | origine `https://www.<domaine>` seulement (`redirect_uri`, `Origin`, CORS) | PWA ouverte sur le domaine nu : `redirect_uri` étrangère, iam répond `400 invalid_request` sans retour → la PWA redirige d'abord vers `https://www.<domaine>` (`canonicalLocation`, `src/config.ts`) |
-| URL, méthode | navigation de formulaire `POST https://iam.<domaine>/oauth/authorize` | idem, `application/x-www-form-urlencoded`, chaque paramètre une fois | aucun |
-| `response_type`, `client_id` | `code`, `medimage-pwa` | `code` ; client enregistré | aucun |
-| `redirect_uri` | `https://www.<domaine>/connexion/retour` | égalité exacte avec l'adresse enregistrée | domaine nu (ci-dessus) ; le mock acceptait toute adresse finissant par `/connexion/retour` → liste exacte |
-| `state` | 43 caractères base64url | `[A-Za-z0-9._~-]{16,128}` | aucun |
-| `code_challenge`, `code_challenge_method` | SHA-256 du vérificateur, `S256` | `S256` seulement | aucun |
-| `tenant` | `id` choisi dans `etablissements.json` (`MIT_ETABLISSEMENTS`) | UUID canonique en minuscules, tenant connu et actif | la documentation disait « saisir l'identifiant du tenant » : la PWA ne propose que la liste → ajouter le tenant à `MIT_ETABLISSEMENTS`, redéployer |
-| `username` | saisie, espaces retirés, minuscules (`normalizeLogin`) | `^[a-z0-9][a-z0-9._-]{2,63}$`, sans normalisation | « Admin » ou « admin » suivi d'un espace refusés par iam → normalisation avant l'envoi, message de format |
-| `password` | tel que saisi ; seul contrôle : champ requis | 12 à 128 points de code après NFKC ; hors bornes : refus sans Argon2id | contrôle de longueur retiré de la PWA (iam seul juge) |
-| `totp` | 6 chiffres | `[0-9]{6}` ; champ présent, même vide : seul le TOTP est vérifié | aucun |
-| `recovery_code` | forme canonique (`canonicalRecoveryCode`) : majuscules, sans espace ni tiret | 10 caractères de `ABCDEFGHJKMNPQRSTUVWXYZ23456789` ; refusé tant que le TOTP n'est pas confirmé | la PWA refusait un code saisi avec espaces ; rien ne disait qu'une première connexion exige un TOTP, et le mock acceptait un code de secours en première connexion → texte fixe à l'écran, mock aligné (compte `nouveau` en attente) |
-| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus | aucun ; la PWA vérifie `state`, pas encore `iss` (un seul serveur d'autorisation) |
-| `POST /oauth/token` (code) | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, `client_id` ; `credentials: include` | idem ; pose `__Host-mit-refresh` (iam) et `__Secure-Fgp` (`Domain=<domaine>`) | aucun |
-| `POST /oauth/token` (rafraîchissement) | `grant_type=refresh_token`, `client_id`, cookie | cookie `__Host-mit-refresh` seul (jamais dans le corps), `Origin` www | aucun |
-| `POST /oauth/revoke` | Bearer, `credentials: include` | `Origin` www exigée ; révoque le jeton et la famille, efface les cookies | aucun |
-| Erreur affichée | « Identification refusée. Vérifiez vos informations et réessayez. » pour tout refus | même réponse pour toute cause | aucun |
+| Élément | La PWA envoie | iam attend (référence) |
+|---|---|---|
+| Page de départ | `https://www.<domaine>/connexion` | origine `https://www.<domaine>` seulement (`redirect_uri`, `Origin`, CORS) |
+| URL, méthode | navigation de formulaire `POST https://iam.<domaine>/oauth/authorize` | idem, `application/x-www-form-urlencoded`, chaque paramètre une fois |
+| `response_type`, `client_id` | `code`, `medimage-pwa` | `code` ; client enregistré |
+| `redirect_uri` | `https://www.<domaine>/connexion/retour` | égalité exacte avec l'adresse enregistrée |
+| `state` | 43 caractères base64url | `[A-Za-z0-9._~-]{16,128}` |
+| `code_challenge`, `code_challenge_method` | SHA-256 du vérificateur, `S256` | `S256` seulement |
+| `tenant` | `id` choisi dans `etablissements.json` (`MIT_ETABLISSEMENTS`) | UUID canonique en minuscules, tenant connu et actif |
+| `username` | saisie, espaces retirés, minuscules (`normalizeLogin`) | `^[a-z0-9][a-z0-9._-]{2,63}$`, sans normalisation |
+| `password` | tel que saisi ; seul contrôle : champ requis | 12 à 128 points de code après NFKC ; hors bornes : refus sans Argon2id |
+| `totp` | 6 chiffres | `[0-9]{6}` ; champ présent, même vide : seul le TOTP est vérifié |
+| `recovery_code` | forme canonique (`canonicalRecoveryCode`) : majuscules, sans espace ni tiret | 10 caractères de `ABCDEFGHJKMNPQRSTUVWXYZ23456789` ; refusé tant que le TOTP n'est pas confirmé |
+| Réponse | — | `303` vers la `redirect_uri` enregistrée avec `code`, `state`, `iss`, ou `error` (`access_denied`, `invalid_request`, `temporarily_unavailable` + `Retry-After`), `state`, `iss` ; `400 {"error":"invalid_request"}` si client ou `redirect_uri` inconnus |
+| `POST /oauth/token` (code) | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, `client_id` ; `credentials: include` | idem ; pose `__Host-mit-refresh` (iam) et `__Secure-Fgp` (`Domain=<domaine>`) |
+| `POST /oauth/token` (rafraîchissement) | `grant_type=refresh_token`, `client_id`, cookie | cookie `__Host-mit-refresh` seul (jamais dans le corps), `Origin` www |
+| `POST /oauth/revoke` | Bearer, `credentials: include` | `Origin` www exigée ; révoque le jeton et la famille, efface les cookies |
+| Erreur affichée | « Identification refusée. Vérifiez vos informations et réessayez. » pour tout refus | même réponse pour toute cause |
 
 Le contrat de `POST /oauth/authorize` est aussi un fichier : `frontend/contract/iam-authorize.json` (28 cas : champs,
 formats, compte confirmé ou en attente, résultat attendu). Il est joué contre le vrai iam
 (`middleware/iam/src/test/java/tn/medimagetrust/iam/rest/IamAuthorizeContractTest.java`) et contre l'iam simulé de la
 PWA (`frontend/tests/unit/iam-contract.test.ts`) : si l'un s'écarte, son test échoue. La connexion réelle est prouvée
-de bout en bout par le job `e2e-iam` (`scripts/ci/e2e-iam`, scénarios `frontend/e2e-iam`).
+de bout en bout par le [banc](../../../scripts/README.md#banc-de-bout-en-bout).
 
 Flux de première connexion (compte créé par `CreateAccount`, `add-account.sh` ou `reset-mfa.sh`, TOTP en attente) :
 
@@ -239,13 +260,13 @@ ni à `/reauth` ; un échange de code ou un rafraîchissement est refusé et la 
 
 **Refus immédiat des jetons déjà émis.** Les familles d'un compte ne sont pas énumérables (iam sans état) : on ne peut pas les
 inscrire une à une. Le compte porte donc l'instant à partir duquel ses sessions valent (`sessions_from`), et chaque vérification de
-jeton, dans api comme dans iam, lit `disabled` et `sessions_from` (contrôle 9 d'`AccessTokenVerifier`). Un jeton dont
+jeton, dans api comme dans iam, lit `disabled` et `sessions_from` (dernier contrôle d'`AccessTokenVerifier`). Un jeton dont
 l'authentification (`auth_time`) est antérieure est refusé dès la requête suivante, quelle que soit sa famille, même après une
 réactivation. Base injoignable : refus. Le rôle `revocation_reader` ne lit que cinq colonnes de `account` (V12 et V13), jamais les rôles.
 
 **Version des rôles.** Le compte porte un numéro, `account.roles_version` : 1 à la création, plus 1 à chaque changement de rôles. Un
 déclencheur de la base l'écrit (V13) : aucune voie ne change les rôles sans changer le numéro, et personne ne le choisit. Le jeton
-d'accès porte le numéro du moment de son émission (revendication `roles_version`). Le même contrôle 9 le compare à la base : rôle retiré ou
+d'accès porte le numéro du moment de son émission (revendication `roles_version`). Le même contrôle le compare à la base : rôle retiré ou
 ajouté, le jeton est refusé dès la requête suivante, dans api comme dans iam. Le numéro ne revient jamais : un rôle rendu ne ranime
 pas un ancien jeton. La session n'est pas fermée : le rafraîchissement suivant donne un jeton aux nouveaux rôles ; la PWA,
 elle, revient à la connexion au premier refus ; recharger la page suffit. Jeton sans numéro : refusé.
@@ -293,9 +314,8 @@ mot de passe → NFKC → longueur 12 à 128 points de code (refus au-delà, ava
 Création d'un mot de passe : `PasswordPolicy.hashNew` (toute la chaîne ; un refus ne calcule aucun Argon2id), appelé
 par l'outil `create-account.sh`. Codes de secours : Argon2id sur leurs 10 octets ASCII.
 
-**Écart avec le dossier v2.6 (§8.2, SEC02) : SHA3-224 côté client retiré.** Le dossier prévoit un SHA3-224 calculé
-dans le navigateur, le serveur ne recevant que ce condensat. Ce pré-hachage est retiré : le formulaire envoie
-`password` (sous TLS). Raisons :
+**Pourquoi aucun hachage dans le navigateur.** Le dossier v2.6 (§8.2, SEC02) prévoyait un SHA3-224 côté client. Le formulaire envoie
+`password` tel que saisi, sous TLS. Raisons :
 
 1. Un condensat non salé calculé par le client **devient le mot de passe** : qui l'intercepte ou le lit dans un
    journal se connecte avec, sans connaître le mot de passe. Il n'ajoute rien à TLS, qui protège déjà le transport.
@@ -324,7 +344,7 @@ repos en AES-256-GCM (`AAD = "MIT-TOTP-v1" ‖ uuid du compte`, clé `mit-totp-a
 `totp_last_step` mis à jour par un `UPDATE … WHERE totp_last_step < ?` atomique. Codes de secours : 10 × 10 caractères,
 Argon2id, usage unique.
 
-**Second facteur obligatoire pour tous les rôles** (dossier v2.6, SEC02). Le secret est créé avec le compte (outil
+**Second facteur obligatoire pour tous les rôles** (dossier v2.6, SEC02). Le secret est créé à l'activation, ou avec le compte (outil
 CLI) et confirmé par le premier code juste de la première connexion ; un code de secours n'y est pas accepté. Ensuite,
 `/mfa/enroll` sert à changer d'appareil ; sans accès au compte, `scripts/prod/reset-mfa.sh` remet un secret en attente
 et de nouveaux codes (voir « Comptes désactivés »).
@@ -400,7 +420,7 @@ sur la même base et le même magasin de clés sont interchangeables (`Interchan
   `fam`, `jti`, `auth_time`, `amr`, `iat`, `exp` (min(`iat` + 15 min, `auth_time` + 8 h)). Assertion implicite :
   `PAE("medimage-iam/refresh", client enregistré)` ; le `client_id` de la requête est comparé à la revendication.
 - **`tid`** (tenant) : dans les deux jetons, le tenant du compte (UUID canonique) ; `default` (`Tenant.DEFAULT`, valeur
-  de la phase 2), la plateforme et toute forme non canonique sont refusés. Voir « Multi-tenant ».
+  d'avant le multi-tenant), la plateforme et toute forme non canonique sont refusés. Voir « Multi-tenant ».
 - **Usage unique et rejeu, sans stocker les jetons.** La seule donnée côté serveur est la liste partagée
   `revoked_token`. À chaque échange, le `jti` présenté y est inscrit jusqu'à son expiration
   (`UsedTokenList.markUsed` : `insert … on conflict do nothing`, vrai au premier usage seulement, atomique entre
@@ -437,7 +457,7 @@ base ou dans les jetons chiffrés. Le journal de rotation des clés n'est plus d
 
 Un tenant = un établissement ; base partagée, colonne `tenant_id` non nulle sur `account`, `recovery_code`,
 `revoked_token`, `login_throttle` et `audit_log`. Modèle commun à api et iam, règle pour les tables futures :
-[`../../README.md`](../../README.md), « Multi-tenant ».
+[middleware](../../README.md#multi-tenant).
 
 - **Tenant choisi à la connexion.** `/oauth/authorize` reçoit `tenant` (UUID canonique en minuscules). Le compte n'est
   cherché que dans ce tenant : l'identifiant est unique **par tenant** (`UNIQUE (tenant_id, login)`), et le même
@@ -450,7 +470,7 @@ Un tenant = un établissement ; base partagée, colonne `tenant_id` non nulle su
   comptes. L'échec est audité dans la chaîne de la plateforme (aucun tenant identifié).
 - **Ensuite, le tenant vient des jetons authentifiés seulement** : `tid` du code (chiffré, `v4.local`), du jeton de
   rafraîchissement (idem) ou du jeton d'accès (signé). Aucun en-tête ni paramètre ne le change. `TokenIssuer` écrit le
-  tenant du compte dans le `tid` du jeton d'accès ; le « tid par défaut » de la phase 2 est devenu, par la migration,
+  tenant du compte dans le `tid` du jeton d'accès ; l'ancien « tid par défaut » est devenu, par la migration,
   un vrai tenant (`tenant.legacy_default`).
 - **Tenant suspendu** : plus de connexion, plus d'échange de code ni de rafraîchissement (même refus qu'un jeton
   inconnu) ; les jetons d'accès déjà émis expirent en 5 min au plus.
@@ -469,8 +489,8 @@ Un tenant = un établissement ; base partagée, colonne `tenant_id` non nulle su
   d'identifiant aléatoire, affiché, puis le compte dedans : c'est ainsi qu'on crée le premier tenant). Le registre
   `tenant` n'est modifiable que par `iam_admin` (création, nom, statut) ; iam le lit (tenant connu et actif) ; api ne
   le lit pas.
-- **Client.** La PWA doit envoyer `tenant` avec le formulaire de connexion (choix de l'établissement, ou valeur
-  configurée par déploiement) ; sans lui, la connexion est refusée.
+- **Client.** La PWA envoie `tenant` avec le formulaire de connexion, choisi dans la liste des établissements ; sans lui, la connexion est
+  refusée.
 
 ### Une seule paire de clés de signature pour la plateforme : pourquoi
 
@@ -493,6 +513,24 @@ rafraîchissement avec la même clé `v4.local`) ; le tenant est la revendicatio
   famille. Si un établissement exigeait une isolation cryptographique, il faudrait un émetteur séparé (autre
   instance d'iam, autre `iss`), pas une clé de plus dans ce magasin.
 
+## Configuration
+
+Propriétés système posées par `scripts/wildfly/iam-properties.cli` et `iam-keys.cli`. Une propriété obligatoire absente ou invalide rend
+toute opération OAuth indisponible (503).
+
+| Propriété | Rôle | Défaut | dev |
+|---|---|---|---|
+| `medimage.iam.client-id` | identifiant du client PWA (client public, PKCE obligatoire) | obligatoire | `medimage-pwa` |
+| `medimage.iam.redirect-uris` | liste **exacte** des `redirect_uri` (virgules, `https`, sans fragment ni joker) | obligatoire | `https://www.medimage.localhost/connexion/retour` |
+| `medimage.iam.allowed-origins` | origines permises (`Origin`) pour `/oauth/token` en rafraîchissement, `/oauth/revoke`, `/logout` | obligatoire | `https://www.medimage.localhost` (origine de la PWA seulement ; une origine admin sera ajoutée avec l'interface d'administration) |
+| `medimage.iam.cookie-domain` | attribut `Domain` du cookie `__Secure-Fgp` (domaine commun à iam et api, sans point initial) ; l'hôte de l'émetteur, des `redirect_uri` et des origines doit en faire partie | obligatoire | `medimage.localhost` |
+| `medimage.iam.access-token-ttl` | durée d'un jeton d'accès, en secondes (300 au plus) | `300` | — |
+| `medimage.iam.refresh-idle`, `medimage.iam.refresh-max` | inactivité et durée maximale d'une famille de rafraîchissement, en secondes | `900`, `28800` | — |
+| `medimage.iam.trusted-proxies` | mandataires de confiance pour `X-Forwarded-For` (adresses, virgules) | vide (en-tête ignoré) | — |
+| `medimage.iam.keystore.path` | magasin PKCS#12 des clés (Ed25519, AES du TOTP) ; mot de passe dans la variable d'environnement `MEDIMAGE_IAM_KEYSTORE_PASSWORD` | obligatoire | `/opt/medimage/iam/iam-keys.p12` |
+
+L'émetteur (`medimage.iam.issuer`) est commun à api et iam : [socle de sécurité](../../core/docs/socle-securite.md#configuration).
+
 ## Clés (Elytron)
 
 Magasin **PKCS#12** géré par la ressource Elytron `key-store=medimage-iam-keys` (`scripts/wildfly/iam-keys.cli`).
@@ -502,8 +540,7 @@ par la JCA seule. Il contient aussi les clés symétriques de 256 bits des jeton
 alias `mit-local-<activation>`, identifiant PASERK `k4.lid`) et la clé HMAC-SHA256 de 256 bits des compteurs de
 ralentissement (alias `mit-throttle-hmac`). Mot de passe : `$MIT_BASE/iam/keystore.pass` (aléatoire, 600), passé à la `credential-reference`
 Elytron par le fichier temporaire d'`install-wildfly.sh` (comme le magasin TLS) et à iam par la variable
-`MEDIMAGE_IAM_KEYSTORE_PASSWORD` (`$MIT_BASE/iam/iam.env`, lu par `bin/standalone.conf`). Vérifié par le job CD de
-dev seulement (aucun WildFly en local).
+`MEDIMAGE_IAM_KEYSTORE_PASSWORD` (`$MIT_BASE/iam/iam.env`, lu par `bin/standalone.conf`).
 
 Rotation (`scripts/wildfly/iam-rotate-key.sh`), comme pour la clé de signature : nouvelle paire sous l'alias
 `mit-sign-<activation>` et nouvelle clé symétrique `mit-local-<activation>`, activation dans 10 min. La clé de
@@ -544,21 +581,12 @@ par git, vérifié par `git check-ignore`).
 ## Base de données
 
 Une seule base, `medimage`, pour api et iam : les tables d'iam portent des clés étrangères vers `tenant`, et api lit
-`revoked_token`. Migrations Flyway, dans l'ordre des numéros (une seule suite pour les deux dossiers) :
-`api/db/migration/V1__audit_log.sql`, `api/db/migration/V2__audit_log_multi_tenant.sql`,
-`iam/db/migration/V3__iam.sql`, `iam/db/migration/V4__iam_stateless.sql`, `iam/db/migration/V5__iam_multi_tenant.sql`,
-`iam/db/migration/V6__iam_account_admin.sql` (colonne `account.disabled`, droits de `iam_admin` pour désactiver un
-compte et renouveler son second facteur), puis `iam/db/migration/V11__iam_account_api.sql` (comptes à activer, codes
-d'activation, droits de `iam_account_manager` ; V7 à V10 sont à api) et `iam/db/migration/V12__iam_sessions_password_reset.sql`
-(refus immédiat, mot de passe oublié, origine d'un code), puis `iam/db/migration/V13__iam_roles_version.sql` (version des rôles ;
-V14 et V15 sont à api). V11 échoue, sans rien changer, si un compte cumule
-`administrateur` et un autre rôle : retirer ce cumul avant.
-Configuration commune : `middleware/db/flyway.conf` ; règles (migrations immuables, retour arrière) :
-`docs/mise-en-production.md`, section « Base de données ».
+`revoked_token`. Les migrations, leur ordre et leurs règles : [db](../../db/README.md). Celles d'iam sont V3 à V6 et V11 à V13. V11 échoue,
+sans rien changer, si un compte cumule `administrateur` et un autre rôle : retirer ce cumul avant.
 
-Après : `tenant` (registre), `account`, `account_activation`, `recovery_code`, `revoked_token` (révocations, usages
-uniques, familles), `login_throttle` (compteurs par IP et identifiant inconnu), toutes avec `tenant_id` et la sécurité
-au niveau des lignes (`ENABLE` + `FORCE`), fonction `iam_purge_expired()` (`SECURITY DEFINER`, parcourt les tenants). `auth_code` et `refresh_token` n'existent plus.
+Tables d'iam : `account`, `account_activation`, `recovery_code`, `revoked_token` (révocations, usages uniques, familles) et
+`login_throttle` (compteurs par adresse et par identifiant inconnu). Toutes ont `tenant_id` et la sécurité au niveau des lignes (`ENABLE` +
+`FORCE`). La fonction `iam_purge_expired()` (`SECURITY DEFINER`) parcourt les tenants. Le registre `tenant` est à la plateforme.
 
 ### Rôles
 
@@ -569,18 +597,19 @@ d'un ou deux groupes. `roles.conf` est la seule liste ; `scripts/prod/bootstrap-
 
 | Rôle | Sorte | Droits |
 |---|---|---|
-| `medimage_owner` | Flyway seulement, `NOLOGIN` hors fenêtre de migration | propriétaire de la base ; `USAGE, CREATE` sur `public` (schéma possédé par `platform_owner`) ; membre de `audit_owner`, `platform_owner`, `iam_owner` **pendant la fenêtre seulement** (`medimage-db-window open`/`close`, constat 62) ; applique les migrations |
-| `audit_owner`, `platform_owner`, `iam_owner` | groupe | propriétaires des objets d'api, du registre et d'iam |
+| `medimage_owner` | Flyway seulement, `NOLOGIN` hors fenêtre de migration | propriétaire de la base ; `USAGE, CREATE` sur `public` (schéma possédé par `platform_owner`) ; membre de `audit_owner`, `platform_owner`, `iam_owner`, `api_owner` **pendant la fenêtre seulement** (`medimage-db-window open`/`close`, constat 62) ; applique les migrations |
+| `audit_owner`, `platform_owner`, `iam_owner`, `api_owner` | groupe | propriétaires du journal, du registre, des tables d'iam et des tables d'api |
+| `api_app`, `api_admin` | groupe | données métier d'api : WildFly, outils ([schéma](../../api/docs/schema.md)) |
 | `app_role` | groupe | api : écriture de l'audit (insertion seulement) |
 | `audit_maint_role` | groupe | maintenance de l'audit (aucun compte de connexion en prod) |
 | `iam_app` | groupe | iam : lecture, mises à jour des seules colonnes de connexion et des compteurs, aucun `DELETE` |
 | `iam_admin` | groupe | création de compte et de tenant, rôles |
 | `iam_account_manager` | groupe | iam : comptes de l'établissement et codes d'activation, sans mot de passe ni `DELETE` |
-| `revocation_reader` | groupe | api : lecture de `revoked_token`, et de l'état des sessions d'un compte (`tenant_id`, `id`, `disabled`, `sessions_from`) |
+| `revocation_reader` | groupe | api : lecture de `revoked_token`, et de l'état des sessions d'un compte (`tenant_id`, `id`, `disabled`, `sessions_from`, `roles_version`) |
 | `migration_reader` | groupe | lecture de `flyway_schema_history` (commande `info` hors fenêtre) |
-| `medimage_api` | connexion, WildFly (`MedImageDS`) | `revocation_reader` |
+| `medimage_api` | connexion, WildFly (`MedImageDS`) | `revocation_reader`, `api_app`, `app_role` |
 | `medimage_iam` | connexion, WildFly (`MedImageIamDS`) | `iam_app`, `iam_account_manager`, `app_role` |
-| `medimage_admin` | connexion, outils seulement | `iam_admin`, `app_role`, `migration_reader` (`CreateAccount`, `MigrateKeyStore`, `iam-rotate-key.sh`, `info` des migrations) |
+| `medimage_admin` | connexion, outils seulement | `iam_admin`, `api_admin`, `app_role`, `migration_reader` (`CreateAccount`, `ApiAdmin`, `MigrateKeyStore`, `iam-rotate-key.sh`, `info` des migrations) |
 
 Tous les comptes de connexion sont `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` ; ils héritent
 des seuls groupes de `roles.conf` (toute autre appartenance est retirée à chaque passage du script). `PUBLIC` n'a aucun droit sur la base ni sur le schéma `public`. Les privilèges
@@ -627,7 +656,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 
 | Dépôt | Entités | Utilisé par |
 |---|---|---|
-| `IamRepository` | `AccountEntity`, `LoginThrottleEntity`, `RecoveryCodeEntity`, `TenantEntity` (registre, lecture et création) | `RepositoryIamStore` (WAR et outil CLI), `RepositoryThrottleStore` |
+| `IamRepository` | `AccountEntity`, `AccountActivationEntity`, `LoginThrottleEntity`, `RecoveryCodeEntity`, `TenantEntity` (registre, lecture et création) | `RepositoryIamStore` (WAR et outil CLI), `RepositoryThrottleStore` |
 | `AuditRepository` | `AuditLogEntry` | `RepositoryAuditSink` |
 | `RevokedTokenRepository` (core) | `RevokedToken` | `RepositoryTokenRevocationList` (api, filtres d'iam, écriture par iam) |
 
@@ -643,11 +672,11 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
   `common.data.DataSessions` construit donc le dépôt généré sur une session neuve (`new IamRepository_(session)`),
   dans sa propre transaction, puis la ferme.
 - **Unités de persistance** (`META-INF/persistence.xml`, `transaction-type="JTA"`, mêmes sources JNDI qu'avant) :
-  `iam` (`java:jboss/datasources/MedImageIamDS`, compte membre de `iam_app` et `app_role` : écriture) et
-  `revocation` (`java:jboss/datasources/MedImageDS`, compte membre de `revocation_reader` : lecture seule de
-  `revoked_token`, dans api comme dans iam). Les rôles SQL restent distincts. Chaque dépôt nomme son unité
+  `iam` (`java:jboss/datasources/MedImageIamDS`, compte `medimage_iam` : écriture) et
+  `revocation` (`java:jboss/datasources/MedImageDS`, compte `medimage_api` : lecture seule de
+  `revoked_token` et de l'état des comptes, dans api comme dans iam). Les rôles SQL restent distincts. Chaque dépôt nomme son unité
   (`@Repository(dataStore = …)`).
-- **Schéma.** Géré par les fichiers SQL versionnés (`db/0xx_*.sql`) : `hibernate.hbm2ddl.auto=none` et
+- **Schéma.** Géré par les migrations (`V<n>__*.sql`) : `hibernate.hbm2ddl.auto=none` et
   `jakarta.persistence.schema-generation.database.action=none`. `SchemaValidationTest` valide les entités contre ce
   schéma sur PostgreSQL 18 (`validate`), avec le compte de chaque application.
 - **Base absente au démarrage.** Dialecte déclaré, `hibernate.boot.allow_jdbc_metadata_access=false` : l'unité se
@@ -698,29 +727,14 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 `MEDIMAGE_TEST_PG_URL` ; sans l'un ni l'autre, les tests sont sautés avec un message (et le job CI échoue).
 Le schéma de chaque test est appliqué par l'API Flyway (`PostgresSupport`), avec le compte propriétaire, comme en prod.
 SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh` (Flyway jusqu'à chaque version, puis les tests `001` à
-`004` ; dont `003_iam_multi_tenant_test.sql` :
-sécurité au niveau des lignes, identifiant unique par tenant, purge par tenant, aucun rôle `BYPASSRLS`).
+`006`).
 
 ## Limites
 
-- Découverte CDI, ressource Elytron, sources de données, hôte `iam-host` et scripts `.cli` d'iam sont branchés dans
-  `install-wildfly.sh` et vérifiés sur un WildFly 42 réel par le job CD de dev (sondes `https://iam.<domaine>/health`,
-  `/.well-known/jwks.json`, métadonnées RFC 8414, 404 croisés entre les hôtes api et iam). Le parcours OAuth complet
-  (connexion, cookies) n'est testé que sans serveur (`EndToEndTest`) et avec PostgreSQL (`PostgresRepositoriesTest`).
-- Jakarta Data dans WildFly : **non vérifié sur un serveur réel**. Les dépôts, les entités et le schéma sont testés
-  hors serveur (transactions locales, PostgreSQL 18). Restent à voir au premier déploiement : transaction JTA ouverte
-  par `StatelessSession.beginTransaction()`, injection des unités (`@PersistenceUnit`), découverte des dépôts générés,
-  et déploiement sans base.
-- iam sans état, **non vérifié sur un serveur réel** : minuterie EJB de purge (`@Schedule` non persistante),
-  `NoHttpSessionFilter` et configuration de session de `web.xml` sous Undertow, verrous de ligne sous JTA. Prouvé hors
-  serveur (deux instances en mémoire, deux unités de persistance sur PostgreSQL 18).
-- Pseudonymes de `login_throttle` : HMAC par clé. Qui détient la base **et** le magasin de clés peut encore tester
-  une adresse donnée (c'est une pseudonymisation, pas une anonymisation) ; la purge limite la durée de conservation
-  (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas tournée : la changer remettrait les compteurs à zéro.
-- L'alerte au 20e échec en 1 h (A1B) est calculée par le moteur d'alertes d'api, en mémoire : les échecs écrits par
-  iam dans `audit_log` ne l'alimentent pas encore (chaîne d'api persistante depuis V7 ; comptage commun : phase 4b).
-- Pas de page de connexion : la PWA (ou une page d'iam à venir) poste vers `/oauth/authorize`, avec `tenant` et le
-  mot de passe tel que saisi (revue de la PWA, F-M3 reporté).
-- Multi-tenant **non vérifié sur un serveur réel** : `@TenantId` avec `StatelessSession` et le réglage
-  `medimage.tenant_id` posé par transaction sont testés hors serveur (transactions locales, PostgreSQL 18), pas sous
-  JTA dans WildFly.
+- **Pas de page de connexion.** La PWA saisit le mot de passe, puis le poste vers `/oauth/authorize`.
+- **Pseudonymes de `login_throttle`.** Qui détient la base **et** le magasin de clés peut encore tester une adresse donnée : c'est une
+  pseudonymisation, pas une anonymisation. La purge limite la durée (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas renouvelée :
+  la changer remettrait les compteurs à zéro.
+- **Un seul magasin de clés.** Une fuite de la clé de signature touche tous les établissements.
+- **Prouvé sur un vrai WildFly** par le banc : connexion, TOTP, codes de secours, comptes, activation, déconnexion, rôles changés. **Prouvé
+  hors serveur seulement** : deux instances d'iam ensemble, la minuterie de purge.

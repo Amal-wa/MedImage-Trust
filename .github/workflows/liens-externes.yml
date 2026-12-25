@@ -1,0 +1,43 @@
+# Liens externes de la documentation, une fois par semaine. Jamais bloquant : un site tiers en panne ne doit pas arrêter
+# une pull request. Liens internes et ancres : job « liens internes (lychee) » de ci.yml, bloquant.
+name: Liens externes
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  liens-externes:
+    name: liens externes (lychee, non bloquant)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # Mêmes valeurs que le job « liens internes (lychee) » de ci.yml : les changer ensemble.
+      LYCHEE_VERSION: 0.24.2
+      LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+    steps:
+      - uses: actions/checkout@v7
+      - name: Téléchargement de lychee et vérification de la somme SHA-256
+        run: |
+          archive="lychee-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/${archive}"
+          echo "${LYCHEE_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/lychee"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/lychee" --strip-components=1
+      - name: Liens externes (avertissement seulement)
+        # Écartés : adresses locales, et le domaine de prod, dont la machine est arrêtée quand elle ne sert pas.
+        run: |
+          code=0
+          git ls-files -z '*.md' \
+            | xargs -0 "$RUNNER_TEMP/lychee/lychee" --no-progress --max-retries 3 --exclude-loopback \
+                --exclude 'medimage-trust\.dev' --format markdown --output "$RUNNER_TEMP/liens.md" || code=$?
+          if [[ -f "$RUNNER_TEMP/liens.md" ]]; then cat "$RUNNER_TEMP/liens.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          if (( code != 0 )); then
+            echo "::warning title=Liens externes::au moins un lien externe ne répond pas (rapport dans le résumé)"
+          fi

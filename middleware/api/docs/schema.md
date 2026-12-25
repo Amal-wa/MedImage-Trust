@@ -101,7 +101,7 @@ aucun événement d'audit avant elle dans la même transaction.
 
 ## Tests
 
-- SQL (`003` à `006`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
+- SQL (`003` à `007`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
   donnée de l'autre tenant lisible par la fonction.
 - Java, groupe `postgres` (`ApiPostgresTest`) : entités conformes au schéma, isolation, tenant forgé refusé, huit
   écrivains sur une chaîne, dépôts croisés simultanés. `DatabaseRolesTest` : aucune table sans `ENABLE` + `FORCE`.

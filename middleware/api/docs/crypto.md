@@ -1,13 +1,12 @@
-# medimage-crypto
+# Package `crypto`
 
-> Ancien `README.md` du module Maven `medimage-crypto`, devenu le package `tn.medimagetrust.crypto` du module `api` (voir [`../../README.md`](../../README.md)). Les commandes se lancent depuis la racine du dépôt.
+Package `tn.medimagetrust.crypto` du module [api](../README.md).
 
-
-Seul module qui manipule des clés. Primitives de la JCA/JCE uniquement, aucune implémentation locale (dossier v2.4,
+Seul package qui manipule des clés. Primitives de la JCA/JCE uniquement, aucune implémentation locale (dossier v2.6,
 §8.1) : SHA-256, HMAC-SHA-256, HKDF-SHA-256 (`javax.crypto.KDF`, JDK 25), AES-256-GCM, Ed25519, JCS (RFC 8785).
 Aucune dépendance hors JDK.
 
-Référence : dossier v2.4 (`docs/MedImage-Trust_v2.4_complet.pdf`), §8.2 (primitives et usages), §8.3 (formats),
+Référence : [dossier v2.6](../../../docs/MedImage-Trust_v2.6_complet.pdf), §8.2 (primitives et usages), §8.3 (formats),
 §8.6 (cycle de vie des clés), figure 8.1.
 
 ## Hiérarchie des clés : un seul secret, la KEK
@@ -69,29 +68,25 @@ message ne contient pas la valeur.
 | `Ed25519` | `keyPairFromSeed(byte[32])` (ajout) | paire déterministe depuis une graine |
 | `CryptoService` | `int activeKid()` | kid actif (utilisé par le service d'audit) |
 | | `signCanonicalJson(String)` → `SignedPayload(int kid, …)` ; `verifyCanonicalJson(int kid, String, byte[])` | JSON canonique (JCS) + Ed25519 sous SK |
-| | `signBytes(int kid, byte[])` ; `verifyBytes(int kid, byte[], byte[])` | charge binaire fixe `MIT-W-v1` du module watermark (§8.3) ; seul le kid actif signe |
+| | `signBytes(int kid, byte[])` ; `verifyBytes(int kid, byte[], byte[])` | charge binaire fixe `MIT-W-v1` du package watermark (§8.3) ; seul le kid actif signe |
 | | `publicKey(int kid)` | clé publique SK, pour le registre |
 | | `sealTokenS(int kid, int version, byte[16] emissionId, int issuerId, byte[16] référence)` → 64 octets | jeton S (format 2) : nonce(12) ‖ chiffré(36) ‖ étiquette(16), clair = référence(16) ‖ version(1) ‖ zéros(19) ; aucun octet en clair |
 | | `openTokenS(int kid, int version, byte[16] emissionId, int issuerId, byte[64])` → référence de 16 octets | version et zéros du clair vérifiés en temps constant ; toute anomalie → même `IllegalArgumentException("Déchiffrement refusé")`, sans cause |
 | | `encryptFile(int kid, byte[16] fileId, byte[])` ; `decryptFile(…)` | fichiers au repos ; même politique de refus |
 | | `computeFCommit(int kid, byte[])` ; `kfHmac(int kid)` | K_F : engagement sur 128 bits et PRF encapsulée |
-| | `logKeyPair(int kid)` | paire K_log, réservée à `CryptoLogKeyProvider` (module audit) |
+| | `logKeyPair(int kid)` | paire K_log, réservée à `CryptoLogKeyProvider` (package audit) |
 | `Sha256`, `Hmac`, `Hkdf`, `AesGcm`, `Jcs` | inchangées | primitives |
 
-**Supprimées** : `KeyProvider.activeSigningKeyId()`, `getSigningPrivateKey(String)`, `getSigningPublicKey(String)`,
-`getMasterSecretKey(String)` ; `InMemoryKeyProvider.registerNewKeyVersion(String)` ;
-`CryptoService.encryptTokenS(String, String, byte[])` et `decryptTokenS(…)` ; toutes les variantes à kid `String`.
-
-Depuis le format 2 (prompt 10b), le jeton scellé occupe exactement les 64 octets de la partition S ; le package
+Le jeton scellé occupe exactement les 64 octets de la partition S ; le package
 `stego` l'écrit tel quel, ou 64 octets aléatoires sans jeton. Le kid et la version ne sont plus dans S : l'appelant
 les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.aadForObject(String)` est conservée
-(primitive inchangée, couverte par ses tests) mais ne sert plus au jeton S.
+(couverte par ses tests) mais ne sert plus au jeton S.
 
 ## Tests
 
-`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.crypto.**'` : 74 tests, dont
+`mvn -B -f middleware/pom.xml -pl api test -Dtest='tn.medimagetrust.crypto.**'` :
 
-- les vecteurs officiels déjà présents (RFC 4231 pour HMAC, RFC 5869 pour HKDF) ;
+- vecteurs officiels : RFC 4231 pour HMAC, RFC 5869 pour HKDF, NIST CAVP pour AES-GCM ;
 - RFC 8032 §7.1 TEST 1 : clé publique et signature du message vide identiques au vecteur (`Ed25519SeedTest`) ;
 - jeton S : aller-retour sur 64 octets, refus si kid, version, émission, émetteur, nonce, chiffré ou étiquette changent,
   bourrage non nul ou autre version dans le clair, tailles invalides, reconstruction indépendante de K_S et de l'AAD,
@@ -112,4 +107,4 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 - Révocation : crypto ne connaît que la rotation par kid. La révocation d'une clé de signature est décidée par le
   registre des clés publiques, côté watermark : une clé révoquée refuse toutes les copies, même antérieures (écart au
   dossier v2.6, voir [`watermark.md`](watermark.md)).
-- Le module `medimage-audit` dispose de `CryptoLogKeyProvider` ; `InMemoryLogKeyProvider` reste réservé aux tests.
+- Ancrages du journal : `api.journal.ChainKeys`, voir [`audit.md`](audit.md). Les classes `InMemory…` ne servent qu'aux tests.

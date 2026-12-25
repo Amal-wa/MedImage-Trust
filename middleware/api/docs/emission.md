@@ -2,6 +2,28 @@
 
 Flux clinique et export de recherche, entre deux établissements ou dans le même. Contrat : `frontend/openapi/medimage.yaml`.
 
+```mermaid
+sequenceDiagram
+    participant C as Clinicien (H1)
+    participant A as api
+    participant B as Base et fichiers
+    participant S as Spécialiste (H2)
+    C->>A: émettre l'image vers le spécialiste
+    A->>B: relation ouverte ? zone validée ? clés présentes ?
+    A-->>C: 202, en file
+    A->>B: lit l'original de H1, compare son empreinte
+    A->>A: écrit les marques F, S, W, relit la copie
+    A->>B: deux fichiers chiffrés (clé de H1, clé de H2)
+    A->>B: une transaction : registre, dépôt, deux journaux
+    S->>A: ouvrir la boîte de réception
+    A-->>S: ses copies seulement
+    S->>A: télécharger
+    A->>B: écrit au journal d'abord
+    A-->>S: fichier DICOM
+    S->>A: vérifier la copie
+    A-->>S: verdict et motif
+```
+
 ## Demande (`POST /api/emissions`)
 
 Clinicien, authentification de moins de 5 minutes. Corps strict : `imageId`, `destinataireId`, `modeDegradeAccepte`, et
