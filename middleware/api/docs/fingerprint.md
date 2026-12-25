@@ -1,13 +1,12 @@
-# Module `medimage-fingerprint` (F08 / BF07 / BF08 / SEC-D04)
+# Package `fingerprint` : code du destinataire (SEC-D04)
 
-> Ancien `README.md` du module Maven `medimage-fingerprint`, devenu le package `tn.medimagetrust.fingerprint` du module `api` (voir [`../../README.md`](../../README.md)). Les commandes se lancent depuis la racine du dépôt.
-
+Package `tn.medimagetrust.fingerprint` du module [api](../README.md).
 
 Code de Tardos symétrique, c = 2, 1 024 symboles, ≤ 64 destinataires par image, écrit dans la couche robuste F du
-dossier v2.4 (§4.1, §8.2) : QIM sur DCT 8 × 8, 1 bit par coefficient, 8 coefficients par bloc, 128 blocs tirés
+dossier v2.6 (§4.1, §8.2) : QIM sur DCT 8 × 8, 1 bit par coefficient, 8 coefficients par bloc, 128 blocs tirés
 secrètement dans une classe F d'au moins 256 blocs.
 
-Dépendances : `medimage-crypto` (clé K_F, engagement `fCommit`) et `medimage-embedding` (canal
+Dépendances : `crypto` (clé K_F, engagement `fCommit`) et `embedding` (canal
 [`FBlockChannel`](../src/main/java/tn/medimagetrust/embedding/FBlockChannel.java), voir
 [`embedding.md`](embedding.md), section « Interface pour le module fingerprint »).
 
@@ -22,10 +21,10 @@ Dépendances : `medimage-crypto` (clé K_F, engagement `fCommit`) et `medimage-e
 | `FingerprintEmbedder` | écriture des 128 blocs (8 bits et 8 dithers chacun) et lecture (bloc illisible → 8 effacements) |
 | `TardosScorer`, `ThresholdCalibrator` | score ; seuil = z(eps/N) × sqrt(n lisibles) × 1,15 |
 | `ColluderAnalyzer`, `AttributionReport` | analyse CU08, verdicts à liste fermée, contrôle W/F |
-| `FingerprintService` | façade pour le module `web` (émission F09, analyse CU08) |
+| `FingerprintService` | façade pour api (émission, analyse) |
 | `CollusionSimulator`, `SimulationReport`, `SimulationMain` | Monte-Carlo SEC-D04 et rapport CI ; **sources de test** (`src/test/java`), absents du WAR (règles ArchUnit 7 et 8) |
 
-## Branchement sur le module embedding
+## Branchement sur `embedding`
 
 ```java
 // Émission
@@ -35,9 +34,9 @@ var e = fp.prepare(imageId, emissionId, recipientId);        // bits F + fCommit
 fp.embed(s.fChannel(), s.maskDigest(), e);                    // 128 blocs, avant writeS
 // ... writeS, writeW, finish()
 
-// Analyse d'une copie suspecte (service recréé avec le kid enregistré de l'émission)
+// Analyse d'une copie suspecte : service recréé avec le kid de l'émission, B_eff lu au registre
 Partitions p = Partitions.of(RoniDetector.detect(original));  // géométrie de l'émission
-fp.analyze(imageId, FBlockReader.of(copie, p), Digests.maskDigest(RoniDetector.detect(original)), candidats, wRecipient);
+fp.analyze(imageId, FBlockReader.of(copie, p, bEff), Digests.maskDigest(RoniDetector.detect(original)), candidats, wRecipient);
 ```
 
 ## Correspondance symbole → bloc → coefficient
@@ -46,7 +45,7 @@ fp.analyze(imageId, FBlockReader.of(copie, p), Digests.maskDigest(RoniDetector.d
 |---|---|
 | Blocs utilisés | `pos = PositionPermutation.select(K_F, maskDigest, classSize(), 128)` : 128 indices distincts de la classe F, ordre du mélange |
 | Symbole `i` (0 à 1 023) | bloc `pos[i / 8]`, coefficient `i % 8` (rang zigzag `6 + i % 8`, voir embedding) |
-| Dithers du bloc d'indice `b` | 8 valeurs `HmacStream(K_F, "MIT-FD-v1", maskDigest ‖ b (4 octets, gros-boutiste))`, chacune = 53 bits du flux → réel dans [0, 1) × Δ (Δ = 12) |
+| Dithers du bloc d'indice `b` | 8 valeurs `HmacStream(K_F, "MIT-FD-v1", maskDigest ‖ b (4 octets, gros-boutiste))`, chacune = 53 bits du flux → réel dans [0, 1) × Δ, avec Δ = Δ(B_eff), voir [`embedding.md`](embedding.md) |
 | Bloc illisible (`UNREADABLE`) | ses 8 symboles deviennent `ExtractedWord.ERASURE` |
 | Classe F < 256 blocs | `FingerprintException.Code.CAPACITY` (message sans taille), rien n'est écrit |
 | Blocs non choisis | jamais écrits |
@@ -69,7 +68,7 @@ dépendent que de sa place dans la classe.
 Collusions de 2 destinataires parmi 64, seuil inchangé (marge 1,15, ε = 10⁻³), longueur du code inchangée (1 024),
 graines fixes. Les symboles sont regroupés par blocs de 8 comme dans F.
 
-| Stratégie | Modèle | Sens en v2.4 |
+| Stratégie | Modèle | Statut |
 |---|---|---|
 | `DRAW` | chaque symbole pris chez l'un ou l'autre complice | gardée : mélange au niveau des coefficients |
 | `MIN_MAX` | minimum ou maximum de chaque symbole | gardée comme **cas pessimiste** : suppose que les complices lisent les bits, impossible sans K_F (dither secret) |
@@ -90,7 +89,7 @@ Résultats (`CollusionSimulationTest`) :
 
 Objectif tenu : 0 fausse accusation (borne haute à 95 % : 0,1 % par la règle des trois) et ≥ 99 % de détection. La
 perte des 3 répétitions ne coûte rien sans dégradation : elles ne servaient qu'à voter contre les effacements et les
-erreurs de pixel, ce que la v2.4 confie à la QIM. Les taux d'erreur QIM viennent des mesures du module embedding
+erreurs de pixel, ce que la QIM fait maintenant. Les taux d'erreur QIM viennent des mesures du package embedding
 (bruit gaussien sur les pixels) ; la simulation les suppose indépendants d'un symbole à l'autre.
 
 Bout en bout avec la vraie PRF : `EndToEndFingerprintTest` (100 collusions au bloc près sur le canal de test,
@@ -101,15 +100,13 @@ des blocs F lisibles, car le fond est plus présent en haut et en bas de l'image
 est donc testé sur le canal de test (`ColluderAnalyzerTest`). L'intégration utilise une KEK de test fixe pour être
 reproductible.
 
-## Reste à faire
+## Usage dans api et limites
 
-1. **Module web** : refuser le 65e destinataire d'une image ; enregistrer le `kid` de chaque émission ; analyse
-   réservée au responsable sécurité, annotée et journalisée, sans PII dans les logs ; image « non marquable » : mode
-   dégradé (F09). Conserver ou recalculer les partitions de l'émission pour l'analyse.
-2. **Watermark (W)** : signer `fCommit` (retourné par `FingerprintService.prepare`) dans la preuve W.
-3. **Banc d'attaques en CI** : JPEG Q75 et redimensionnement à 75 % sur de vraies copies (SEC-D04 demande ≥ 95 % des
-   symboles récupérés) ; la simulation ci-dessus ne couvre que des erreurs indépendantes.
-4. Recadrage à gauche ou en haut : la grille de blocs se décale, `FBlockReader` ne le compense pas (voir embedding).
+- 64 destinataires au plus par image, contrôle fait par la base. Le kid de chaque émission est au registre.
+- L'analyse est réservée au responsable sécurité et journalisée ([`controle-copies.md`](controle-copies.md)).
+- La simulation suppose des erreurs indépendantes. Les vraies attaques (JPEG Q75, réduction à 75 %) sont dans le
+  [banc de robustesse](../../../docs/ci-cd.md#banc-de-robustesse).
+- Recadrage à gauche ou en haut : la grille de blocs se décale, `FBlockReader` ne le compense pas.
 
 ## Décisions de conception (non fixées par le dossier)
 - Étiquettes `MIT-FB-v1` (biais) et `MIT-FD-v1` (dithers) : ajouts de l'équipe.

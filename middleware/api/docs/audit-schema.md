@@ -1,4 +1,4 @@
-# Schéma PostgreSQL du journal d'audit (prompt 14)
+# Schéma PostgreSQL du journal d'audit
 
 Fichier : [`../db/migration/V1__audit_log.sql`](../db/migration/V1__audit_log.sql) — tests : [`../db/test/`](../db/test/)
 (`db/test/run.sh`, base jetable). Exigences : SEC07, SEC09, SEC-R04. Complète [`audit.md`](audit.md).
@@ -63,17 +63,16 @@ sont jamais dans le dépôt. Aucun compte de l'application n'est membre de `audi
 **pendant la fenêtre de migration** du déploiement (`scripts/prod/db-window.sh`, installé en
 `/usr/local/sbin/medimage-db-window`) : au repos, il est `NOLOGIN` et membre d'aucun rôle, et le schéma `public`
 appartient à `platform_owner`, pas à lui. Pendant la fenêtre (quelques secondes, 15 min au plus), il garde ses droits
-sur la chaîne d'audit : risque restant, journalisé (journal système, DDL), que l'ancrage de la chaîne (prompt 14)
-détectera. Voir `docs/revue-coherence.md`, constat 62.
+sur la chaîne d'audit : risque restant, journalisé (journal système, DDL), que l'ancrage quotidien de la chaîne
+peut détecter. Voir la [revue de cohérence](../../../docs/revue-coherence.md), constat 62.
 
-## Pour l'implémentation Java (prompt 14)
+## Côté Java
 
 * `PostgresAuditStore.append` : un seul `INSERT`. SQLState **23505** → `AuditConflictException` (écriture concurrente
   ou tête déjà avancée : relire la tête et réessayer). SQLState 23514 (hash ou valeur refusée) → `AuditException`
   (c'est un bogue ou une attaque, pas un conflit).
 * `head()` = `ORDER BY seq DESC LIMIT 1`, `first()` = `ORDER BY seq ASC LIMIT 1`, `range()` = `WHERE seq BETWEEN ? AND ?`.
-* `PostgresAuditStore.purgeThrough(seq)` : `SELECT audit_purge_through(?)`, avec la connexion du compte `audit_maint_role`.
-* Deux sources de données (`app_role` et `audit_maint_role`) dans WildFly ; mots de passe dans le coffre Elytron.
+* La purge n'est appelée par aucune tâche : `audit_maint_role` n'a pas de compte de connexion.
 
 ## Tests
 
@@ -84,7 +83,7 @@ détectera. Voir `docs/revue-coherence.md`, constat 62.
   ayant le droit `DELETE`, rôle de maintenance) refusé, journal intact ; propriété à `audit_owner` (`NOLOGIN`) ; purge de
   la tête refusée ; chaîne qui continue après une purge. Le cas « superutilisateur devenu `audit_owner` » est exécuté
   puis annulé, pour que la limite reste visible. Retirer un trigger fait échouer les tests (testé).
-* CI : job `audit-schema` de `ci.yml` (service PostgreSQL 18, `db/test/run.sh`) ; pas encore un check requis.
+* CI : job `audit-schema` ([CI/CD](../../../docs/ci-cd.md)).
 * Java (`AuditSchemaSyncTest`) : les `CHECK` SQL sont identiques à `EventType` et `Result` ; `app_role` ne reçoit jamais
   `UPDATE`/`DELETE`/`TRUNCATE`. `AuditHashVectorsTest` : vecteurs communs. `AuditIdentifiersSyncTest` : listes blanches
   d'acteur, de ressource et de corrélation identiques dans core, dans `AuditEvent` (api) et dans les `CHECK`. Tournent

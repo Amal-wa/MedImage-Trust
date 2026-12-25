@@ -298,6 +298,34 @@ jobs:
       - name: Analyse des workflows (avec ShellCheck sur les blocs run)
         run: '"$RUNNER_TEMP/actionlint" -color'
 
+  liens:
+    # Liens internes et ancres de tous les fichiers Markdown du dépôt, hors ligne : aucun site tiers ne peut faire échouer
+    # ce job. Liens externes : liens-externes.yml, chaque semaine, sans bloquer.
+    name: liens internes (lychee)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # Binaire officiel de lycheeverse/lychee ; empreinte de l'asset relevée sur l'API GitHub le 24/12/2026. Changer les
+      # deux valeurs ensemble, ici et dans liens-externes.yml (voir docs/ci-cd.md).
+      LYCHEE_VERSION: 0.24.2
+      LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+    steps:
+      - uses: actions/checkout@v7
+      - name: Téléchargement de lychee et vérification de la somme SHA-256
+        run: |
+          archive="lychee-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/${archive}"
+          echo "${LYCHEE_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/lychee"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/lychee" --strip-components=1
+          "$RUNNER_TEMP/lychee/lychee" --version
+      - name: Liens internes et ancres (hors ligne)
+        run: |
+          git ls-files -z '*.md' \
+            | xargs -0 "$RUNNER_TEMP/lychee/lychee" --offline --include-fragments=full --no-progress
+
   migrations-immuables:
     # Une migration publiée sur main ne change plus jamais (docs/mise-en-production.md, « Base de données ») :
     # chaque V*.sql de main doit exister à l'identique dans la révision contrôlée ; noms V<n>__<description>.sql,

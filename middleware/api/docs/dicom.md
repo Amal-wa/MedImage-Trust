@@ -111,12 +111,12 @@ fenêtrage peuvent aider à reconnaître un type d'appareil. Une anatomie rare p
    représentation de l'original : pour un original signé, la valeur stockée de la copie vaut valeur de l'embedding
    moins 2^(B − 1). Les deux valeurs viennent du registre d'émission, jamais de la copie : le registre doit donc aussi
    enregistrer `PixelRepresentation` de l'original (colonne `emission.pixel_representation`, V8).
-5. **Plage de remplissage (profil 4, prompt 11).** `PixelPaddingValue` et `PixelPaddingRangeLimit` sont transmis
+5. **Plage de remplissage (profil 4).** `PixelPaddingValue` et `PixelPaddingRangeLimit` sont transmis
    ensemble à l'embedding (`PixelImage.withPixelPaddingRange`, même décalage que les pixels) : toute valeur de la plage
    est du remplissage, jamais modifiée, et son bloc n'entre pas dans la RONI. `PADDING_RANGE_UNSUPPORTED` est supprimé.
    Une limite sans `PixelPaddingValue` est incohérente (PS3.3 C.7.5.1.1.2) : rejet `MALFORMED`.
 6. **Annotation, overlay, courbe** : statuts distincts d'un rejet (image valide, aucune copie marquée), SEC-M04.
-7. **Textes : neutralisation des balises, rejet des caractères de contrôle (prompt 10b, SEC-D02).**
+7. **Textes : neutralisation des balises, rejet des caractères de contrôle (SEC-D02).**
    - Un caractère de contrôle interdit par le VR (tout caractère sous 0x20 sauf tabulation et sauts de ligne en LT,
      ST, UT, et le NUL final d'un UI ; DEL 0x7F) rejette le fichier (`SUSPICIOUS_TEXT`), comme les longueurs
      incohérentes et tous les autres pièges.
@@ -125,7 +125,7 @@ fenêtrage peuvent aider à reconnaître un type d'appareil. Une anatomie rare p
      même fichier contient aussi un caractère de contrôle interdit, le rejet l'emporte, sans signalement.
    - La valeur reste une donnée non fiable : jamais interprétée, jamais concaténée dans une requête, un chemin ou un
      message ; la copie écrite la conserve telle quelle (elle appartient à l'en-tête d'origine).
-   - **L'échappement à l'affichage est à la charge de la PWA (prompt 15)**, avec une CSP stricte (SEC-W01) : toute
+   - **L'échappement à l'affichage est à la charge de la PWA**, avec une CSP stricte (SEC-W01) : toute
      valeur d'en-tête DICOM est insérée comme texte (`textContent`), jamais comme HTML.
    - Raison : `<` et `>` sont des caractères légitimes des répertoires de caractères DICOM (par exemple « SEUIL > 40
      HU » dans une description) ; les rejeter refusait des fichiers valides sans protéger l'affichage, qui doit de
@@ -154,7 +154,7 @@ fenêtrage peuvent aider à reconnaître un type d'appareil. Une anatomie rare p
 
 | Test | Contenu |
 |---|---|
-| `DicomTrapTest` | 47 fichiers piégés rejetés, générés octet par octet (PE, ELF, 4 Mach-O, DICM absent, tailles, longueurs impaires ou aberrantes, longueur indéfinie hors séquence, profondeur 9, plus de 5 000 éléments dans le jeu de données et dans les méta-informations, en-tête et méta-informations au-delà de 1 Mio, JPEG, Big Endian, Deflate, Rows × Columns, multi-image, RGB, PALETTE COLOR, 32 bits, caractères de contrôle (BEL, DEL, ESC en LT, NUL dans un LO, balise mêlée à un caractère de contrôle), PixelData absent, tronqué, trop long, trop court, encapsulé, valeurs hors profondeur…) : motif attendu, message fixe sans valeur du fichier, événement d'audit pour les préambules seulement. 5 textes à balise neutralisés (`<script>` en LO et en UT, `<img onerror>` en PN, `>` seul, `<script>` dans un item de séquence) : acceptés, `DICOM_SUSPICIOUS_TEXT` émis une fois, valeur absente des événements, sorties, journaux et `toString`. Le prompt 10 comptait 44 fichiers piégés (47 tests avec 3 acceptations) |
+| `DicomTrapTest` | 47 fichiers piégés rejetés, générés octet par octet (PE, ELF, 4 Mach-O, DICM absent, tailles, longueurs impaires ou aberrantes, longueur indéfinie hors séquence, profondeur 9, plus de 5 000 éléments dans le jeu de données et dans les méta-informations, en-tête et méta-informations au-delà de 1 Mio, JPEG, Big Endian, Deflate, Rows × Columns, multi-image, RGB, PALETTE COLOR, 32 bits, caractères de contrôle (BEL, DEL, ESC en LT, NUL dans un LO, balise mêlée à un caractère de contrôle), PixelData absent, tronqué, trop long, trop court, encapsulé, valeurs hors profondeur…) : motif attendu, message fixe sans valeur du fichier, événement d'audit pour les préambules seulement. 5 textes à balise neutralisés (`<script>` en LO et en UT, `<img onerror>` en PN, `>` seul, `<script>` dans un item de séquence) : acceptés, `DICOM_SUSPICIOUS_TEXT` émis une fois, valeur absente des événements, sorties, journaux et `toString` |
 | `DicomFuzzTest` | 200 mutations à graine fixe : 0 plantage non maîtrisé, 0 dépassement du délai |
 | `DicomReaderTest` | Explicit et Implicit VR LE, 8 bits à nombre de pixels impair, représentation signée, `PixelPaddingValue`, MG, statuts non marquables, délai (flux bloqué, flux lent) |
 | `DicomWriterTest` | SEC-D07 (élément privé, séquence privée, octets de fin, valeurs extrêmes : absents de la copie ; copie identique hors RONI, `SOPInstanceUID` et attributs signés) ; mode signé 12 bits et 8 bits à fond nul, original signé : attributs 1 / 16 / 16 / 15, valeurs négatives relues, mêmes blocs W, S, F |
@@ -166,20 +166,20 @@ fenêtrage peuvent aider à reconnaître un type d'appareil. Une anatomie rare p
 
 | Fichiers | Syntaxe | Modalité | BitsAllocated / B | PixelRepresentation | PixelPaddingValue | Statut |
 |---|---|---|---|---|---|---|
-| ct-01-ge (5) | Explicit VR LE | CT | 16 / 16 (B_eff 12) | 1 | −2000 | marquable, copie non signée (prompt 12 ; prompt 11 : `GUARD_VIOLATION` ; prompt 10 : `PIXEL_PADDING_IN_RONI`) |
+| ct-01-ge (5) | Explicit VR LE | CT | 16 / 16 (B_eff 12) | 1 | −2000 | marquable, copie non signée |
 | ct-02-philips (5) | Explicit VR LE | CT | 16 / 12 | 0 | — | marquable, copie signée, PSNR ≥ 61,3 dB |
 | ct-03-siemens (5) | Explicit VR LE | CT | 16 / 12 | 0 | — | marquable, copie signée, PSNR ≥ 61,2 dB |
 | mr-01-ge (5) | Explicit VR LE | MR | 16 / 16 (B_eff 10) | 1 | 0 | non marquable : `GUARD_VIOLATION` (3 coupes) ou `FINAL_CHECK_FAILED:PADDING_PRODUCED` (p20, p35) |
-| mr-02-siemens (5) | Explicit VR LE | MR | 16 / 12 (B_eff 8) | 0 | — | marquable, copie signée (prompt 12 ; prompt 11 : `GUARD_VIOLATION`) |
-| mg-01-victre (1) | Implicit VR LE | MG | 16 / 16 (B_eff 16) | 0 | — | non marquable : `EMBEDDING_RANGE_UNSUPPORTED` (16 bits réellement utilisés, pas de mode signé ; prompt 10 : `GUARD_VIOLATION`) |
+| mr-02-siemens (5) | Explicit VR LE | MR | 16 / 12 (B_eff 8) | 0 | — | marquable, copie signée |
+| mg-01-victre (1) | Implicit VR LE | MG | 16 / 16 (B_eff 16) | 0 | — | non marquable : `EMBEDDING_RANGE_UNSUPPORTED` (16 bits réellement utilisés, pas de mode signé) |
 
 Causes détaillées (profil 4) : [`embedding.md`](embedding.md), « Profil 4 : corpus ».
 
 ## Limites connues
 
 - Corpus sans radiographie (CR, DX) ; une seule mammographie.
-- 6 fichiers du corpus sur 26 ne sont pas marquables (prompt 12, profondeur effective) : 5 IRM GE (bandes de stabilité
+- 6 fichiers du corpus sur 26 ne sont pas marquables : 5 IRM GE (bandes de stabilité
   occupées, ou valeur de remplissage 0 produite par le marquage d'un fond voisin de 0) et la MG (16 bits réellement
   utilisés, pas de mode signé). Ce sont des refus de l'embedding, en échec fermé, pas des rejets de lecture.
 - Les balises sont acceptées et signalées : la sûreté de l'affichage repose sur l'échappement de la PWA et sa CSP
-  (prompt 15), à tester de bout en bout quand la PWA existera.
+  (`xss.test.tsx`, `csp.spec.ts`).

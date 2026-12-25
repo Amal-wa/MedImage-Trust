@@ -1,15 +1,13 @@
-# medimage-embedding — brique commune d'incorporation (profil 4)
+# Package `embedding` : brique commune d'incorporation (profil 4)
 
-> Ancien `README.md` du module Maven `medimage-embedding`, devenu le package `tn.medimagetrust.embedding` du module `api` (voir [`../../README.md`](../../README.md)). Les commandes se lancent depuis la racine du dépôt.
+Package `tn.medimagetrust.embedding` du module [api](../README.md).
 
-
-Référence : dossier **v2.4**, `docs/MedImage-Trust_v2.4_complet.pdf` : §4.1 (profil d'incorporation v2), tableau
+Référence : [dossier v2.6](../../../docs/MedImage-Trust_v2.6_complet.pdf) : §4.1 (profil d'incorporation v2, remplacé ici par le profil 4), tableau
 SEC-M (intégrité diagnostique), conditions G2 à G7 (« conditions pour marquer une image ») et §8.3 (formats binaires).
-Le PDF v2.3 est obsolète.
 
 ## Rôle
 
-Ce module est la base commune des modules `watermark`, `stego` et `fingerprint`. Il :
+Ce package est la base commune de `watermark`, `stego` et `fingerprint`. Il :
 
 1. trouve la zone où l'on a le droit d'écrire (**RONI**), de façon déterministe ;
 2. la découpe en partitions **W** (26 blocs), **S** (8 blocs) et **F** (le reste, au moins 256 blocs) ;
@@ -17,7 +15,7 @@ Ce module est la base commune des modules `watermark`, `stego` et `fingerprint`.
 4. vérifie les invariants avant de rendre une copie marquée (échec fermé).
 
 Il ne connaît **aucune clé** et **aucun format de charge utile**. Il écrit les octets (S, W) ou les bits et dithers
-(F) qu'on lui donne. Il ne lit pas le DICOM : `medimage-dicom` lui fournira un `PixelImage`. Aucune dépendance hors
+(F) qu'on lui donne. Il ne lit pas le DICOM : `dicom` lui donne un `PixelImage`. Aucune dépendance hors
 JDK (JUnit en test). Package : `tn.medimagetrust.embedding`.
 
 ## Classes
@@ -29,7 +27,7 @@ JDK (JUnit en test). Package : `tn.medimagetrust.embedding`.
 | `PixelImage` | publique (classe finale) | Image immuable en `char[]` : non signée, ou copie signée en complément à deux (`signed()`, `signedFromShorts(...)`) ; seul endroit des conversions (`encode`, `decode`) ; `PixelPaddingValue` facultatif ; copie défensive en entrée et en sortie, validation complète ; `fromInts(...)` pour les tests et les petits appels. |
 | `Photometric` | publique (enum) | `MONOCHROME1`, `MONOCHROME2` (information seulement). |
 | `RoniDetector` | publique | `detect(image)` avec refus ; `candidates(marked)` pour le vérificateur (T ± 4, sans refus). |
-| `RoniProfile` | publique | Seuil T, polarité, blocs RONI en ordre raster, masque par pixel, `profileVersion = 3`. |
+| `RoniProfile` | publique | Seuil T, polarité, blocs RONI en ordre raster, masque par pixel, `profileVersion = 4`. |
 | `BackgroundPolarity` | publique (enum) | `DARK` (fond si q ≤ T) ou `LIGHT` (fond si q > T). |
 | `Partitions` | publique | Découpage 26 / 8 / reste ; géométrie des blocs. |
 | `FBlockChannel` | publique (interface) | Canal F donné au module fingerprint. |
@@ -46,10 +44,10 @@ JDK (JUnit en test). Package : `tn.medimagetrust.embedding`.
 ## Utilisation
 
 ```java
-// medimage-dicom, juste après la lecture des dimensions dans l'en-tête, avant de décoder les pixels :
+// dicom, juste après la lecture des dimensions dans l'en-tête, avant de décoder les pixels :
 EmbeddingLimits.checkDimensions(rows, cols, bitsStored);
 
-// Émission (module web) :
+// Émission :
 EmbeddingSession s = EmbeddingSession.open(image);      // RONI + partitions, ou EmbeddingException
 FBlockChannel f = s.fChannel();                           // donné au module fingerprint
 //   f.write(fIndex, bits8, dither8) pour 128 blocs choisis secrètement dans [0, f.classSize())
@@ -74,7 +72,7 @@ for (RoniProfile cand : RoniDetector.candidates(suspect, bEffDuRegistre)) {
 }
 ```
 
-Les refus sont des constantes d'`enum` stables, à journaliser telles quelles via `medimage-audit` :
+Les refus sont des constantes d'`enum` stables, à journaliser telles quelles par le journal d'audit :
 `e.auditCode()` vaut par exemple `TOO_FEW_RONI_BLOCKS` ou `FINAL_CHECK_FAILED:ROI_MODIFIED` (format
 `[A-Za-z0-9._:-]{1,64}`, alphabet de la ressource du journal). Les messages sont des textes fixes **sans aucun chiffre** (ni dimension, ni valeur de pixel).
 
@@ -99,7 +97,7 @@ produite dans la RONI) : les deux hypothèses de l'argument de stabilité, véri
 
 ## Algorithme (profil 4)
 
-Profil 4 (prompt 11) : la RONI est décidée **par blocs** 8 × 8 complets alignés sur (0, 0), sur des statistiques que
+La RONI est décidée **par blocs** 8 × 8 complets alignés sur (0, 0), sur des statistiques que
 le marquage ne peut pas faire basculer. Notations : `S_b` somme des 64 valeurs décodées du bloc `b` ; `q = valeur >> 2`
 (décalage arithmétique, négatif pour une copie signée) ; ε = `BLOCK_SUM_DRIFT` = 96 ; `D_q = Δ(B)/4 + 1` (49 en
 12 bits). Le remplissage (`PixelPaddingValue`, ou la plage jusqu'à `PixelPaddingRangeLimit`) n'est ni corps ni RONI.
@@ -133,14 +131,14 @@ le marquage ne peut pas faire basculer. Notations : `S_b` somme des 64 valeurs d
 `(h, j)` ; masques identiques dédoublonnés. Le vérificateur ne contrôle pas les bandes : il applique chaque coupe et
 compare le masque au condensat signé dans W. Le profil retient `cutIndex() = 4h + j`.
 
-## Profondeur effective B_eff (prompt 12)
+## Profondeur effective B_eff
 
 `B_eff = max(8, ceil(log2(vmax − vmin + 1)))`, plafonnée à `BitsStored`, où `vmin` et `vmax` sont pris sur les pixels
 de l'original hors remplissage (`PixelPaddingValue` et sa plage) ; image entièrement de remplissage : 8
 (`PixelImage.effectiveBits()`). Elle est calculée **une seule fois, sur l'original, à l'émission**
 (`EmbeddingSession.open`), et remplace B partout où le profil en dépend :
 
-| Grandeur | Profil 4 (prompt 11) | Profil 4 avec B_eff (prompt 12) |
+| Grandeur | Avant B_eff | Avec B_eff |
 |---|---|---|
 | pas de la QIM | Δ(BitsStored) | Δ(B_eff) = 12 × 2^(B_eff − 8) |
 | écart F maximal | Δ(BitsStored) | Δ(B_eff) |
@@ -194,7 +192,7 @@ unique `d ≥ C`, un bloc inclus de distance juste au-dessus de `C` peut passer 
 candidat ne tombe à moins de ε de la coupe, d'où le choix parmi plusieurs coupes à bandes disjointes. Même raisonnement
 pour les pixels et la coupe de premier plan, avec `D_q`.
 
-### Profil 4 : diagnostic du corpus (prompt 11, avant le changement de profil)
+### Profil 4 : diagnostic du corpus (avant le changement de profil)
 
 Garde pixel par pixel du profil 3 (`g = 4 × 2^(B − 8)` niveaux de q), sur les 16 fichiers non marquables :
 
@@ -213,7 +211,7 @@ règle « moyenne du bloc à une marge ≥ garde(B) » de même (IRM Siemens : `
 
 ### Profil 4 : corpus
 
-Avec la profondeur effective (prompt 12) ; entre parenthèses, l'état du prompt 11.
+Avec la profondeur effective ; entre parenthèses, l'état d'avant.
 
 | Fichiers | BitsStored → B_eff (plage utile) | T | D_q | demi-contraste | Statut | Cause |
 |---|---|---|---|---|---|---|
@@ -223,94 +221,6 @@ Avec la profondeur effective (prompt 12) ; entre parenthèses, l'état du prompt
 | mr-01-ge, p65, p80 | 16 → 10 (1 à 557) | 8 221 | 13 | 13 | GUARD_VIOLATION (inchangé) | `h = 0` : bande de pixels occupée ; `h = 1` (`H = 13`, au demi-contraste) : bandes de blocs occupées pour toutes les coupes de marge |
 | mr-01-ge-p20, p35 | 16 → 10 | 8 243, 8 246 | 13 | — | FINAL_CHECK_FAILED:PADDING_PRODUCED (GUARD_VIOLATION) | une coupe à bandes vides existe, mais le fond touche la valeur de remplissage 0 : le marquage (bit de poids faible de S ou W) produirait 0, copie refusée par le contrôle final |
 | mg-01-victre | 16 → 16 (399 à 56 384) | 6 935 | 769 | 3 113 | EMBEDDING_RANGE_UNSUPPORTED (inchangé) | 16 bits réellement utilisés : Δ(16) = 3 072, la couche F sortirait de `[0, 65 535]`, pas de mode signé possible en 16 bits |
-
-## Profondeur effective B_eff (prompt 12)
-
-`B_eff = max(8, ceil(log2(vmax − vmin + 1)))`, plafonnée à `BitsStored`, où `vmin` et `vmax` sont pris sur les pixels
-de l'original hors remplissage (`PixelPaddingValue` et sa plage) ; image entièrement de remplissage : 8
-(`PixelImage.effectiveBits()`). Elle est calculée **une seule fois, sur l'original, à l'émission**
-(`EmbeddingSession.open`), et remplace B partout où le profil en dépend :
-
-| Grandeur | Profil 4 (prompt 11) | Profil 4 avec B_eff (prompt 12) |
-|---|---|---|
-| pas de la QIM | Δ(BitsStored) | Δ(B_eff) = 12 × 2^(B_eff − 8) |
-| écart F maximal | Δ(BitsStored) | Δ(B_eff) |
-| dérive d'un pixel `D_q`, coupes de premier plan | Δ(BitsStored)/4 + 1 | Δ(B_eff)/4 + 1 |
-| pic du PSNR (contrôle final) | 2^BitsStored − 1 | 2^B_eff − 1, la dynamique réellement visible (plus strict) |
-| plage des valeurs écrites, mode signé | `BitsStored` | inchangé : `BitsStored` ; le mode signé ne s'active que si une valeur sort de cette plage |
-| `roiDigest`, relecture d'une copie signée | `BitsStored` | inchangé |
-
-**Contrat du registre d'émission** (table `emission`, V8 ; écrit par `EmissionService`) : le registre enregistre `B_eff`
-(`EmbeddingResult.effectiveBits()`) **à la place de B**, et garde `BitsStored` (`EmbeddingResult.bitsStored()`) et
-`PixelRepresentation` de l'original (module dicom). Le vérificateur ne recalcule jamais `B_eff` : il la lit dans le
-registre et la passe à `FBlockReader.of(copie, partitions, B_eff)` et à `RoniDetector.candidates(copie, B_eff)`. Une
-copie attaquée ne peut donc pas la modifier ; un `B_eff` faux fourni par l'appelant fait échouer l'attribution
-(`EffectiveDepthTest`).
-
-Le seuil, l'Otsu, la polarité et les blocs ne dépendent pas de `B_eff` : seules les coupes de premier plan
-(`H_h = h × D_q`) et la bande des pixels en dépendent, et le vérificateur utilise la même valeur que l'émetteur.
-L'argument de stabilité ci-dessous vaut donc tel quel, avec `D_q = Δ(B_eff)/4 + 1`.
-
-## Stabilité du masque (SEC-M01) : argument
-
-Hypothèses, toutes vérifiées sur chaque copie par le contrôle final : (H1) la ROI est identique bit à bit ; (H2) un
-pixel de la RONI bouge d'au plus `D_q` niveaux de q (F : au plus Δ(B), multiple de 4, plus un écartement d'au plus 1
-du remplissage ; S et W : 1) ; (H3) la somme de chaque bloc de la RONI bouge d'au plus ε = 96 (S et W : 64 × 1 ; F :
-la QIM ne touche que les rangs zigzag 6 à 13, la composante continue et donc la somme sont exactes avant arrondi,
-l'arrondi des 64 pixels ajoute au plus 32, l'écartement du remplissage au plus 64 ; contrôle `BLOCK_SUM_DRIFT`) ;
-(H4) aucun pixel modifié ne prend une valeur de remplissage (écartement dans F, contrôle `PADDING_PRODUCED`).
-
-Soit `(T, h, j)` le choix de l'émetteur. Sur la copie, avec les mêmes paramètres :
-
-1. **Remplissage** : les blocs de remplissage sont identiques (pixels hors RONI inchangés, H4 dans la RONI).
-2. **Premier plan** : identique. Un pixel de premier plan n'est jamais dans la RONI (son bloc est exclu), donc
-   inchangé ; un pixel de la RONI est à plus de `D_q` niveaux de la coupe (bande des pixels vide) et, par H2, ne la
-   franchit pas ; les autres pixels sont inchangés. Le voisinage « premier plan » de chaque bloc est donc identique.
-3. **Côté des blocs** : un bloc de la RONI a `d_b ≥ C_j + ε` (bande des blocs vide) et, par H3, `d_b' ≥ C_j ≥ 2ε ≥ 1` :
-   il reste du côté du fond ; les autres blocs sont inchangés.
-4. **Polarité** : seuls les pixels du bord situés dans la RONI bougent, et seuls ceux à moins de `D_q` du seuil peuvent
-   changer de côté ; l'écart `|sombres − clairs| > 2F` garantit la même majorité.
-5. **Parcours et érosion** : fonctions des seuls côtés des blocs et du remplissage, donc identiques ; candidats
-   identiques.
-6. **Coupe de marge** : les candidats hors RONI sont inchangés, de distance `< C_j − ε < C_j` ; ceux de la RONI ont
-   `d_b' ≥ C_j`. La RONI recalculée est identique.
-
-Il reste le seuil : la copie retrouve `T` si son Otsu est à ± 4 de `T` (`T_SEARCH`, inchangé). L'Otsu porte sur les
-moyennes de blocs, qui bougent d'au plus 1,5 valeur (0,375 niveau de q) dans la RONI : beaucoup plus stable que
-l'histogramme des pixels. Le contrôle final vérifie que le masque d'origine est bien parmi les candidats
-(`MASK_UNSTABLE` sinon, échec fermé).
-
-Pourquoi des bandes et non une marge fixe : un bloc exclu n'est pas modifié, un bloc inclus l'est. Avec une règle
-unique `d ≥ C`, un bloc inclus de distance juste au-dessus de `C` peut passer dessous sur la copie : il faut qu'aucun
-candidat ne tombe à moins de ε de la coupe, d'où le choix parmi plusieurs coupes à bandes disjointes. Même raisonnement
-pour les pixels et la coupe de premier plan, avec `D_q`.
-
-### Profil 4 : diagnostic du corpus (prompt 11, avant le changement de profil)
-
-Garde pixel par pixel du profil 3 (`g = 4 × 2^(B − 8)` niveaux de q), sur les 16 fichiers non marquables :
-
-| Fichiers | B | T | Polarité | Blocs avant garde | Blocs avec remplissage | Pixels hors garde | Blocs hors garde (bord du corps / bord du remplissage / fond) | Blocs restants si exclusion |
-|---|---|---|---|---|---|---|---|---|
-| ct-01-ge (5) | 16 | 7 941 | sombre | 580 | 580 (tous) | 0 | 0 | 0 |
-| mr-01-ge | 16 | 8 222 | sombre | 3 271 | 1 212 | 131 776 | 2 059 (202 / 214 / 1 643) | 0 |
-| mr-01-ge-p20 / p35 / p65 / p80 | 16 | 8 227 à 8 246 | sombre | 3 164 à 3 266 | 1 220 à 1 224 | 124 416 à 130 688 | 1 944 à 2 042 (157-205 / 214 / 1 573-1 623) | 0 |
-| mr-02-siemens (5) | 12 | 18 à 22 | sombre | 2 766 à 2 773 | 0 | 177 024 à 177 472 | 2 766 à 2 773 (114 / 0 / 2 652-2 659) | 0 |
-| mg-01-victre | 16 | 6 917 | sombre | 39 436 | 0 | 56 | 1 (1 / 0 / 0) | 39 435 |
-
-Lecture : CT GE, l'Otsu sur les pixels séparait le remplissage (−2 000) du reste, le « fond » n'était que le
-remplissage ; IRM, **tous** les blocs violaient la garde (Siemens : `T` = 18 à 22 q, inférieur à la garde de 64 q
-elle-même) ; MG, un seul bloc fautif. Exclure les blocs fautifs pixel par pixel ne rendait que la MG marquable, et la
-règle « moyenne du bloc à une marge ≥ garde(B) » de même (IRM Siemens : `T − moyenne` < 20 q < 64 q).
-
-### Profil 4 : corpus
-
-| Fichiers | B (plage réelle, bits utiles) | T | D_q | demi-contraste | Statut | Cause |
-|---|---|---|---|---|---|---|
-| ct-02-philips (5), ct-03-siemens (5) | 12 (0 à 2 844, 12) | 125 à 157 | 49 | 55 à 60 | marquable | coupe `h = 0` à `h = 1`, masque identique dans 200 marquages sur 200 |
-| ct-01-ge (5) | 16 (0 à 2 077, 12) | 8 325 | 769 | 58 | GUARD_VIOLATION | le remplissage est exclu et l'Otsu sépare enfin l'air du tissu (957 candidats), mais `h = 0` a sa bande de pixels occupée et `h ≥ 1` (`H ≥ 769`) dépasserait le demi-contraste (58) |
-| mr-01-ge (5) | 16 (1 à 557, 10) | 8 221 | 769 | 13 | GUARD_VIOLATION | même cause : `D_q(16)` sans rapport avec la dynamique utile |
-| mr-02-siemens (5) | 12 (0 à 226, 8) | 18 | 49 | 9 | GUARD_VIOLATION | bande de pixels et polarité instables à `h = 0` ; `h = 1` (`H = 49`) dépasserait le demi-contraste (9) |
-| mg-01-victre | 16 (399 à 56 384, 16) | 6 935 | 769 | 3 113 | EMBEDDING_RANGE_UNSUPPORTED | RONI trouvée à `h = 1`, mais la couche F sortirait de `[0, 65 535]` (fond vers 400, Δ(16) = 3 072) et le mode signé est impossible en 16 bits |
 
 ## Couche F : QIM sur DCT 8 × 8
 
@@ -330,7 +240,7 @@ règle « moyenne du bloc à une marge ≥ garde(B) » de même (IRM Siemens : `
 
 ## Condensats : encodage exact (à reproduire à l'identique dans `watermark`)
 
-**Origine.** Les trois formules viennent du §8.3 de la v2.4, qui précise seulement « version 1, big-endian ». Le reste
+**Origine.** Les trois formules viennent du §8.3 du dossier, qui précise seulement « version 1, big-endian ». Le reste
 de l'encodage **ne vient pas du dossier** mais de la spécification de ce module :
 
 - les tailles des champs : 4 octets pour `rows` et `cols`, 1 pour `bitsStored`, 2 par pixel ;
@@ -388,23 +298,6 @@ public interface FBlockChannel {
 - `dither8` : 8 valeurs finies dans `[0, qimDelta())`, dérivées de K_F par le module fingerprint ; ce module ne voit
   aucune clé. Les tirages ne dépendent pas de Δ : seule l'échelle change (identiques en 8 bits).
 
-**Ce qui change par rapport à l'ancien `FPartition` (v2.3, encore dans `medimage-fingerprint`)** — je n'ai pas touché
-au code de ce module, voici seulement les écarts à reprendre :
-
-| | `FPartition` (v2.3) | `FBlockChannel` (v2.4) |
-|---|---|---|
-| Unité | 1 pixel | 1 bloc 8 × 8 = 8 bits |
-| Insertion | LSB du pixel | QIM (Δ(B), 12 en 8 bits) sur les rangs zigzag 6 à 13 de la DCT |
-| Classe F | pixels de la RONI de rang modulo 10 dans [4, 9] | blocs de la RONI après les 26 W et les 8 S |
-| Taille minimale | 6 144 pixels (`MIN_F_CLASS_PIXELS`) | 256 blocs (`MIN_F_CLASS_BLOCKS`) |
-| Capacité utilisée | 3 072 bits (1 024 symboles × 3 répétitions) | 128 blocs × 8 = 1 024 bits : **1 bit par symbole, sans répétition** |
-| Paramètre de lecture | rang | indice de bloc + 8 dithers |
-| Robustesse | aucune (LSB fragile) | robuste à un bruit faible (voir mesures) |
-
-Conséquences pour `FingerprintParams` : `REPETITIONS = 3`, `CODE_BITS = 3 072` et `MIN_F_CLASS_PIXELS = 6 144` ne
-correspondent plus à la v2.4. L'adaptateur devra faire `symbole i → (bloc secret i / 8, bit i % 8)`, tirer les
-128 blocs dans `[0, classSize())` (libellé `MIT-POS-v1`) et les dithers par bloc.
-
 ## Mesures
 
 Obtenues avec `MeasurementsTest` (lignes `[MESURE]` de la sortie de `mvn -B test`), JDK 25, Windows 11, poste
@@ -422,17 +315,19 @@ portable, profil 3. Les temps sont indicatifs et ne sont pas vérifiés par les 
 Le PSNR 12 bits baisse d'environ 23 dB : c'est l'effet attendu d'un pas 16 fois plus grand (20 log10 16 ≈ 24 dB), et
 il rejoint celui des images 8 bits (≈ 61 dB sur les mêmes fantômes au banc de robustesse), bien au-dessus du critère de
 40 dB.
+
+| Mesure de temps | Résultat |
+|---|---|
 | Temps 512 × 512 : détection seule (`int[]` → `char[]` et masques en bits) | ≈ 3,0 ms → ≈ 5,6 ms |
 | Temps 512 × 512 : session complète (F 128 blocs, S, W, contrôle final) | ≈ 30,4 ms → ≈ 14 ms |
 | Session complète sur 36 Mpx (6 000 × 6 000, 16 bits), `-Xmx300m` | open ≈ 1,1 s ; F, S, W ≈ 0,3 s ; finish ≈ 1,0 s |
-| `mvn -B test` sur le module (85 tests au moment de cette mesure, test mémoire exclu ; 110 aujourd'hui dans le package `embedding`) | ≈ 20 à 30 s |
 
 La détection est un peu plus lente (lecture des masques bit à bit). La session est deux fois plus rapide : le
 contrôle final s'arrête au premier masque candidat identique, au lieu de calculer les 9 masques candidats.
 
 ## Bilan mémoire (36 Mpx)
 
-Budget du dossier v2.4 (§ « Mémoire ») : original 72 Mo + copie 72 Mo + masque 36 Mo + tampon 36 Mo ≈ 216 Mo par
+Budget du dossier (§ « Mémoire ») : original 72 Mo + copie 72 Mo + masque 36 Mo + tampon 36 Mo ≈ 216 Mo par
 traitement (4 traitements simultanés, tas de 2 Gio) ; plafond absolu 250 Mio. Pour n = 36 000 000 pixels
 (6 000 × 6 000) :
 
@@ -484,7 +379,7 @@ bloc (70 Kio à 36 Mpx) au lieu d'un bit par pixel : `RoniDetector.candidates` p
 
 Les classes de test portent `@Tag` avec l'identifiant. Pour lancer une exigence : `mvn -B -f middleware/pom.xml -pl api test -Dgroups=SEC-M01`.
 
-| Exigence (v2.4) | Ce qui est prouvé | Test(s) |
+| Exigence | Ce qui est prouvé | Test(s) |
 |---|---|---|
 | SEC-M01 | RONI déterministe du profil 4 ; masque recalculé sur la copie identique à l'original (même seuil et même coupe), et dans les candidats : fantômes (dont fond bruité près du seuil, blocs à la marge, remplissage) et corpus réel (20 marquages par fichier marquable) | `OtsuTest`, `RoniDetectorTest`, `ErosionTest`, `PartitionsTest`, `MaskStabilityTest`, `InvariantPropertyTest`, `ProfileFourTest`, `MaskStabilityCorpusTest` (corpus) |
 | SEC-M03 (a) et (b) | contrôle automatique : ROI identique, écart ≤ 1 (S, W) et ≤ Δ(B) (F), PSNR ≥ 40 dB (MAX = 2^B − 1 de l'original) ; mutation d'écriture détectée ; jamais d'écrêtage : mode signé (valeurs hors plage seulement dans la RONI) ou refus explicite ; sorties 8 bits identiques au profil 2. Le point (c), attributs d'interprétation inchangés, **n'est pas couvert ici** (limite 10), sauf la dérogation documentée du mode signé | `FailClosedTest`, `EmbeddingSessionTest`, `LsbChannelTest`, `DctQimTest`, `InvariantPropertyTest`, `DepthAndSignedOutputTest`, `NonRegression8BitTest`, `NonRegression8BitChainTest` |
@@ -496,7 +391,7 @@ Les classes de test portent `@Tag` avec l'identifiant. Pour lancer une exigence 
 | SEC-D03 | condensats signés par W : encodage figé, sensibles à la ROI et au masque, insensibles à F | `DigestsTest`, `EmbeddingSessionTest`, `LsbChannelTest` |
 | SEC-D04 | couche F : 8 bits par bloc par QIM sur DCT au pas Δ(B_eff), 128 blocs, lecture d'une copie recadrée ; B_eff calculée sur l'original et fournie par le registre (un B_eff faux fait échouer l'attribution) ; copie signée relue : mêmes blocs W, S et F | `DctQimTest`, `PartitionsTest`, `EmbeddingSessionTest`, `MeasurementsTest`, `DepthAndSignedOutputTest`, `RegistryDepthTest`, `EffectiveDepthTest` |
 
-La correspondance suit les conditions G de la v2.4 (« conditions pour marquer une image ») :
+La correspondance suit les conditions G du dossier (« conditions pour marquer une image ») :
 
 | Condition | Exigences |
 |---|---|
@@ -508,19 +403,19 @@ La correspondance suit les conditions G de la v2.4 (« conditions pour marquer u
 
 ## Décisions de conception
 
-Choix retenus là où la v2.4 laisse une marge, avec leur raison.
+Choix retenus là où le dossier laisse une marge, avec leur raison.
 
 1. **Garde : remplacée au profil 4 par des décisions de blocs à bandes de stabilité** (décisions 16 à 20). Au profil 3,
    un seul pixel de la RONI à moins de `guardQ(B)` niveaux du seuil faisait refuser l'image ; la variante « exclure le
    bloc fautif » était écartée parce que le masque aurait dépendu de la garde. Le profil 4 la rend possible en décidant
    sur des grandeurs que le marquage ne fait pas basculer, et en prouvant que le vérificateur retrouve la décision.
 2. **Dimensions : limite de 8 192 par côté** (`MAX_DIMENSION`), en plus de `rows × cols ≤ 36 000 000`, parce
-   que la v2.4 (SEC-F02) l'exige. `rows` ou `cols` ≤ 0 → `INVALID_INPUT` ; dimensions trop grandes ou produit qui
+   que le dossier (SEC-F02) l'exige. `rows` ou `cols` ≤ 0 → `INVALID_INPUT` ; dimensions trop grandes ou produit qui
    déborde d'un `int` → `IMAGE_TOO_LARGE` (calcul en `long`). `bitsStored` hors de [8, 16] → `INVALID_INPUT`.
 3. **Égalités d'Otsu** : moyenne entière des seuils ex aequo (voir Algorithme). Avec la règle « premier maximum »
    (celle de nombreuses bibliothèques), le seuil tombe au sommet du bruit du fond : les pixels de fond les plus clairs
    sont alors à moins de la garde du seuil, et une image à fond bien séparé (comme le fantôme normal) serait refusée
-   pour `GUARD_VIOLATION`. C'est un choix d'implémentation que la v2.4 ne fixe pas ; le vérificateur utilise le même
+   pour `GUARD_VIOLATION`. C'est un choix d'implémentation que le dossier ne fixe pas ; le vérificateur utilise le même
    code, donc il reste cohérent. L'histogramme d'une copie signée couvre toute la plage d'un entier signé 16 bits :
    un décalage d'indices ne change ni la variance inter-classes ni la moyenne des seuils ex aequo.
    Histogramme à une seule valeur : `T` = cette valeur.
@@ -535,7 +430,7 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
    `RANGE_OUTSIDE_RONI` (valeur hors de `[0, 2^B − 1]` ailleurs que dans la RONI d'une copie signée). Ordre des
    contrôles : ROI et plage, écarts, PSNR, relectures S, W, F, masque.
 7. **Arrondis** : `floor(x + 0,5)` pour la QIM et la DCT inverse ; égalité de distance à l'extraction → bit 0.
-8. **`Photometric` n'intervient pas dans la détection** : la polarité vient du bord, comme le dit la v2.4.
+8. **`Photometric` n'intervient pas dans la détection** : la polarité vient du bord, comme le dit le dossier.
 9. **Mémoire à 36 Mpx.** `PixelImage` stocke des `char[]`, les masques sont compactés à 1 bit par pixel, et l'image
    marquée reprend la copie de travail sans copie. Pic estimé ≈ 165 Mio (173 Mo). Le mode signé n'ajoute aucun
    tableau : la copie signée occupe le même `char[]`.
@@ -616,11 +511,11 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
     au bord, mais une majorité de blocs du bord du côté du corps, chaque bloc voyant 8 px de profondeur). Le contrôle
     `|sombres − clairs| > 2F` rend la décision prouvablement stable.
 20. **Bornes de vérification.** Le vérificateur essaie 9 seuils × 8 coupes de premier plan × 4 coupes de marge, chaque
-    essai en O(nombre de blocs) après un seul parcours des pixels. Mesure (prompt 12, `VerifierPerformanceTest`,
+    essai en O(nombre de blocs) après un seul parcours des pixels. Mesure (`VerifierPerformanceTest`,
     `-Dgroups=perf`, poste de développement) : fantôme de 36 Mpx, 0,18 s pour la détection, 0,99 s pour les 288
     essais du pire cas (masque absent) et 0,99 s pour `candidates` complet ; corpus, 0,14 s au plus (MG). Sous la cible
     de 10 s et le délai de 30 s (SEC-F04) : aucune optimisation n'a été nécessaire, le résultat est inchangé.
-21. **Profondeur effective B_eff (prompt 12).** Voir « Profondeur effective B_eff ». Raison : avec B = `BitsStored`,
+21. **Profondeur effective B_eff.** Voir « Profondeur effective B_eff ». Raison : avec B = `BitsStored`,
     Δ et la dérive des pixels étaient sans rapport avec la dynamique réelle (CT GE et IRM : 12, 10 et 8 bits utiles dans
     des conteneurs de 16 et 12 bits) ; la RONI ne pouvait pas être choisie sans exposer le corps. B_eff est calculée
     sur l'original seulement et vient du registre à la vérification. Le pic du PSNR suit B_eff : c'est la dynamique
@@ -636,27 +531,19 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
 
 1. **Bruit gaussien et JPEG Q75 : objectif « ≥ 95 % des bits » non atteint.** À bruit relatif égal (σ/Δ), le taux ne
    dépend pas de B : pour σ = 2 × 2^(B − 8), la marge de décision Δ/4 vaut 1,5 σ, théorie 1 − 2Q(1,5) ≈ 86,6 % (le
-   test l'encadre entre 83 % et 90 %) ; les 95 % sont atteints vers σ ≈ 1,45 × 2^(B − 8). Au banc de robustesse
-   (`AttackBench`, voir [`docs/ci-cd.md`](../../../docs/ci-cd.md)), JPEG Q75 laisse ≈ 70 % des bits F en 8 comme en
-   12 bits, mais le vrai destinataire est accusé dans 20 copies sur 20, sans faux positif ; le redimensionnement à
-   75 % dépasse 95 % des bits dans les deux profondeurs. Augmenter encore Δ relativement à la dynamique n'est pas
+   test l'encadre entre 83 % et 90 %) ; les 95 % sont atteints vers σ ≈ 1,45 × 2^(B − 8). Au [banc de
+   robustesse](../../../docs/ci-cd.md#banc-de-robustesse), 73 à 75 % des bits F survivent à JPEG Q75, et 92 à 96 % au redimensionnement à
+   75 %. Le vrai destinataire est accusé dans 20 copies sur 20, sans faux positif. Augmenter encore Δ relativement à la dynamique n'est pas
    possible sans casser la garde (donc SEC-M01) et l'imperceptibilité.
 2. **B = 16 : aucune copie si F sort de la plage.** Il n'existe pas de représentation sur 16 bits plus large : une
    image 16 bits dont le fond est à moins de ≈ 0,89 × Δ(16) ≈ 2 740 valeurs de 0 ou de 65 535 peut être refusée
    (`EMBEDDING_RANGE_UNSUPPORTED`), selon les bits écrits. Les images médicales en `BitsStored = 12` (cas courant du
    scanner et de l'IRM) passent en mode signé.
-3. **Mode signé, côté module dicom (non testé sans lui).** L'écriture des attributs `PixelRepresentation = 1`,
-   `BitsAllocated = 16`, `BitsStored = 16`, `HighBit = 15` (pour un original 8 bits : réécriture des pixels sur
-   2 octets) et la relecture d'une copie signée relèvent du module dicom (prompt 10). Une copie
-   relue doit être construite par `PixelImage.signedFromShorts(…)` avec la profondeur B **du registre** : `roiDigest`
-   inclut `bitsStored`, et un `BitsStored = 16` lu dans la copie donnerait un autre condensat que celui signé par W.
-   La détection de la RONI, elle, ne dépend pas de cette valeur (testé avec 16 et avec B).
-4. **Remplissage : testé sur des images synthétiques, et sur le CT GE du corpus (non marquable pour une autre raison,
-   voir 11).** Ancienne rédaction, conservée pour l'historique : L'exclusion et le refus sont testés avec
-   `PixelImage.withPixelPaddingValue` ; la lecture réelle de l'attribut, sa conservation dans la copie et sa transmission
-   au vérificateur ne peuvent pas être testées sans le module dicom. Si un pixel de la RONI prenait, après marquage,
-   la valeur de remplissage (fond proche de cette valeur), le vérificateur exclurait son bloc sur la copie : le contrôle
-   final refuserait alors l'émission (`MASK_UNSTABLE`, échec fermé). Ce cas n'a pas été observé sur les fantômes.
+3. **Mode signé.** L'écriture des attributs et la relecture d'une copie signée sont faites par `dicom` (`DicomWriterTest`). La
+   profondeur vient **du registre** : `roiDigest` inclut `bitsStored`, et un `BitsStored = 16` lu dans la copie donnerait un autre
+   condensat que celui signé par W.
+4. **Remplissage.** Si le marquage produisait la valeur de remplissage dans la RONI, le contrôle final refuserait la copie
+   (`PADDING_PRODUCED`, échec fermé). C'est le cas de deux IRM GE du corpus.
 5. **Fenêtre de recherche du seuil non mise à l'échelle.** Les candidats restent `T − 4 … T + 4` quel que soit B. Avec
    Δ(B), l'Otsu de la copie peut s'écarter davantage du seuil d'origine en niveaux de q ; sur une image dont le fond et
    le corps sont nettement séparés, le masque ne dépend pas du seuil choisi dans l'intervalle (tests sur fond normal,
@@ -668,22 +555,12 @@ Choix retenus là où la v2.4 laisse une marge, avec leur raison.
    (rayon 285), qui touche les quatre bords sans en couvrir la majorité, est refusé (`TOO_FEW_RONI_BLOCKS`).
 7. **Point d'injection de défaut** : `EmbeddingSession.injectFault` (visibilité paquet) sert au test de mutation
    SEC-M03. Pour qu'aucun autre code ne puisse l'appeler, il faudrait sceller le paquet (`module-info.java`) au moment
-   de l'intégration dans `medimage-web`.
-8. **Incohérence relevée dans la v2.4** (non corrigée ici : ce module ne modifie pas le dossier de conception) : §8.4
-   V3 dit encore « lire W dans la classe W (rangs 0 à 2 modulo 10) », un reste de la v2.3. Ce module lit W dans les
-   26 blocs W.
-9. **Écarts avec `medimage-fingerprint`** (v2.3, non modifié) : `FPartition` et `FingerprintParams` (voir le tableau de
-   l'interface). Le commentaire du `pom.xml` parent « à venir : … medimage-embedding … » n'a pas été retouché : la
-   seule modification du parent est l'ajout du module et de son entrée `dependencyManagement`.
-10. **SEC-M03 (c) : aucun module ne le couvre pour l'instant.** Le point (c) exige des attributs d'interprétation
-    inchangés : Rows, Columns, BitsAllocated, BitsStored, HighBit, PixelRepresentation, PhotometricInterpretation,
-    PixelSpacing, RescaleSlope et Intercept, WindowCenter et Width, VOI LUT, PixelPaddingValue, orientation et
-    position. Ce module ne voit que les pixels et deux indicateurs (annotation incrustée, overlay) : il ne peut pas faire
-    ce contrôle. Il faut l'attribuer à `medimage-dicom` ou à `medimage-web`, par une comparaison de l'en-tête de
-    l'original et de la copie avant l'émission, en tolérant seulement la dérogation du mode signé (décision 13 :
-    PixelRepresentation, BitsAllocated, BitsStored et HighBit). Sinon
-    SEC-M03 reste partiellement couvert.
-11. **Dynamique réelle : traitée au prompt 12 par B_eff (décision 21).** Restent non marquables sur le corpus : l'IRM
+   où le package deviendrait un module.
+8. **Relecture de W.** Ce package lit W dans les 26 premiers blocs de la RONI, comme le dit le dossier v2.6 (§8.4, V3).
+9. *(Limite levée : `fingerprint` utilise `FBlockChannel`.)*
+10. **SEC-M03 (c), attributs d'interprétation.** Ce package ne voit que les pixels. Le contrôle des attributs est fait par `dicom`
+    (`DicomWriter`, `DicomWriterTest`), avec la seule dérogation du mode signé (décision 13).
+11. **Dynamique réelle : traitée par B_eff (décision 21).** Restent non marquables sur le corpus : l'IRM
     GE (B_eff = 10 ; bandes de stabilité occupées, ou valeur de remplissage 0 atteinte par le marquage d'un fond voisin
     de 0, `PADDING_PRODUCED`) et la MG VICTRE (16 bits réellement utilisés, limite 2). B_eff est une propriété de
     l'image entière : une seule valeur aberrante (pixel saturé, marqueur incrusté) la remonte à `BitsStored`.

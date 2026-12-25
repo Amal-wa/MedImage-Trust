@@ -8,7 +8,7 @@ Nos versions sont des copies dans `scripts/wildfly/`. Elles reçoivent :
 
 - **deux corrections** (défauts des scripts fournis) : CORS avec cookies ; dernière ligne `reload` de `default-host.cli` retirée.
   Chaque ligne ajoutée porte le commentaire `# CORRECTION MedImage-Trust` ;
-- **des durcissements** (en-têtes de sécurité, aucune fonction changée), demandés après la revue du prompt 08. Chaque
+- **des durcissements** (en-têtes de sécurité, aucune fonction changée). Chaque
   ligne ajoutée porte le commentaire `# DURCISSEMENT MedImage-Trust`.
 
 ## Correction : origine exacte et `Vary: Origin`

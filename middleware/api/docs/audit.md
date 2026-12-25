@@ -1,26 +1,13 @@
-# medimage-audit
+# Journal d'audit
 
-> Ancien `README.md` du module Maven `medimage-audit`, devenu le package `tn.medimagetrust.audit` du module `api` (voir [`../../README.md`](../../README.md)). Les commandes se lancent depuis la racine du dépôt.
+Package `tn.medimagetrust.audit` du module [api](../README.md), branché dans `api.journal`.
 
+Journal chaîné, ancrage signé et alertes A1 à A7. Dépend seulement de `crypto`
+(SHA-256, JCS, Ed25519) et du format commun de core. Exigences : SEC07, SEC09, SEC-R04, SEC02 (A1B), MT10/11/15/16/28.
 
-Journal d'audit chaîné, ancrage signé et alertes A1–A7. Dépend uniquement de `medimage-crypto`
-(SHA-256, JCS, Ed25519). Exigences : SEC07, SEC09, SEC-R04, SEC02 (A1B), MT10/11/15/16/28.
+## Règle de journalisation
 
-## Utilisation (module `web`)
-
-```java
-AuditLog log = new AuditLog(store, new AlertEngine(), alertSink);          // écriture
-log.append(new AuditEvent(Instant.now(), EventType.COPY_ISSUED, actorId, "emission:" + uuid,
-                          Result.SUCCESS, correlationId));                  // lève AuditException => refuser l'opération
-
-// Service d'audit (tâches planifiées, identité de service distincte)
-new AnchorService(store, anchorsMain, anchorsCopy, logKeys, alertSink, clock).anchorToday();   // 1 fois par jour
-new AuditVerifier(store, anchorsMain, anchorsCopy, logKeys, alertSink, clock).verify();        // 1 fois par jour + à la demande
-verifier.checkFreshness();                                                                      // toutes les heures (SEC-R04)
-new RetentionService(store, purgeStore, anchorsMain, verifier, clock).purgeExpired();           // mensuel
-```
-
-Règle de journalisation : `actor`, `resource`, `correlationId` sont des **identifiants opaques** :
+`actor`, `resource`, `correlationId` sont des **identifiants opaques** :
 `[A-Za-z0-9._:-]{1,64}` pour l'acteur et la ressource (pas de `@` : jamais une adresse), `[A-Za-z0-9-]{1,64}` pour la
 corrélation. Ce sont les listes de core (`common.audit.AuditEvent`, la ressource y est limitée à 40 caractères pour le
 préfixe `TYPE:`) et du `CHECK` SQL ; `AuditIdentifiersSyncTest` prouve l'égalité. Passer l'identifiant du compte, jamais le nom saisi, un nom de fichier ou un attribut DICOM
@@ -30,11 +17,11 @@ préfixe `TYPE:`) et du `CHECK` SQL ; `AuditIdentifiersSyncTest` prouve l'égali
 
 ```
 canonique   = JCS({actor, corr, digest, resource, result, seq, ts(ms), type})
-entry_hash  = SHA-256("MIT-LOG-v1" ‖ 0x00 ‖ prev_hash ‖ canonique)      prev_hash(1) = 32 octets à 0
+entry_hash  = SHA-256("MIT-LOG-v1" ‖ 0x00 ‖ prev_hash ‖ canonique)      prev_hash(1) = genèse du tenant
 ancrage     = "MIT-LOG-v1" ‖ 0x00 ‖ 0x01 ‖ kid(2) ‖ jour(4) ‖ lastSeq(8) ‖ headHash(32) ‖ Ed25519(64)   (122 octets)
 ```
 
-## Dans api (phase 4b)
+## Dans api
 
 | Élément | Classe | Rôle |
 |---|---|---|
@@ -81,4 +68,5 @@ Aucun compte n'appartient à la plateforme : ses alertes ne sont pas dans la PWA
 * Les deux volumes sont sur le même disque tant que `medimage.anchors.copy.path` n'est pas réglé (`docs/mise-en-production.md`).
 * Les clés d'ancrage sont dérivées de KEK présentes sur le même serveur : la prise du compte `deploy` donne la base **et** la clé. La trace qui
   reste est l'empreinte de tête écrite chaque jour dans le journal du serveur, si elle est recopiée ailleurs.
-* Une chaîne sans KEK n'est protégée que par la base : sa réécriture complète n'est pas détectable.
+* Sans KEK de plateforme, une chaîne sans clé d'établissement n'est pas ancrée : sa réécriture complète ne serait pas détectable.
+* **Rétention** : `RetentionService` et `audit_purge_through()` existent et sont testés, mais aucune tâche ne les lance.

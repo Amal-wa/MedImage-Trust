@@ -4,18 +4,37 @@ Procédure complète, dans l'ordre, pour une VM Azure Ubuntu 24.04 neuve et le d
 gérée par Cloudflare). Commandes PowerShell côté poste, bash côté serveur. Aucun secret n'est écrit dans le dépôt :
 jeton Cloudflare, clés SSH, mots de passe et adresse IP du serveur restent sur le serveur, dans GitHub ou sur le poste.
 
-Hôtes servis par WildFly (voir `scripts/README.md`) :
+Ordre d'un déploiement, une fois le serveur prêt :
+
+```mermaid
+flowchart TD
+    a["Approbation du job prod"] --> b["Livraison des fichiers testés<br/>releases/&lt;sha&gt;, sommes vérifiées"]
+    b --> c["Fenêtre de migration ouverte"]
+    c --> d["validate, migrate, info"]
+    d --> e["Fenêtre refermée, dans tous les cas"]
+    e -- "migration en échec" --> x["Arrêt : ancienne version active,<br/>base inchangée"]
+    e -- "réussie" --> f["Clés d'iam complétées si besoin"]
+    f --> g["Bascule vers la nouvelle version"]
+    g --> h["Test de fumée : serveur, puis internet"]
+    h -- "réussi" --> i["En service"]
+    h -- "échec" --> j["Retour au code précédent<br/>la base garde ses migrations"]
+```
+
+**Commandes qui demandent une saisie.** Elles sont seules dans leur bloc. Collées avec d'autres lignes, la suite serait prise pour la réponse,
+parfois pour le mot de passe. Lancer la commande, répondre, puis continuer.
+
+Hôtes servis par WildFly :
 
 | Nom | Rôle |
 |---|---|
 | `api.medimage-trust.dev` | api (santé : `https://api.medimage-trust.dev/api/health`) |
 | `iam.medimage-trust.dev` | iam, hôte distinct (dossier v2.6, §7.1) ; émetteur des jetons `https://iam.medimage-trust.dev` |
 | `www.medimage-trust.dev` | PWA |
-| `admin.medimage-trust.dev` | PWA d'administration |
+| `admin.medimage-trust.dev` | page de remplacement ; l'administration est un écran de la PWA |
 | `medimage-trust.dev` | domaine nu : hôte par défaut (PWA) ; ni api ni iam n'y répondent |
 
 Dans les commandes, remplacer `<IP>` par l'adresse publique de la VM, `<rg>` par son groupe de ressources, `<vm>` par
-son nom, `<admin>` par le compte d'administration de la VM, `<dépôt>` par `<propriétaire>/MedImage-Trust` (sortie
+son nom, `<admin>` par le compte d'administration de la VM, `<règle admin>` par le nom choisi pour la règle SSH temporaire, `<dépôt>` par `<propriétaire>/MedImage-Trust` (sortie
 de `gh repo view --json nameWithOwner -q .nameWithOwner`).
 
 ## 1. DNS chez Cloudflare
@@ -43,14 +62,14 @@ de `gh repo view --json nameWithOwner -q .nameWithOwner`).
 Vérification (PowerShell) :
 
 ```powershell
-foreach ($n in "medimage-trust.dev","www.medimage-trust.dev","api.medimage-trust.dev","admin.medimage-trust.dev") {
+foreach ($n in "medimage-trust.dev","www.medimage-trust.dev","api.medimage-trust.dev","iam.medimage-trust.dev","admin.medimage-trust.dev") {
   Resolve-DnsName $n -Type A -Server 1.1.1.1 | Select-Object Name, IPAddress
 }
 Resolve-DnsName medimage-trust.dev -Type CAA -Server 1.1.1.1
 Resolve-DnsName medimage-trust.dev -Type A -Server 1.1.1.1 -DnssecOk | Select-Object Name, Type
 ```
 
-Attendu : les quatre noms donnent `<IP>` ; les CAA ne citent que `letsencrypt.org` (et `iodef`) ; la troisième
+Attendu : les cinq noms donnent `<IP>` ; les CAA ne citent que `letsencrypt.org` (et `iodef`) ; la troisième
 commande renvoie aussi un enregistrement `RRSIG` (zone signée). Le drapeau de validation (`ad`) est vérifié par le
 test de fumée (`dig +dnssec`).
 
@@ -70,20 +89,17 @@ La clé publique (`.pub`) sert à l'étape 3. La clé privée ira dans le secret
 ## 3. Préparation du serveur : `bootstrap-server.sh`
 
 Avant tout, côté Azure, dans le NSG de la VM : **aucune règle SSH permanente**. Le port 22 n'est ouvert que le temps
-d'une session d'administration, par la règle juste-à-temps `admin-ssh-jit` limitée à l'adresse du poste (la même que
-dans « Base de données », « Accès SSH de l'administratrice »), puis refermé ; le job `deploy-prod` ouvre et referme sa
+d'une session d'administration, par la règle juste-à-temps `<règle admin>` limitée à l'adresse du poste,
+puis refermé ; le job `deploy-prod` ouvre et referme sa
 propre règle. Seuls TCP 80 et 443 restent ouverts depuis `Internet`.
 
-Une fois, à la préparation : supprimer la règle SSH ouverte à `Any` créée avec la VM, toute ancienne règle permanente
-`admin-ssh`, et ouvrir 80 et 443 :
+Une fois, à la préparation : supprimer toute règle SSH permanente, dont celle créée avec la VM, et ouvrir 80 et 443 :
 
 ```powershell
 $rg = "<rg>"; $nsg = "<nom du NSG>"
 az network nsg rule list -g $rg --nsg-name $nsg -o table      # repérer les règles SSH (port 22)
-az network nsg rule delete -g $rg --nsg-name $nsg -n SSH --only-show-errors                 # nom donné par le portail
-az network nsg rule delete -g $rg --nsg-name $nsg -n default-allow-ssh --only-show-errors   # nom donné par la CLI
-az network nsg rule delete -g $rg --nsg-name $nsg -n admin-ssh --only-show-errors           # ancienne règle permanente
-az network nsg rule create -g $rg --nsg-name $nsg -n https --priority 320 --direction Inbound --access Allow `
+az network nsg rule delete -g $rg --nsg-name $nsg -n "<règle SSH trouvée>" --only-show-errors   # à répéter pour chacune
+az network nsg rule create -g $rg --nsg-name $nsg -n "<règle web>" --priority 320 --direction Inbound --access Allow `
   --protocol Tcp --source-address-prefixes Internet --destination-port-ranges 80 443
 az network nsg rule list -g $rg --nsg-name $nsg `
   --query "[?destinationPortRange=='22' || contains(destinationPortRanges, '22')].name" -o tsv   # attendu : vide
@@ -94,14 +110,14 @@ ouvrir l'accès juste-à-temps depuis le poste :
 
 ```powershell
 $myIp = (Invoke-RestMethod https://api.ipify.org)
-az network nsg rule create -g $rg --nsg-name $nsg -n admin-ssh-jit --priority 305 --direction Inbound --access Allow `
+az network nsg rule create -g $rg --nsg-name $nsg -n "<règle admin>" --priority 305 --direction Inbound --access Allow `
   --protocol Tcp --source-address-prefixes "$myIp/32" --destination-port-ranges 22 --only-show-errors
 ```
 
 À la fin de la session (même en cas d'erreur), refermer et vérifier :
 
 ```powershell
-az network nsg rule delete -g $rg --nsg-name $nsg -n admin-ssh-jit --only-show-errors
+az network nsg rule delete -g $rg --nsg-name $nsg -n "<règle admin>" --only-show-errors
 az network nsg rule list -g $rg --nsg-name $nsg `
   --query "[?destinationPortRange=='22' || contains(destinationPortRanges, '22')].name" -o tsv   # attendu : vide
 ```
@@ -110,9 +126,19 @@ Le compte `<admin>` doit déjà se connecter par clé (le script refuse de conti
 l'accès). Sur le serveur, en `<admin>` :
 
 ```bash
-# Jeton Cloudflare : fichier créé à la main, jamais par le script, jamais dans le dépôt.
 sudo install -d -m 700 -o root -g root /root/.secrets
+```
+
+Jeton Cloudflare : fichier créé à la main, jamais par le script, jamais dans le dépôt. Commande à lancer **seule** : elle attend le jeton,
+sans l'afficher.
+
+```bash
 sudo bash -c 'umask 077; read -rsp "Jeton Cloudflare : " t; echo; printf "dns_cloudflare_api_token = %s\n" "$t" > /root/.secrets/cloudflare.ini'
+```
+
+Ensuite :
+
+```bash
 sudo stat -c '%U %a %n' /root/.secrets /root/.secrets/cloudflare.ini   # attendu : root 700, root 600
 
 # Scripts du dépôt (public), puis préparation.
@@ -196,8 +222,7 @@ relancer `deploy-prod`.
 **variable** (un secret `deploy` serait masqué partout dans les journaux) : si un ancien secret du même nom existe,
 le supprimer (`gh secret delete PROD_USER --env prod`). Ensuite :
 
-- supprimer le secret `CERTBOT_DNS01_MEDIMAGE_TRUST_PROD` de l'environnement `production` : le jeton Cloudflare ne
-  sert que sur le serveur, et `deploy-prod` ne le lit pas ;
+- vérifier qu'aucun secret GitHub ne contient le jeton Cloudflare : il ne sert que sur le serveur ;
 - supprimer la clé privée de déploiement du poste si elle n'y sert plus :
   `Remove-Item "$env:USERPROFILE\.ssh\medimage_deploy_prod"`.
 
@@ -271,28 +296,10 @@ aucun mot de passe ; pour en changer un : `sudo bash scripts/prod/bootstrap-post
 Pour changer celui du magasin `medimage-db`, et avec lui ceux des deux comptes : `--renew-store` (« Renouveler le magasin des
 mots de passe de la base », plus bas).
 
-### Accès SSH de l'administratrice : juste-à-temps
+### Accès SSH d'administration
 
-Depuis le poste, avant chaque session sur le serveur, puis à la fin (même règle que le runner, autre nom et autre
-priorité) :
-
-```powershell
-$rg = "<rg>"; $nsg = "<nom du NSG>"
-$myIp = (Invoke-RestMethod https://api.ipify.org)
-az network nsg rule create -g $rg --nsg-name $nsg -n admin-ssh-jit --priority 305 --direction Inbound --access Allow `
-  --protocol Tcp --source-address-prefixes "$myIp/32" --destination-port-ranges 22 --only-show-errors
-ssh <admin>@<IP>
-```
-
-À la fin de la session (même en cas d'erreur), refermer et vérifier :
-
-```powershell
-az network nsg rule delete -g $rg --nsg-name $nsg -n admin-ssh-jit --only-show-errors
-az network nsg rule list -g $rg --nsg-name $nsg `
-  --query "[?destinationPortRange=='22' || contains(destinationPortRanges, '22')].name" -o tsv   # attendu : vide
-```
-
-Aucune règle SSH permanente (`admin-ssh`, `SSH`, `default-allow-ssh`) : voir la section 3.
+Avant chaque session, ouvrir la règle temporaire de la section 3, puis `ssh <admin>@<IP>`. À la fin, même en cas d'erreur, la refermer et
+vérifier. Aucune règle SSH permanente.
 
 ### Étape 1 : `bootstrap-postgres.sh` (serveur, root)
 
@@ -322,7 +329,7 @@ cassé) :
   base `medimage` possédée par `medimage_owner`, droits de `PUBLIC` retirés sur la base et le schéma `public`,
   privilèges par défaut des objets du propriétaire retirés à `PUBLIC` ; schéma `public` possédé par
   `platform_owner` (NOLOGIN) : `medimage_owner` n'y a que `USAGE, CREATE` ;
-- fenêtre de migration (constat 62 de `docs/revue-coherence.md`) : au repos, `medimage_owner` est `NOLOGIN` et
+- fenêtre de migration (constat 62 de la [revue de cohérence](revue-coherence.md)) : au repos, `medimage_owner` est `NOLOGIN` et
   membre d'aucun rôle propriétaire. Installés : le script root `/usr/local/sbin/medimage-db-window` (`open`,
   `close`, rien d'autre), sa configuration (aucun secret), la seule règle sudo de `deploy` pour la base :
 
@@ -386,8 +393,12 @@ Sur le serveur, une fois l'étape 2 réussie :
 
 ```bash
 sudo -iu deploy
+```
+
+Puis, **seule** (elle demande le mot de passe deux fois) :
+
+```bash
 bash /opt/medimage/current/scripts/prod/create-first-admin.sh --tenant-name <nom du tenant> --login <identifiant> --etab <établissement>
-exit
 ```
 
 Le script vérifie que la base est à jour, puis lance `CreateAccount` de la version active avec `--create-tenant` :
@@ -399,7 +410,7 @@ tenant déjà pris est refusé proprement : rien n'est créé (code de sortie 3)
 Affichage : l'identifiant du tenant et celui du compte ; puis, **une seule fois**, l'URI `otpauth://` du TOTP et les
 10 codes de secours. **Activation du TOTP, obligatoire** :
 
-1. enregistrer l'URI dans l'application TOTP de l'administratrice, sur son téléphone (saisie de l'URI ou du secret),
+1. enregistrer l'URI dans l'application TOTP de la personne, sur son téléphone (saisie de l'URI ou du secret),
    sans capture d'écran ni copie dans un fichier ;
 2. ranger les codes de secours dans un gestionnaire de mots de passe ; ils ne servent qu'une fois le TOTP confirmé ;
 3. ajouter le tenant à la variable `MIT_ETABLISSEMENTS` de l'environnement `prod` (identifiant affiché par le script,
@@ -423,18 +434,27 @@ script vérifie que la base est à jour, puis lance l'outil Java de la version a
 de sortie : 0 fait, 2 usage (option ou format refusé, message précis), 3 refus (rien n'est écrit). Formats :
 identifiant `^[a-z0-9][a-z0-9._-]{2,63}$` (minuscules), établissement `^[A-Za-z0-9._:-]{1,32}$`, rôles parmi
 `clinicien`, `specialiste`, `chercheur`, `responsable_securite`, `administrateur`, tenant en UUID canonique en
-minuscules. `--help` décrit tout cela.
+minuscules. Une option inconnue ou absente affiche l'usage.
+
+Ajouter un compte à un tenant existant. Commande **seule** : le mot de passe est demandé deux fois, sans écho ; le secret TOTP et les codes
+de secours s'affichent une fois.
 
 ```bash
-sudo -iu deploy
-# Ajouter un compte à un tenant existant (mot de passe saisi deux fois, sans écho ; secret TOTP et codes affichés une fois)
 bash /opt/medimage/current/scripts/prod/add-account.sh --tenant <uuid> --login <identifiant> --etab <code> --roles clinicien
+```
+
+Commandes sans saisie :
+
+```bash
 # Désactiver un compte (plus de connexion, de rafraîchissement ni de ré-authentification), puis le réactiver
 bash /opt/medimage/current/scripts/prod/disable-account.sh --tenant <uuid> --login <identifiant>
 bash /opt/medimage/current/scripts/prod/disable-account.sh --tenant <uuid> --login <identifiant> --enable
-# Renouveler le second facteur (téléphone perdu, codes épuisés ou divulgués)
+```
+
+Renouveler le second facteur (téléphone perdu, codes épuisés ou divulgués). Commande seule : elle affiche des secrets une seule fois.
+
+```bash
 bash /opt/medimage/current/scripts/prod/reset-mfa.sh --tenant <uuid> --login <identifiant>
-exit
 ```
 
 - **Ajout** : mêmes règles que `create-first-admin.sh`. Le compte est créé « en attente » : sa première connexion
@@ -479,12 +499,12 @@ Attendu : migrations 1 à 15, `success` à `t` ; le tenant plateforme, le tenant
 bash scripts/prod/smoke-public.sh medimage-trust.dev
 ```
 
-Enfin, la connexion de l'administratrice (étape 3, point 4) prouve la chaîne complète : PWA, iam, base, TOTP.
+Enfin, la connexion du premier administrateur (étape 3, point 4) prouve la chaîne complète : PWA, iam, base, TOTP.
 
 ### Fonctions métier d'api : ordre des étapes
 
-À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V15. L'ordre compte. La branche est d'abord fusionnée dans `main` : les étapes 1 et 2 clonent `main`. Le job `prod` reste en
-attente jusqu'à l'étape 3.
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V15. L'ordre compte. Les étapes 1 et 2
+clonent `main`. Le job `prod` reste en attente jusqu'à l'étape 3.
 
 Avant l'étape 1, vérifier qu'aucun compte ne cumule `administrateur` et un autre rôle. Aucune ligne attendue ; sinon s'arrêter, V11
 refuserait toutes les migrations :
@@ -522,7 +542,7 @@ cd ~/medimage-bootstrap
 grep -c 'read-attribute(name=location)' scripts/wildfly/iam-datasources-prod.cli
 ```
 
-Puis :
+Puis, **seule** (elle attend une réponse) :
 
 ```bash
 sudo bash scripts/prod/bootstrap-postgres.sh --renew-store
@@ -564,9 +584,10 @@ exit
 
 Puis l'export (« KEK » plus bas), une seule fois pour toutes les clés.
 
-Étape 5. Une relation d'échange va dans **un seul sens** ; les deux établissements ont déjà leur KEK :
+Étape 5, en `deploy` aussi. Une relation d'échange va dans **un seul sens** ; les deux établissements ont déjà leur KEK :
 
 ```bash
+a=/opt/medimage/current/scripts/prod/api-admin.sh
 bash $a exchange --tenant <émetteur> --to <destinataire> --flow clinique --active on
 bash $a recipient-add --tenant <émetteur> --to <destinataire> --login <identifiant> --flow clinique \
     --label "<libellé pseudonyme>" --institution "<établissement>"
@@ -624,14 +645,13 @@ une alerte `KEY_NOT_EXPORTED` est levée chaque jour. `keys` et `platform-keys` 
 écrit, pas qu'il a été mis à l'abri : les étapes 1 à 4 restent à la main. Le responsable sécurité prévient la personne qui garde l'export. Sans export, la perte du serveur rend tous les fichiers et toutes les copies émises
 illisibles, même avec les sauvegardes : elles ne contiennent jamais les KEK.
 
-Exporter, sur le serveur en `deploy` :
+Exporter, sur le serveur en `deploy`. Commande **seule** : elle demande la phrase de passe deux fois.
 
 ```bash
-umask 077
 bash /opt/medimage/current/scripts/prod/api-admin.sh key-export --file ~/kek-$(date +%Y%m%d).kek
 ```
 
-La phrase de passe (20 caractères au moins) est demandée deux fois. Puis :
+La phrase de passe a 20 caractères au moins. Le fichier n'est lisible que par `deploy`. Puis :
 
 1. en `<admin>`, déplacer le fichier : `sudo mv ~deploy/kek-*.kek ~/ && sudo chown "$USER" ~/kek-*.kek` ;
 2. le copier sur le poste avec `scp`, puis sur deux supports hors ligne ;
@@ -644,7 +664,7 @@ Restaurer, sur un serveur neuf, **dans cet ordre** :
 2. restaurer la base : le registre des clés publiques sert à contrôler les KEK ;
 3. recopier les fichiers chiffrés de `/var/backups/medimage-files/` dans `/opt/medimage/data/files/` (deploy, 700 et
    600) ;
-4. `api-admin.sh key-restore --file <export>` : une KEK qui ne correspond pas au registre est refusée, rien n'est
+4. `api-admin.sh key-restore --file <export>`, seule (elle demande la phrase de passe) : une KEK qui ne correspond pas au registre est refusée, rien n'est
    écrit ;
 5. `api-admin.sh keys --tenant <uuid>` pour chaque établissement ; supprimer l'export du serveur ;
 6. recopier `anchors/` et `anchors-copy/` de `/var/backups/medimage-files/` dans `/opt/medimage/data/` (deploy, 700 et 600), puis
@@ -826,7 +846,7 @@ Pendant l'arrêt, un job `deploy-prod` approuvé échoue (SSH injoignable) sans 
   quotidienne signale une clé active jamais exportée.
 - Copie des ancrages du journal hors du serveur (`medimage.anchors.copy.path`) : à la main, « Journal d'audit ». Sans elle, les deux exemplaires et leur
   sauvegarde sont sur le disque de la VM.
-- Suppression et durée de conservation des images : rien en v1 (`docs/revue-coherence.md`, section 16).
+- Suppression et durée de conservation des images : rien ([état d'avancement](etat-avancement.md#ce-qui-reste)).
 - Lancement de `bootstrap-postgres.sh` (root, une fois, puis à chaque changement de `roles.conf`) et de
   `create-first-admin.sh` (une fois) : à la main, « Base de données », étapes 1 et 3.
 - Contrôle de restauration d'une sauvegarde : à la main, « Base de données », étape 5.

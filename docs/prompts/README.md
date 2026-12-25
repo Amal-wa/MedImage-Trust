@@ -1,6 +1,6 @@
 # Prompts utilisés pour générer le code (Claude Code)
 
-Ce dossier rassemble, dans l'ordre, les prompts donnés à **Claude Code** pour produire ou corriger le code du dépôt. Ils sont versionnés avec le code qu'ils ont produit, pour la traçabilité de l'usage de l'IA (voir `ATTRIBUTION.md`).
+Ce dossier rassemble, dans l'ordre, les prompts donnés à **Claude Code** pour produire ou corriger le code du dépôt. Ils sont versionnés avec le code qu'ils ont produit, pour la traçabilité de l'usage de l'IA (voir [ATTRIBUTION.md](../../ATTRIBUTION.md)).
 
 ## Méthode
 1. Le prompt est rédigé et vérifié par rapport au **dossier de spécification (v2.6)** et aux exigences de sécurité (confidentialité, intégrité, disponibilité ; authentification, autorisations, données privées).
@@ -25,12 +25,15 @@ Ce dossier rassemble, dans l'ordre, les prompts donnés à **Claude Code** pour 
 | 10b | `10b_stego-indistinguable-dicom-neutralisation.md` | `fix/stego-dicom-10b` | Jeton S indistinguable d'un aléa (aucun octet en clair, kid et version dans l'AAD) ; neutralisation du texte `<` `>` au lieu du rejet ; critères 1 à 5 du banc « Corpus réel » bloquants | Fait (431 + 7 tests ; χ² max 309 < 400,6 sur 10 000 jetons ; 5 neutralisés, 47 pièges rejetés ; critères 1 à 5 bloquants) |
 | 10c | `10c_embedding-fonds-reels.md` | `fix/embedding-fonds-reels` | Garde au niveau du bloc avec masque stable (IRM, MG), remplissage exclu de la RONI (CT GE), profil v3 ; critère 6 du banc ; job corpus avec réessais, un seul run CI par commit | Fait (profil 4 : RONI par blocs, stabilité prouvée, 200/200 sur le corpus ; 440 + 7 tests ; aucun nouveau fichier marquable : Δ trop fort avec B = BitsStored) |
 | 10d | `10d_profondeur-effective.md` | `fix/profondeur-effective` | Δ calculé sur la profondeur effective B_eff (mesurée sur l'original, stockée au registre) ; coût du vérificateur à 36 Mpx ; critère 6 sur CT et MR, MG limite documentée | Fait (20/26 marquables : CT GE, Philips, Siemens, IRM Siemens ; critères 1 à 6 verts et bloquants ; vérificateur 0,99 s à 36 Mpx ; 446 + 7 tests) |
-| 11 | — | `fix/watermark-coherence` | `roiDigest` et `fCommit` uniques, clé publique par registre, messages sans valeur | À rédiger |
-| 12 | — | `feat/core-security` | `core` : PASETO v4.public + PASERK (kid), clés JWK, filtre d'authentification, empreinte anti-vol, RBAC / ABAC (`@RequireAttribute`), ré-authentification 5 min, erreurs RFC 9457, `SafeLog` (anti-CRLF), corrélation, événements d'audit | Rédigé, pas encore utilisé |
-| 13 | — | `feat/iam` | iam fournisseur d'identité : OAuth 2.1 + PKCE, SHA3-224 + Argon2id, ralentissement progressif, temps constant, TOTP, émission PASETO, `/.well-known/jwks.json`, rotation, révocation ; PostgreSQL 18.7 ; clés dans Elytron | À rédiger |
-| 14 | — | `feat/emission-verification` | Émission et vérification de bout en bout : JPA PostgreSQL (fin des registres en mémoire), anti-IDOR (404), cloisonnement, fichiers chiffrés sur la partition, audit persistant | À rédiger |
-| 15 | — | `feat/pwa` | PWA (portefeuille, vérification), jeton en mémoire, service worker limité au shell, purge à la déconnexion, ALTCHA | À rédiger |
+| 11 | — | `fix/watermark-coherence` | `roiDigest` et `fCommit` uniques, clé publique par registre, messages sans valeur | Fait |
+| 12 | — | `feat/core-security` | `core` : PASETO v4.public + PASERK (kid), clés JWK, filtre d'authentification, empreinte anti-vol, RBAC / ABAC (`@RequireAttribute`), ré-authentification 5 min, erreurs RFC 9457, `SafeLog` (anti-CRLF), corrélation, événements d'audit | Fait |
+| 13 | — | `feat/iam` | iam fournisseur d'identité : OAuth 2.1 + PKCE, Argon2id, ralentissement progressif, temps constant, TOTP, émission PASETO, `/.well-known/jwks.json`, rotation, révocation ; PostgreSQL 18.7 ; clés dans Elytron | Fait |
+| 14 | — | `feat/endpoints-metier` | Émission et vérification de bout en bout : JPA PostgreSQL (fin des registres en mémoire), anti-IDOR (404), cloisonnement, fichiers chiffrés sur la partition, audit persistant | Fait |
+| 15 | — | `frontend1` | PWA (portefeuille, vérification), jeton en mémoire, service worker limité au shell, purge à la déconnexion, ALTCHA | Fait |
+| 15b | — | `fix/pwa-iam-synchro` (PR #46) | Contrat unique entre la PWA et iam, banc de bout en bout contre le vrai iam, raisons de refus journalisées, outils de gestion des comptes | Fait |
 | 16 | — | `feat/privacy` | Quatre yeux, table de correspondance sous justification, loi 2004-63, README de façade final | À rédiger |
+
+Les lignes 11 à 16 donnent l'objet prévu, sans fichier publié. Ce qui a été livré : [état d'avancement](../etat-avancement.md).
 
 **Règle :** chaque fichier contient le texte donné à Claude Code. Si un prompt est corrigé après usage, la version utilisée est conservée et la correction est ajoutée en fin de fichier, dans une section « Révision ». Un message ajouté pendant la session figure dans une section « Complément donné pendant la session ».
 

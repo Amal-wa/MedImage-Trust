@@ -1,23 +1,47 @@
-# Scripts de déploiement WildFly
+# Scripts
 
-WildFly 42 sert lui-même la PWA et les deux WAR par des hôtes virtuels Undertow (dossier v2.6, §7.1) :
+Installation, déploiement et exploitation de WildFly, outils de la base et bancs de la CI. Tout est en bash, plus les fichiers `.cli` de
+WildFly. La procédure de production, dans l'ordre, est dans [Mise en production](../docs/mise-en-production.md).
+
+WildFly 42 sert la PWA et les deux WAR par des hôtes distincts :
 
 | Hôte | Rôle | dev | prod |
 |---|---|---|---|
-| www (hôte par défaut) | PWA | `www.medimage.localhost` | `www.${MIT_DOMAIN}` |
-| admin | PWA d'administration | `admin.medimage.localhost` | `admin.${MIT_DOMAIN}` |
-| api (`api-host`) | `api-1.0.war`, REST sous `/api` | `api.medimage.localhost` | `api.${MIT_DOMAIN}` |
-| iam (`iam-host`) | `iam-1.0.war` à la racine | `iam.medimage.localhost` | `iam.${MIT_DOMAIN}` |
+| www (par défaut) | PWA, écran d'administration compris | `www.medimage.localhost` | `www.${MIT_DOMAIN}` |
+| admin | page de remplacement | `admin.medimage.localhost` | `admin.${MIT_DOMAIN}` |
+| api | `api-1.0.war`, sous `/api` | `api.medimage.localhost` | `api.${MIT_DOMAIN}` |
+| iam | `iam-1.0.war`, à la racine | `iam.medimage.localhost` | `iam.${MIT_DOMAIN}` |
 
-api et iam sont deux hôtes distincts (dossier v2.6, §7.1). `add-api.cli` est appliqué deux fois par
-`lib/common.sh` (`configure_wildfly`) : avec les propriétés `api.*`, puis avec `iam.api.*` renommées en `api.*`.
-Un seul alias par hôte (`:resolve-expression` refuse une liste avec virgule, voir `wildfly/MODIFICATIONS.md`) ; le
-domaine nu tombe sur l'hôte par défaut (www). Émetteur `https://iam.<domaine>` ; cookie `__Secure-Fgp` avec
-`Domain=<domaine>` (il doit atteindre api), cookie `__Host-mit-refresh` sur l'hôte d'iam seulement.
+Un seul alias par hôte (voir [`MODIFICATIONS.md`](wildfly/MODIFICATIONS.md)). Le domaine nu tombe sur www.
 
-`MIT_DOMAIN` est le domaine de prod, `medimage-trust.dev`, dont la zone DNS est gérée par Cloudflare (enregistrements,
-CAA, DNSSEC, défi DNS-01). Enregistrements A : `@`, `www`, `api`, `iam`, `admin`.
-Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-en-production.md).
+## Tester
+
+| Quoi | Commande (depuis la racine) |
+|---|---|
+| Qualité des scripts | `find scripts middleware -name '*.sh' -not -path '*/target/*' -print0 \| xargs -0 shellcheck -x -P SCRIPTDIR` |
+| Scripts fournis intacts | `bash scripts/check-fournis.sh` |
+| Déploiement et retour arrière, mise à jour de WildFly, mots de passe de la base | `bash scripts/ci/deploy-rollback-test.sh`, `update-wildfly-test.sh`, `renew-store-test.sh` (Docker) |
+
+## Banc de bout en bout
+
+La vraie PWA contre un vrai WildFly et une vraie base, dans Docker. Comptes et secrets sont tirés au lancement, puis effacés.
+
+Il faut Docker, un JDK 25, Maven, Node 24.15 ou plus, bash (Git Bash sous Windows) et le port 443 libre. Depuis la racine du dépôt :
+
+```shell
+mvn -B -f middleware/pom.xml -DskipTests package
+npm --prefix frontend ci --ignore-scripts
+npm --prefix frontend run build
+```
+
+Le navigateur des scénarios s'installe une fois, depuis `frontend/` : `npx playwright install chromium`. Pour utiliser Edge ou Chrome déjà
+installé : `export PW_CHANNEL=msedge` (ou `chrome`). Puis, dans bash :
+
+```bash
+bash scripts/ci/e2e-iam/run.sh all
+```
+
+`up`, `test` et `down` font les étapes une par une.
 
 ## Fichiers
 
@@ -29,7 +53,7 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `wildfly/hsts.cli` | valeur de `Strict-Transport-Security` de l'environnement (`hsts.value` : prod `max-age=31536000;includeSubDomains`, dev valeur des scripts fournis) |
 | `wildfly/limits.cli` | `max-post-size` (81 Mio), `read-timeout` (120 s) et `enable-http2` (`false`) de l'écouteur HTTPS ; pool `medimage-imaging` (4 fils, file de 20) |
 | `wildfly/api-properties.cli` | propriétés système d'api : `medimage.iam.jwks-url`, `medimage.iam.issuer`, `medimage.token.audience` |
-| `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises (prompt 13), domaine du cookie d'empreinte |
+| `wildfly/iam-properties.cli` | propriétés système d'iam : client PWA, `redirect_uri` exactes, origines permises ; domaine du cookie d'empreinte |
 | `wildfly/iam-keys.cli` | ressource Elytron `key-store=medimage-iam-keys` (PKCS#12 : clés Ed25519 et clé AES du TOTP) ; mot de passe passé par le fichier temporaire de `install-wildfly.sh`, comme pour `tls.cli` |
 | `wildfly/iam-datasources.cli` | pilote `postgresql` (module `org.postgresql`) et sources `MedImageDS` (api et filtres de core : lecture de `revoked_token`) et `MedImageIamDS` (iam) ; mots de passe par le fichier temporaire |
 | `wildfly/iam-rotate-key.sh <magasin> [--init]` | rotation des clés d'iam (signature Ed25519 et clé symétrique `v4.local` des codes et jetons de rafraîchissement) : publiées tout de suite, actives dans 10 min (tous les 30 jours, dossier v2.6 §8.2) ; travaille sur une copie du magasin, inscrit l'événement `KEY_ROTATION` dans l'audit d'iam (`IAM_JDBC_URL`, `IAM_DB_USER`, `IAM_DB_PASSWORD_FILE`, `PG_JDBC_JAR`), puis remplace le magasin ; tout échec le laisse inchangé. `--init` : premier magasin, sans audit |
@@ -59,15 +83,15 @@ Procédure de mise en production : [`docs/mise-en-production.md`](../docs/mise-e
 | `wildfly/versions.properties` | versions épinglées et sommes SHA-256 : WildFly (42.0.0.Final), pilote PostgreSQL, PostgreSQL (version majeure) ; Flyway n'y figure plus : sa version est celle du POM (outil de migration) |
 | `lib/common.sh` | fonctions communes (journal, jboss-cli, configuration ; démarrage, rechargement et arrêt de WildFly, jugés sur l'état réel du serveur, en `MIT_WILDFLY_TIMEOUT` secondes au plus, 300 par défaut ; aucun script n'envoie `:reload` ou `:shutdown` lui-même ; téléchargement vérifié, passage au service systemd en prod) |
 | `lib/prod-checks.sh` | contrôles de prod communs au serveur et au runner : chaîne, SAN, expiration, CAA, DNSSEC |
-| `prod/bootstrap-server.sh` | préparation d'un serveur Ubuntu 24.04 neuf (root, une fois, idempotent) : voir [`docs/mise-en-production.md`](../docs/mise-en-production.md) |
-| `prod/activate.sh <sha>` | sur le serveur : bascule `current` vers `releases/<sha>`, `deploy.sh prod`, garde 3 versions |
+| `prod/bootstrap-server.sh` | préparation d'un serveur Ubuntu 24.04 neuf (root, une fois, idempotent) : voir [Mise en production](../docs/mise-en-production.md) |
+| `prod/activate.sh <sha>` | sur le serveur : migrations et clés d'iam, bascule de `current` vers `releases/<sha>`, `deploy.sh prod` ; garde 3 versions |
 | `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec (WildFly redémarré s'il ne répond plus), avec son test de fumée |
 | `prod/smoke-public.sh <domaine>` | test de fumée de prod par internet (runner ou poste), tableau markdown des résultats |
 | `install-wildfly.sh <env>` | installation et configuration complète |
 | `deploy.sh <env>` | migration du magasin de clés d'iam si besoin, déploiement des WAR et de la PWA, rechargement, test de fumée |
 | `update-wildfly.sh <env>` | mise à jour automatique de WildFly, réglages propres au serveur conservés, avec retour arrière |
 | `check-fournis.sh` | échoue si un script de `wildfly/fournis/` a changé (CI) |
-| `ci/maven-preload.sh` | précharge le dépôt Maven local pour le cache commun de la CI et du CD (`.github/actions/maven-cache`) : ensuite, les jobs Maven tournent hors ligne ; voir [`docs/ci-cd.md`](../docs/ci-cd.md) |
+| `ci/maven-preload.sh` | précharge le dépôt Maven local pour le cache commun de la CI et du CD (`.github/actions/maven-cache`) : ensuite, les jobs Maven tournent hors ligne ; voir [CI/CD](../docs/ci-cd.md) |
 
 Les valeurs de `limits.cli` viennent du dossier v2.6 : plafond de fichier de 80 Mio et fichier de 81 Mio rejeté
 (§6.2, SEC-F02) ; délai d'upload de 120 s (§6.2) ; pool borné à 4 fils avec file de 20 (§7.3, SEC08) ; délai de
@@ -88,7 +112,7 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
    sur un poste), et exporte `tls/medimage-dev.crt` (curl) et `tls/truststore.p12` (Java) ; prod : convertit le
    certificat Let's Encrypt en PKCS#12 ;
 3. ajoute à `bin/standalone.conf` : `-Djboss.http.port=80` et `-Djboss.https.port=443` (plus d'agrafage OCSP : fin
-   d'OCSP chez Let's Encrypt, voir `docs/ci-cd.md`) ;
+   d'OCSP chez Let's Encrypt, voir [CI/CD](../docs/ci-cd.md#fin-de-locsp-chez-lets-encrypt)) ;
 4. prépare iam dans `$MIT_BASE/iam` (700, fichiers 600, hors dépôt) : mot de passe du magasin de clés, mots de passe
    des comptes de base (aléatoires en dev ; aucun en prod : `prod/bootstrap-postgres.sh` les met dans le magasin
    d'identifiants Elytron), `iam.env`
@@ -110,7 +134,11 @@ liste des établissements (`MIT_ETABLISSEMENTS_FILE` ; défaut : `scripts/dev/et
 `frontend/etablissements.json` de la version livrée en prod), déploie `api-1.0.war` et `iam-1.0.war`
 (`deploy --force`), copie `frontend/dist/` et la liste (`etablissements.json`) dans le site www, réapplique les en-têtes
 de la PWA, `cors.cli` et `iam-properties.cli` (idempotents : un serveur installé avant les reçoit aussi, dont
-`medimage.iam.allowed-origins`), recharge, puis vérifie et **échoue au premier écart** :
+`medimage.iam.allowed-origins`), recharge, puis lance le test de fumée.
+
+### Test de fumée
+
+`deploy.sh` **échoue au premier écart** :
 
 | Vérification | Attendu |
 |---|---|
@@ -125,8 +153,8 @@ de la PWA, `cors.cli` et `iam-properties.cli` (idempotents : un serveur install�
 | origines permises par iam (`/oauth/token`, rafraîchissement sans cookie) | depuis `admin.<domaine>` : `403` (origine refusée) ; depuis `https://www.<domaine>` : `400` (origine acceptée, aucun jeton) |
 | `http://api.<domaine>/…` | redirection vers `https://` |
 | TLS | 1.2 refusé (curl et `openssl s_client -tls1_2`), 1.3 négocié |
-| `GET https://api.<domaine>/api/whoami` sans jeton | `401` en `application/problem+json`, sans trace d'appel ; un `404` (endpoint du prompt 12 pas encore livré) donne seulement l'avertissement « endpoint whoami absent (prompt 12) », toute autre réponse échoue (`TODO(prompt-12)` : rendre le contrôle strict) |
-| prod seulement (`lib/prod-checks.sh`) | chaîne vérifiée contre le magasin système (`openssl s_client -verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; CAA : toutes les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` ; DNSSEC validé (drapeau `ad` de 1.1.1.1). Remplace le contrôle OCSP (fin d'OCSP chez Let's Encrypt, voir `docs/ci-cd.md`) |
+| `GET https://api.<domaine>/api/whoami` sans jeton | `401` en `application/problem+json`, sans trace d'appel. Un `404` ne donne qu'un avertissement, une tolérance qui n'a plus de raison d'être ; toute autre réponse échoue |
+| prod seulement (`lib/prod-checks.sh`) | chaîne vérifiée contre le magasin système (`openssl s_client -verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; CAA : toutes les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` ; DNSSEC validé (drapeau `ad` de 1.1.1.1). Remplace le contrôle OCSP (fin d'OCSP chez Let's Encrypt, voir [CI/CD](../docs/ci-cd.md#fin-de-locsp-chez-lets-encrypt)) |
 
 En prod, `scripts/prod/smoke-public.sh` refait depuis le runner, par internet, les contrôles visibles d'un client
 (santé, jeu de clés, métadonnées RFC 8414, hôtes distincts, HSTS, TLS, redirection, chaîne, SAN, expiration, CAA,
@@ -164,7 +192,7 @@ Les suites TLS 1.3 ne sont pas couvertes par `cipher-suite-filter`. Tant que `ci
 Elytron n'active **aucune** suite TLS 1.3. Avec `protocols=["TLSv1.3"]` seul, le serveur n'a donc ni protocole
 antérieur ni suite TLS 1.3 : il ferme la connexion dès le ClientHello, sans alerte ni certificat. Symptômes :
 `curl: (35) … unexpected eof`, `Remote host terminated the handshake` (ZAP, LoadBench), et `openssl s_client` affiche
-`New, (NONE), Cipher is (NONE)` et `no peer certificate available`. C'était la panne du premier passage du CD dev.
+`New, (NONE), Cipher is (NONE)` et `no peer certificate available`.
 
 `tls.cli` définit donc les trois suites TLS 1.3 sans faiblesse connue, la plus forte d'abord (l'ordre du serveur est
 respecté, `use-cipher-suites-order=true` par défaut) :
@@ -174,10 +202,7 @@ cipher-suite-names="TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_P
 ```
 
 Si `medimage-ssc` existe déjà (installation créée avant cette correction), `tls.cli` met à jour `protocols` et
-`cipher-suite-names` par `write-attribute`, au lieu de recréer le contexte. Vérifié le 28/11/2026 sur WildFly 42.0.0.Final
-démarré par `install-wildfly.sh dev`. Après retrait de `cipher-suite-names`, la panne réapparaît à l'identique ;
-après réapplication de `tls.cli`, la poignée de main TLS 1.3 aboutit (`TLS_AES_256_GCM_SHA384`). TLS 1.2 reste refusé
-(alerte `protocol version`).
+`cipher-suite-names` par `write-attribute`, au lieu de recréer le contexte. TLS 1.2 est refusé.
 
 L'avertissement `WFLYELY00023` au démarrage concerne le magasin `applicationKS` (`application.keystore`) de la
 configuration par défaut, que l'écouteur HTTPS n'utilise plus : il est sans effet.
@@ -220,14 +245,6 @@ Les noms `*.medimage.localhost` doivent pointer vers `127.0.0.1` (systemd-resolv
 
 Le certificat autosigné est dans `/opt/medimage/tls/medimage-dev.crt` : à ajouter aux autorités de confiance du
 navigateur pour éviter l'avertissement.
-
-## Ce qui reste manuel en prod
-
-Toute la procédure, dans l'ordre, est dans [`docs/mise-en-production.md`](../docs/mise-en-production.md) :
-enregistrements DNS, CAA et DNSSEC chez Cloudflare ; clé SSH de déploiement ; `prod/bootstrap-server.sh` (mises à
-jour, JDK 25, utilisateur `deploy`, SSH durci, `fail2ban`, certificat Let's Encrypt par DNS-01 Cloudflare en ECDSA
-P-256 sans `--must-staple`, crochet de renouvellement sans coupure, service systemd) ; vérification hors bande de la
-clé d'hôte ; secrets et variables GitHub ; premier `install-wildfly.sh prod` ; premier `deploy-prod`.
 
 ## Limites connues
 
