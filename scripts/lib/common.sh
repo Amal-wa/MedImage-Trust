@@ -456,6 +456,37 @@ tune_standalone_conf() {
         fi
     fi
     tune_api_conf "$1" > /dev/null
+    tune_serial_filter "$1" > /dev/null
+}
+
+# Filtre de désérialisation Java (jdk.serialFilter) : motifs de wildfly/serial-filter.txt, sur une ligne, dans l'ordre du fichier.
+serial_filter() {
+    local filter
+    filter="$(sed -E 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d' "${MIT_CLI_DIR}/serial-filter.txt" | tr -d '\r' | paste -sd ';' -)"
+    # Jamais de filtre ouvert : la liste finit par le refus de tout le reste. Caractères d'un motif seulement (la ligne est lue
+    # par le shell au démarrage de WildFly).
+    [[ "$filter" =~ ^[]A-Za-z0-9_.\$\;=/\[-]+\;!\*$ ]] || die "wildfly/serial-filter.txt : liste invalide, ou sans refus final (!*)"
+    printf '%s\n' "$filter"
+}
+
+# Bloc du filtre dans bin/standalone.conf de l'instance $1, pour toute la JVM de WildFly. « modifié » ou « inchangé » sur la sortie
+# standard ; effet au redémarrage. Entre apostrophes : standalone.sh relit JAVA_OPTS avec eval.
+tune_serial_filter() {
+    local filter
+    filter="$(serial_filter)" || exit 1
+    # shellcheck disable=SC2016
+    conf_block "$1" medimage-serial tune_serial_filter \
+        "$(printf 'JAVA_OPTS="$JAVA_OPTS '\''-Djdk.serialFilter=%s'\''"' "${filter//\$/\\\$}")"
+}
+
+# Vrai si la JVM en service de l'instance $1 a exactement le filtre du dépôt : lu dans le processus, pas dans le fichier. La JVM le
+# lit une fois, à la première désérialisation, et ne le change plus.
+serial_filter_active() {
+    local expected props
+    expected="$(serial_filter)" || return 1
+    props="$(jboss_cli "$1" --output-json --command="/core-service=platform-mbean/type=runtime:read-attribute(name=system-properties)" 2> /dev/null)" || return 1
+    # jboss-cli écrit « / » ou « \/ » selon sa version ; aucun motif ne contient de barre oblique inverse.
+    grep -qF "\"jdk.serialFilter\" : \"${expected}\"" <<<"${props//\\/}"
 }
 
 # Bloc d'api dans bin/standalone.conf de l'instance $1 : tas explicite. Bloc à part, réécrit s'il diffère : une instance
@@ -529,10 +560,11 @@ prepare_api() {
     umask "$old_umask"
 }
 
-# Vrai si l'instance $1 est prête pour api : magasin des KEK, répertoire de données et bloc de standalone.conf.
+# Vrai si l'instance $1 est prête pour api : magasin des KEK, répertoire de données, blocs de standalone.conf (tas, filtre de
+# désérialisation).
 api_prepared() {
     [[ -s "${MIT_API_DIR}/kek-store.cs" && -s "${MIT_API_DIR}/kek-store.cs.mask" && -d "$MIT_DATA_DIR" ]] \
-        && grep -q '^# >>> medimage-api' "$1/bin/standalone.conf"
+        && grep -q '^# >>> medimage-api' "$1/bin/standalone.conf" && grep -q '^# >>> medimage-serial' "$1/bin/standalone.conf"
 }
 
 # Écrit le chemin du pilote PostgreSQL de versions.properties : build ou version livrée, sinon cache Maven. Absent : arrêt.

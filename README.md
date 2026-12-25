@@ -74,6 +74,8 @@ flowchart LR
 | Compte et rôles relus à chaque requête : un droit retiré l'est tout de suite | [`ActivationResourceTest`](middleware/iam/src/test/java/tn/medimagetrust/iam/rest/ActivationResourceTest.java), [matrice des droits](middleware/api/src/test/java/tn/medimagetrust/api/rest/AccessMatrixTest.java) |
 | Fichiers chiffrés, une clé maîtresse par établissement | [`EncryptedFileStoreTest`](middleware/api/src/test/java/tn/medimagetrust/api/storage/EncryptedFileStoreTest.java), [`TenantKeyProvider`](middleware/api/src/main/java/tn/medimagetrust/api/keys/TenantKeyProvider.java) |
 | Journal d'audit chaîné, tête signée et ancrée chaque jour hors de la base | [`OversightPostgresTest`](middleware/api/src/test/java/tn/medimagetrust/api/journal/OversightPostgresTest.java) |
+| Essais répétés, connexion suspecte et changement de compte : le responsable sécurité est alerté | [`SignInAlertsPostgresTest`](middleware/iam/src/test/java/tn/medimagetrust/iam/it/SignInAlertsPostgresTest.java) |
+| Limites par compte et quota d'import, comptés en base sous verrou | [`UsageLimitsPostgresTest`](middleware/api/src/test/java/tn/medimagetrust/api/rest/UsageLimitsPostgresTest.java) |
 | TLS 1.3 seulement | [`tls.cli`](scripts/wildfly/tls.cli), contrôlé à chaque déploiement par [`deploy.sh`](scripts/deploy.sh) |
 
 ## Livraison
@@ -112,10 +114,10 @@ mvn -B -f middleware/pom.xml clean verify
 ## Limites
 
 - Une attribution n'est jamais une preuve. C'est un indice statistique, à confirmer par une enquête.
-- La marque robuste peut être effacée : recadrage, photo de l'écran, JPEG sans fenêtrage d'une image 12 bits.
+- La marque robuste ne résiste pas à toutes les transformations de l'image ([banc de robustesse](docs/ci-cd.md#banc-de-robustesse)).
 - L'export de recherche retire les identifiants de l'en-tête, mais aucune conformité à DICOM PS3.15 n'est revendiquée.
 - Un texte incrusté dans l'image et non déclaré n'est pas détecté. Une personne doit attester son absence.
-- Les clés et les sauvegardes sont sur le même serveur. Leur copie ailleurs se fait à la main.
+- La copie des clés et des sauvegardes hors du serveur se fait à la main.
 - Ce n'est pas un dispositif médical certifié.
 - Images synthétiques ou [corpus publics](docs/CORPUS.md) seulement. Aucune donnée de patient.
 

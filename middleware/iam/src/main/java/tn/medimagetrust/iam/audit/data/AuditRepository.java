@@ -1,11 +1,14 @@
 package tn.medimagetrust.iam.audit.data;
 
+import tn.medimagetrust.common.audit.AlertPolicy;
+
 import jakarta.data.Limit;
 import jakarta.data.repository.Insert;
 import jakarta.data.repository.Query;
 import jakarta.data.repository.Repository;
 import org.hibernate.StatelessSession;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -39,6 +42,14 @@ public interface AuditRepository {
     /** Tête de la chaîne du tenant de la session : la dernière entrée (liste vide si sa chaîne est vide). */
     @Query("from AuditLogEntry order by seq desc")
     List<AuditLogEntry> latest(Limit limit);
+
+    /** Alerte A5 dans la chaîne du tenant de la session ; un même changement répété fait avancer son compteur. */
+    default void raisePrivilegeAlert(String detail, String corr, Instant now) {
+        session().createNativeQuery("SELECT 1 FROM (SELECT security_alert('A5', :detail, :detail, 1, "
+                        + "make_interval(secs => :window), NULL, :corr, :now)) AS alerte", Integer.class)
+                .setParameter("detail", detail).setParameter("window", (double) AlertPolicy.ALERT_WINDOW.toSeconds())
+                .setParameter("corr", corr).setParameter("now", now).getSingleResult();
+    }
 
     @Insert
     void insert(AuditLogEntry entry);

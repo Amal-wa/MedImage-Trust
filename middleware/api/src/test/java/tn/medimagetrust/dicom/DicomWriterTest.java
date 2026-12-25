@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Tag;
@@ -81,6 +82,71 @@ class DicomWriterTest {
         }
     }
 
+    /** En-tête attendu d'une copie marquée, écrit ici attribut par attribut : l'ancien, plus la dérivation. */
+    private static Attributes derivedHeader(DicomImage original) {
+        Attributes expected = DicomWriter.sanitizedCopy(original.dataset());
+        expected.setString(Tag.ImageType, org.dcm4che3.data.VR.CS, "DERIVED", "SECONDARY");
+        expected.setString(Tag.DerivationDescription, org.dcm4che3.data.VR.ST,
+                "Copie MedImage-Trust : marques inserees hors de la zone diagnostique");
+        Attributes source = new Attributes();
+        source.setString(Tag.ReferencedSOPClassUID, org.dcm4che3.data.VR.UI, original.dataset().getString(Tag.SOPClassUID));
+        source.setString(Tag.ReferencedSOPInstanceUID, org.dcm4che3.data.VR.UI, original.sopInstanceUid());
+        Attributes role = new Attributes();
+        role.setString(Tag.CodeValue, org.dcm4che3.data.VR.SH, "121322");
+        role.setString(Tag.CodingSchemeDesignator, org.dcm4che3.data.VR.SH, "DCM");
+        role.setString(Tag.CodeMeaning, org.dcm4che3.data.VR.LO, "Source image for image processing operation");
+        source.newSequence(Tag.PurposeOfReferenceCodeSequence, 1).add(role);
+        expected.newSequence(Tag.SourceImageSequence, 1).add(source);
+        return expected;
+    }
+
+    /** SEC-M06 : image dérivée, source désignée par sa classe et son identifiant ; ce que la source disait d'elle-même est gardé. */
+    @Test
+    void clinicalCopyNamesItsSource() throws Exception {
+        DicomFixture f = DicomFixture.of(phantom(12, 200, 40, 2000, 200), 16, 0);
+        f.str(0x00080008, "CS", "ORIGINAL\\PRIMARY\\AXIAL");
+        f.str(0x00082111, "ST", "Reconstruction 3 mm");
+        f.encoded(0x00082112, f.sequence(0x00082112, DicomFixture.element(0x00081155, "UI", "2.25.999".getBytes(StandardCharsets.US_ASCII), 8, true)));
+        RoundTrip rt = roundTrip(f, SEED);
+        ByteArrayOutputStream plain = new ByteArrayOutputStream();
+        new DicomWriter().writeUnmarkedCopy(rt.original(), plain);
+        for (DicomImage copy : List.of(rt.copy(), DicomReaderTest.read(plain.toByteArray()))) {
+            Attributes ds = copy.dataset();
+            assertArrayEquals(new String[] {"DERIVED", "PRIMARY", "AXIAL"}, ds.getStrings(Tag.ImageType));
+            assertTrue(ds.getString(Tag.DerivationDescription).startsWith("Reconstruction 3 mm | Copie MedImage-Trust : "));
+            assertEquals(1, ds.getSequence(Tag.SourceImageSequence).size());
+            Attributes source = ds.getSequence(Tag.SourceImageSequence).getFirst();
+            assertEquals(rt.original().sopInstanceUid(), source.getString(Tag.ReferencedSOPInstanceUID));
+            assertEquals(rt.original().dataset().getString(Tag.SOPClassUID), source.getString(Tag.ReferencedSOPClassUID));
+            assertNotEquals(copy.sopInstanceUid(), source.getString(Tag.ReferencedSOPInstanceUID));
+        }
+    }
+
+    /** Description trop longue pour la représentation ST : la nôtre reste, entière. */
+    @Test
+    void longSourceDescriptionIsReplaced() throws Exception {
+        DicomFixture f = DicomFixture.of(phantom(12, 200, 40, 2000, 200), 16, 0);
+        f.str(0x00082111, "ST", "x".repeat(1000));
+        DicomImage original = DicomReaderTest.read(f.bytes());
+        assertEquals(DicomWriter.UNMARKED, DicomWriter.derived(original, DicomWriter.UNMARKED).getString(Tag.DerivationDescription));
+    }
+
+    /**
+     * Copie au format précédent : l'en-tête d'avant, les mêmes pixels. Son empreinte a été relevée avec le code de la version
+     * {@code 281d014} : {@link DicomPipelineSupport#formatPrecedent} rend donc ce que cette version écrivait, octet pour octet.
+     */
+    @Test
+    void previousFormatIsReproducedExactly() throws Exception {
+        byte[] file = DicomFixture.of(phantom(12, 200, 40, 2000, 200), 16, 0).bytes();
+        DicomImage original = DicomReaderTest.read(file);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DicomWriter(() -> uidOf(38)).writeCopy(original, DicomMarking.mark(original.image(), SEED).result(), out);
+        byte[] previous = DicomPipelineSupport.formatPrecedent(out.toByteArray(), file);
+        assertEquals("cb5051cd79f89a3fe8f53ffe49357ae9318a16893652036c46f523a9ec27d955", java.util.HexFormat.of()
+                .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(previous)));
+        assertSamePixels(DicomReaderTest.read(out.toByteArray()).image(), DicomReaderTest.read(previous).image());
+    }
+
     @Test
     void unmarkedCopyKeepsPixelsButIsNeverTheOriginalFile() throws Exception {
         for (int representation : new int[] {0, 1}) {
@@ -148,7 +214,7 @@ class DicomWriterTest {
         assertEquals(rt.newUid(), fmi[0].getString(Tag.MediaStorageSOPInstanceUID));
 
         // Tous les autres attributs identiques (en dehors des éléments retirés et du SOPInstanceUID).
-        Attributes expected = DicomWriter.sanitizedCopy(rt.original().dataset());
+        Attributes expected = derivedHeader(rt.original());
         expected.setString(Tag.SOPInstanceUID, org.dcm4che3.data.VR.UI, rt.newUid());
         assertEquals(expected, ds);
 
@@ -299,7 +365,7 @@ class DicomWriterTest {
         assertEquals(16, copy.bitsAllocated());
         assertEquals(16, copy.bitsStored());
         assertEquals(15, copy.highBit());
-        Attributes expected = DicomWriter.sanitizedCopy(rt.original().dataset());
+        Attributes expected = derivedHeader(rt.original());
         expected.setString(Tag.SOPInstanceUID, org.dcm4che3.data.VR.UI, rt.newUid());
         expected.setInt(Tag.PixelRepresentation, org.dcm4che3.data.VR.US, 1);
         expected.setInt(Tag.BitsAllocated, org.dcm4che3.data.VR.US, 16);

@@ -170,6 +170,10 @@ export type RegleAlerte =
   | 'SERVICE_NOT_CONFIGURED'
   | 'ORPHAN_FILES'
   | 'KEY_NOT_EXPORTED'
+  | 'ORIGIN_FAILURES'
+  | 'SUCCESS_AFTER_FAILURES'
+  | 'LIMIT_EXCEEDED'
+  | 'EMISSION_LIMITED'
 
 export interface Alerte {
   id: string
@@ -178,6 +182,9 @@ export interface Alerte {
   gravite: 'haute' | 'moyenne' | 'basse'
   acteur?: string
   detail?: string
+  /** Fois où le même cas s'est présenté ; absent pour une règle qui ne les compte pas. */
+  occurrences?: number
+  derniereFois?: string
   correlationId?: string
 }
 
@@ -230,8 +237,14 @@ export interface CompteEtCode {
 }
 
 export interface Parametre {
-  cle: 'emission_degradee' | 'deuxieme_personne' | 'texte_incruste' | 'refus_copies_non_marquees'
-  valeur: 'oui' | 'non'
+  cle:
+    | 'emission_degradee' | 'deuxieme_personne' | 'texte_incruste' | 'refus_copies_non_marquees'
+    | 'import_fichiers_compte' | 'import_fichiers_etablissement' | 'import_volume_compte' | 'import_volume_etablissement'
+  /** `oui`, `non`, ou un entier pour un quota. */
+  valeur: string
+  /** Bornes d'un quota ; absentes pour un réglage oui ou non. */
+  minimum?: number
+  maximum?: number
   description: string
 }
 

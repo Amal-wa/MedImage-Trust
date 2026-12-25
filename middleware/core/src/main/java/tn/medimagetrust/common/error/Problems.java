@@ -28,6 +28,11 @@ public final class Problems {
     /** URN : nombre maximal de destinataires atteint pour cette image (409). */
     public static final String RECIPIENT_LIMIT = "urn:medimage:problem:recipient-limit";
 
+    /** URN : trop de requêtes de ce compte pour cette famille d'opérations (429) ; {@code Retry-After} donne l'attente. */
+    public static final String RATE_LIMITED = "urn:medimage:problem:rate-limited";
+    /** URN : quota quotidien d'import atteint, pour le compte ou l'établissement (429) ; {@code Retry-After} : minuit UTC. */
+    public static final String IMPORT_QUOTA_EXCEEDED = "urn:medimage:problem:import-quota-exceeded";
+
     /** URN : identifiant de connexion déjà pris dans l'établissement (409). */
     public static final String LOGIN_TAKEN = "urn:medimage:problem:login-taken";
     /** URN : cumul de rôles interdit ; un administrateur n'a aucun autre rôle (409). */
@@ -36,16 +41,18 @@ public final class Problems {
     public static final String OWN_ACCOUNT = "urn:medimage:problem:own-account";
 
     /** Titres propres à un type ; fixes, comme ceux des statuts. */
-    private static final Map<String, String> TYPE_TITLES = Map.of(
-            SERVICE_NOT_CONFIGURED, "Service non configuré",
-            SECOND_PERSON_REQUIRED, "Validation par une autre personne exigée",
-            DEGRADED_MODE_FORBIDDEN, "Mode dégradé interdit",
-            BURNED_IN_FORBIDDEN, "Copie non marquée interdite pour une image à texte incrusté",
-            UNMARKED_REASON_REQUIRED, "Motif exigé pour une copie non marquée",
-            RECIPIENT_LIMIT, "Nombre maximal de destinataires atteint",
-            LOGIN_TAKEN, "Identifiant déjà pris",
-            ROLE_COMBINATION_FORBIDDEN, "Cumul de rôles interdit",
-            OWN_ACCOUNT, "Modification de son propre compte interdite");
+    private static final Map<String, String> TYPE_TITLES = Map.ofEntries(
+            Map.entry(SERVICE_NOT_CONFIGURED, "Service non configuré"),
+            Map.entry(SECOND_PERSON_REQUIRED, "Validation par une autre personne exigée"),
+            Map.entry(DEGRADED_MODE_FORBIDDEN, "Mode dégradé interdit"),
+            Map.entry(BURNED_IN_FORBIDDEN, "Copie non marquée interdite pour une image à texte incrusté"),
+            Map.entry(UNMARKED_REASON_REQUIRED, "Motif exigé pour une copie non marquée"),
+            Map.entry(RECIPIENT_LIMIT, "Nombre maximal de destinataires atteint"),
+            Map.entry(RATE_LIMITED, "Trop de requêtes pour ce compte"),
+            Map.entry(IMPORT_QUOTA_EXCEEDED, "Quota quotidien d'import atteint"),
+            Map.entry(LOGIN_TAKEN, "Identifiant déjà pris"),
+            Map.entry(ROLE_COMBINATION_FORBIDDEN, "Cumul de rôles interdit"),
+            Map.entry(OWN_ACCOUNT, "Modification de son propre compte interdite"));
 
     private static final Map<Integer, String> TITLES = Map.ofEntries(
             Map.entry(400, "Requête invalide"),

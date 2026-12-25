@@ -212,14 +212,13 @@ public final class InMemoryIamStore implements IamStore {
     }
 
     @Override
-    public synchronized Optional<ThrottlePolicy.State> recordFailure(UUID tenant, UUID id, Instant now) {
+    public synchronized boolean takeAttempt(UUID tenant, UUID id, Instant now) {
         Account a = in(tenant, id);
-        if (a == null) {
-            return Optional.empty();
+        if (a == null || ThrottlePolicy.waitRemaining(a.throttle(), now).isPresent()) {
+            return false;
         }
-        ThrottlePolicy.State next = ThrottlePolicy.onFailure(a.throttle(), now);
-        saveThrottle(tenant, id, next);
-        return Optional.of(next);
+        saveThrottle(tenant, id, ThrottlePolicy.onFailure(a.throttle(), now));
+        return true;
     }
 
     @Override
@@ -266,7 +265,8 @@ public final class InMemoryIamStore implements IamStore {
     public synchronized boolean activatePendingTotp(UUID tenant, UUID id, byte[] expectedPending, byte[] sealedForActive,
                                                     long step) {
         Account a = in(tenant, id);
-        if (a == null || a.totpSecretEnc() == null || !Arrays.equals(a.totpPendingEnc(), expectedPending)) {
+        if (a == null || a.totpSecretEnc() == null || !Arrays.equals(a.totpPendingEnc(), expectedPending)
+                || a.totpLastStep() >= step) {
             return false;
         }
         accounts.put(id, with(a, a.passwordPhc(), sealedForActive, true, null, step, a.throttle()));

@@ -36,7 +36,7 @@ tn.medimagetrust.iam
 ├── HealthResource           GET /health (sonde https://iam.<domaine>/health du test de fumée)
 ├── IamComponents            assemblage (propriétés système, unité de persistance iam, clés) construit à la première requête ;
 │                            IamComponents.assemble : le même assemblage pour la production et les tests
-├── ExpiredEntriesPurge      minuterie EJB (5 min, non persistante) : purge de revoked_token et login_throttle
+├── ExpiredEntriesPurge      minuterie EJB (5 min, non persistante) : purge de revoked_token et login_throttle, entretien des alertes
 ├── IamProducers             AuditSink (audit_log) pour les filtres de core (aucune liste de révocation propre)
 ├── IamSecurityConfiguration filtre de core dans iam : clés locales publiées, audience medimage-iam
 ├── password/   PasswordPolicy (NFKC, longueur, liste NCSC, mots du service), PasswordHasher (Argon2id, PHC)
@@ -48,7 +48,8 @@ tn.medimagetrust.iam
 ├── store/      Account (tenant compris), IamStore ; data/ : entités (@TenantId), TenantEntity (registre),
 │               IamRepository (Jakarta Data), RepositoryIamStore,
 │               RepositoryThrottleStore (login_throttle)
-├── audit/      data/ : AuditLogEntry, AuditRepository (Jakarta Data), RepositoryAuditSink (audit_log, AuditChainFormat)
+├── audit/      data/ : AuditLogEntry, AuditRepository (Jakarta Data), RepositoryAuditSink (audit_log, AuditChainFormat),
+│               AccountAlerts (changements de compte qui lèvent A5)
 ├── oauth/      OAuthSettings, Pkce, LoginService, TokenIssuer, OAuthService, OAuthError, GrantTokens,
 │               PasetoGrantTokens (codes et jetons de rafraîchissement v4.local), Tenant (valeur « default » d'avant le multi-tenant,
 │               refusé)
@@ -176,8 +177,39 @@ inconnu). Jamais de mot de passe, de code TOTP, de code de secours ni de jeton.
 
 `NO_REFRESH` (aucun cookie : tout visiteur sans session, la PWA tentant un rafraîchissement à l'ouverture) est
 écrit au niveau INFO et n'est **pas** audité : sinon n'importe quel client anonyme remplirait la chaîne de la
-plateforme. Un cookie en double reste `BAD_REFRESH`, audité. Tests : `RefusalReasonTest` (réponse identique pour
+plateforme. Les autres refus sont écrits un par un en nombre borné, puis résumés (« Alertes sur les comptes »). Un cookie en double reste `BAD_REFRESH`, audité. Tests : `RefusalReasonTest` (réponse identique pour
 chaque raison, un seul Argon2id, raison dans le journal et l'audit seulement).
+
+### Alertes sur les comptes
+
+Le responsable sécurité de l'établissement est prévenu dans ces cas, par l'écran Alertes. La personne qui échoue ne voit aucune
+différence : même réponse, même durée.
+
+| Cas | Alerte | Seuil | Raison du seuil |
+|---|---|---|---|
+| **Connexion réussie juste après une série de refus. Le plus grave : un accès a peut-être été obtenu** | `SUCCESS_AFTER_FAILURES`, `<compte>.cpt` ou `.ori` | 5 refus sur le compte en une heure, ou 5 autres comptes refusés depuis la même origine | Compté sur une heure, pour voir aussi un essai lent |
+| Refus répétés sur un compte | `A1` | 5 en 5 minutes | Celui du ralentissement (SEC02) : un oubli ordinaire s'arrête avant |
+| Même chose, plus lentement | `A1B` | 20 en une heure | Sous le seuil d'A1 |
+| Un essai sur plusieurs comptes depuis une même origine | `ORIGIN_FAILURES`, `origine.<pseudonyme>` | 5 comptes en une heure | Un compte qui finit par se connecter n'est plus compté : les fautes de frappe derrière une adresse commune n'alertent pas |
+| Rôle donné ou retiré ; second facteur retiré, seul ou avec un mot de passe oublié ; administrateur créé ou réactivé | `A5`, `<compte>.<code>` | chaque fois | Action rare et sensible |
+
+- **Seuils** : classe `AlertPolicy` de core, et nulle part ailleurs.
+- **Quels essais** : `/oauth/authorize`, `/reauth` et `/activation`. Une ré-authentification compte avec les connexions du même compte. Un
+  essai depuis une origine déjà ralentie n'est pas compté : rien n'y est vérifié.
+- **Quelle chaîne** : celle de l'établissement déclaré, même si le compte n'existe pas (`inconnu.<pseudonyme>`). Établissement inconnu,
+  absent ou suspendu : chaîne de la plateforme. Une origine qui essaie un compte dans chaque établissement lève aussi
+  `ORIGIN_FAILURES` sur la plateforme.
+- **Outils du serveur** : création d'un administrateur, réactivation et nouveau second facteur lèvent aussi A5.
+- **Une alerte par cas et par heure**, avec un compteur ; dix cas par règle et par heure, puis une alerte « autres ». Les refus sont écrits
+  un par un jusqu'à 30 par origine et 300 par établissement et par quart d'heure, puis résumés. Règles communes :
+  [journal d'audit](../../api/docs/audit.md#alertes-sur-les-comptes-et-les-limites).
+- **Aucune fuite.** Ni adresse, ni identifiant saisi, ni dans les alertes ni dans les compteurs : des HMAC-SHA256 avec la clé
+  `mit-throttle-hmac`. Le pseudonyme d'une origine est celui du journal du serveur (`ip=…`) : on peut les rapprocher.
+- **Même durée.** Toute cause de refus passe par le même appel, `login_refused`, avec les mêmes compteurs, que le compte existe ou non.
+- **Pannes.** Alerte impossible à écrire : une réussite n'est pas accordée (503) et un changement de compte n'a pas lieu. Un refus reste le même
+  refus, et s'écrit au journal.
+
+Conduite à tenir : [mise en production](../../../docs/mise-en-production.md#quand-une-alerte-arrive).
 
 ### Comptes et activation
 
@@ -204,6 +236,8 @@ les ressources à ce fichier.
 - **Refus.** Compte, établissement ou code faux, expiré ou déjà utilisé : même réponse, `400 access_denied`. Raison précise au
   journal et à l'audit seulement : `NO_ACTIVATION`, `ACTIVATION_EXPIRED`, `BAD_ACTIVATION`. Ralentissement par adresse
   (`429`, `Retry-After`) et par identifiant (même refus générique : il ne révèle rien).
+- **Limite.** 60 requêtes d'administration par minute et par compte, comptées avec celles d'api ; au-delà, 429
+  ([limites](../../api/docs/limites.md)).
 - **Règles.** Un administrateur n'a aucun autre rôle (SEC10, contrôlé aussi en base) ; il ne peut pas modifier son propre compte ;
   le rôle `service` n'est ni affiché ni attribuable. Désactivation ou réinitialisation : sessions
   fermées tout de suite, voir « Comptes désactivés ».
@@ -278,7 +312,7 @@ pour un autre motif, il révoque sa famille, et son retour est noté `ACCOUNT_DI
 Outil
 `cli/AccountAdmin` (`disable`, `enable`, `reset-mfa`), lancé par `scripts/prod/disable-account.sh` et
 `scripts/prod/reset-mfa.sh` : événement `ACCOUNT_ADMIN` (type commun `ROLE_CHANGE`, motifs `account_disabled`,
-`account_enabled`, `mfa_reset`) écrit avant le changement ; audit impossible, rien n'est changé.
+`account_enabled`, `admin_enabled`, `mfa_reset`) écrit avant le changement ; audit impossible, rien n'est changé.
 
 ## Mots de passe
 
@@ -352,11 +386,14 @@ et de nouveaux codes (voir « Comptes désactivés »).
 ## Ralentissement (dossier v2.6, SEC02)
 
 5 échecs en 5 min : attente de 1 min, doublée à chaque série jusqu'à 15 min, sans verrouillage définitif ; remise à
-zéro au succès. **Tous les compteurs sont en base**, partagés par toutes les instances d'iam :
+zéro au succès. **L'essai est compté avant la vérification**, sous verrou de ligne, et la réussite l'efface : des essais simultanés, même sur
+deux instances, ne dépassent jamais 5. Un code TOTP ne sert qu'une fois : le pas accepté est inscrit au compte par une mise à jour
+conditionnelle, commune à toutes les adresses (`totp_last_step`). **Tous les compteurs sont en base**, partagés par toutes les instances d'iam :
 
-- par compte : colonnes `failed_count`, `failure_window_start`, `lockout_level`, `locked_until` de `account` ; un
-  échec est lu sous verrou de ligne, calculé (`ThrottlePolicy.onFailure`) et écrit dans une seule transaction
-  (`IamStore.recordFailure`) ;
+- par compte : colonnes `failed_count`, `failure_window_start`, `lockout_level`, `locked_until` de `account`
+  (`IamStore.takeAttempt`), pour `/oauth/authorize`, `/reauth` et le mot de passe actuel demandé par `/activation/fin` ;
+- par compte aussi, pour `/mfa/confirm` : ligne `mfa/<établissement>/<compte>` de `login_throttle`. Compteur à part : une confirmation
+  réussie ne remet pas à zéro les essais de mot de passe, et un nouvel `/mfa/enroll` ne remet rien à zéro ;
 - par adresse IP (refus `temporarily_unavailable` avec `Retry-After` : redirection à `/oauth/authorize`, 429 ailleurs)
   et par identifiant inconnu (valeur : « tenant déclaré/identifiant ») :
   table `login_throttle` (`RepositoryThrottleStore`, lignes du tenant plateforme : une adresse est ralentie quel que
@@ -434,7 +471,8 @@ sur la même base et le même magasin de clés sont interchangeables (`Interchan
   authentiques).
 - **Purge automatique** : `ExpiredEntriesPurge` (minuterie EJB non persistante, toutes les 5 min, sur chaque instance)
   appelle `iam_purge_expired()` : entrées expirées de `revoked_token` (1 min de marge) et compteurs inactifs de
-  `login_throttle` (1 h). Idempotente : deux instances qui purgent ensemble ne se gênent pas.
+  `login_throttle` (1 h). Puis `security_watch_sweep()`, établissement par établissement : refus non écrits résumés dans le journal, compteurs
+  d'alerte inactifs retirés (1 h). Idempotente : deux instances qui purgent ensemble ne se gênent pas.
 - **TOTP** : le dernier pas accepté (`totp_last_step`) reste une donnée du compte, en base.
 - **Plus de tables `auth_code` ni `refresh_token`** (supprimées par `V4__iam_stateless.sql`, avec leur code). À la
   migration, les connexions en cours doivent être refaites (les jetons d'accès déjà émis restent valables jusqu'à leur
@@ -696,6 +734,10 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `TotpTest` | vecteurs SHA-1 de la RFC 6238 annexe B ; fenêtre ±1 et ±2 ; rejeu ; URI `otpauth` |
 | `TotpSecretCipherTest` | AES-256-GCM lié au compte ; codes de secours |
 | `ThrottleTest` | 1, 2, 4, 8, 15 min ; fenêtre de 5 min ; IP isolée, portées séparées (magasin partagé) ; adresse de la connexion |
+| `SignInWatchTest` | un signalement par essai, le même pour toute cause ; origine ralentie non comptée ; ré-authentification comptée avec le compte ; panne des alertes : refus inchangé, réussite non accordée |
+| `SignInAlertsPostgresTest` (groupe `postgres`) | alertes sur PostgreSQL 18, deux instances : essais répétés, lents, répartis sur des comptes ou des établissements ; réussite après des refus ; fautes de frappe sans alerte ; 16 refus simultanés, une alerte ; inondation bornée, résumé au compte exact ; aucune adresse ni identifiant en base ; A5 par iam et par les outils |
+| `AttemptLimitTest` | `/reauth`, `/mfa/enroll`, `/mfa/confirm`, à travers les ressources, une origine par essai : frein par compte pour le mot de passe et le code TOTP ; 24 essais simultanés sur deux instances, 5 vérifiés ; un code TOTP accepté une seule fois, puis refusé partout |
+| `AttemptLimitPostgresTest` (groupe `postgres`) | mêmes règles avec les vrais verrous de PostgreSQL 18, 16 essais simultanés sur deux instances |
 | `ThrottleKeyHashTest` | clé des lignes de `login_throttle` : HMAC-SHA256 déterministe (référence JCA), différent du SHA-256 simple de l'adresse, dépend de la clé ; clé absente ou de 16 octets refusée |
 | `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe ; clés symétriques `mit-local-*` (k4.lid, clé suivante acceptée, magasin sans clé symétrique : refus) |
 | `PasetoGrantTokensTest` | codes et jetons de rafraîchissement `v4.local` : aller-retour, contenu chiffré, liaison au client et à la `redirect_uri`, types séparés, `tid` = UUID canonique d'un établissement seulement (« default », plateforme, majuscules refusés), altération de chaque partie, autre clé, rotation (ancienne clé 8 h 05) |
@@ -732,9 +774,9 @@ SQL : `PGHOST=… PGUSER=postgres middleware/iam/db/test/run.sh` (Flyway jusqu'�
 ## Limites
 
 - **Pas de page de connexion.** La PWA saisit le mot de passe, puis le poste vers `/oauth/authorize`.
-- **Pseudonymes de `login_throttle`.** Qui détient la base **et** le magasin de clés peut encore tester une adresse donnée : c'est une
-  pseudonymisation, pas une anonymisation. La purge limite la durée (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas renouvelée :
+- **Pseudonymes de `login_throttle`.** C'est une pseudonymisation, pas une anonymisation. La purge limite la durée (1 h d'inactivité). La clé `mit-throttle-hmac` n'est pas renouvelée :
   la changer remettrait les compteurs à zéro.
-- **Un seul magasin de clés.** Une fuite de la clé de signature touche tous les établissements.
+- **Un seul magasin de clés** pour tous les établissements.
+- **Alerte à tort.** Une personne qui se trompe 5 fois puis réussit lève `SUCCESS_AFTER_FAILURES` : un appel suffit à la lever.
 - **Prouvé sur un vrai WildFly** par le banc : connexion, TOTP, codes de secours, comptes, activation, déconnexion, rôles changés. **Prouvé
   hors serveur seulement** : deux instances d'iam ensemble, la minuterie de purge.

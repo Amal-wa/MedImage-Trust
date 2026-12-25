@@ -116,6 +116,11 @@ settings_kept() {
         log "réglage perdu : bin/standalone.conf, lignes propres au serveur"
         ok=1
     fi
+    # Posé par install_version ; contrôlé dans la JVM de la nouvelle instance, pas dans son fichier.
+    if ! serial_filter_active "$new_home"; then
+        log "réglage perdu : jdk.serialFilter"
+        ok=1
+    fi
     return "$ok"
 }
 

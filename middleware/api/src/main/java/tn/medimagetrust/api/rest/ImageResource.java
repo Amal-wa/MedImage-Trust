@@ -25,6 +25,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
+import tn.medimagetrust.api.data.ApiPersistence;
 import tn.medimagetrust.api.data.ImageRow;
 import tn.medimagetrust.api.data.Page;
 import tn.medimagetrust.api.images.ImageConflictException;
@@ -34,6 +35,8 @@ import tn.medimagetrust.api.images.SecondPersonException;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.error.Problems;
+import tn.medimagetrust.common.limit.UsageGate;
+import tn.medimagetrust.common.limit.UsageLimits;
 import tn.medimagetrust.common.security.MedImagePrincipal;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.token.StrictJson;
@@ -44,6 +47,7 @@ import tn.medimagetrust.embedding.EmbeddingProfile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Set;
@@ -69,16 +73,44 @@ public class ImageResource {
     @Inject
     Instance<AuditSink> auditSinks;
 
+    @Inject
+    ApiPersistence persistence;
+
+    /** Réserve un import dans les quotas de la journée ; rend l'attente s'il est refusé. */
+    interface Quota {
+        Optional<Duration> take(MedImagePrincipal who, long bytes);
+    }
+
+    /** Quota de la journée atteint ; le corps n'a pas été lu. */
+    private static final class QuotaReachedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final transient Duration wait;
+
+        QuotaReachedException(Duration wait) {
+            super("Quota d'import atteint", null, false, false);
+            this.wait = wait;
+        }
+    }
+
     private final Clock clock;
+    private final Quota quota;
     private AuditSink givenAudit;
 
     /** Ressource gérée par le serveur. */
     public ImageResource() {
         this.clock = Clock.systemUTC();
+        this.quota = (who, bytes) -> new UsageLimits(persistence.sessions(), clock)
+                .takeImport(who.tid(), UUID.fromString(who.sub()), bytes);
     }
 
     /** Dépendances données (tests) : {@code audit} reçoit les événements de la lecture DICOM. */
     ImageResource(ImageService images, ProcessingQueue queue, AuditSink audit, Clock clock) {
+        this(images, queue, audit, clock, (who, bytes) -> Optional.empty());
+    }
+
+    /** Même chose, avec un quota. */
+    ImageResource(ImageService images, ProcessingQueue queue, AuditSink audit, Clock clock, Quota quota) {
+        this.quota = quota;
         this.images = images;
         this.queue = queue;
         this.givenAudit = audit;
@@ -100,7 +132,8 @@ public class ImageResource {
 
     /**
      * Import (CU02) : taille annoncée obligatoire, corps lu dans une place réservée, empreinte recalculée et comparée à
-     * {@code Repr-Digest}, puis lecture DICOM, analyse et chiffrement.
+     * {@code Repr-Digest}, puis lecture DICOM, analyse et chiffrement. Quota de la journée réservé avant la lecture du corps :
+     * un fichier ensuite refusé compte aussi.
      */
     @POST
     @Consumes("application/dicom")
@@ -109,8 +142,19 @@ public class ImageResource {
     public Response importerImage(@Context SecurityContext sc, @HeaderParam("Repr-Digest") String reprDigest,
                                   @HeaderParam(HttpHeaders.CONTENT_LENGTH) String length, InputStream body) {
         MedImagePrincipal who = Requests.principal(sc);
-        ImageRow row = Upload.of(reprDigest, length, body, clock).receive(queue, () -> images.requireConfigured(who),
-                file -> record(who, file));
+        Upload upload = Upload.of(reprDigest, length, body, clock);
+        ImageRow row;
+        try {
+            row = upload.receive(queue, () -> images.requireConfigured(who), file -> {
+                // Une fois la place obtenue : un serveur occupé (503) ne consomme pas le quota.
+                quota.take(who, upload.size()).ifPresent(wait -> {
+                    throw new QuotaReachedException(wait);
+                });
+                return record(who, file);
+            });
+        } catch (QuotaReachedException e) {
+            return UsageGate.tooMany(Problems.IMPORT_QUOTA_EXCEEDED, e.wait);
+        }
         return Response.status(Response.Status.CREATED).header(HttpHeaders.LOCATION, "/api/images/" + row.id)
                 .entity(detail(row, who).toString()).build();
     }

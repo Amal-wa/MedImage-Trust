@@ -53,6 +53,7 @@ La copie est **reconstruite** : attributs analysés plus pixels marqués, jamais
   `LargestPixelValueInSeries` (type 3 ; les valeurs extrêmes changent avec le marquage) ;
 - nouveau `SOPInstanceUID` `2.25.<entier non signé des 128 bits d'un UUID aléatoire>` (PS3.5 B.2), repris dans
   `MediaStorageSOPInstanceUID` ;
+- copie clinique : image dérivée, avec la référence de sa source (ci-dessous) ;
 - rien après le dataset.
 
 Valeur écrite : valeur de l'embedding moins `storedValueOffset()`, donc exactement la valeur stockée d'origine pour tout
@@ -60,6 +61,25 @@ pixel non modifié. En mode non signé, tous les attributs d'interprétation son
 `PixelRepresentation = 1`, `BitsAllocated = 16`, `BitsStored = 16`, `HighBit = 15` changent (dérogation SEC-M03 c,
 voir `embedding.md`) ; un original 8 bits est réécrit sur 2 octets par pixel ; `PixelPaddingValue` passe en `SS` avec
 la même valeur.
+
+### Image dérivée et image source (SEC-M06)
+
+Une copie clinique, marquée ou non, dit qu'elle est dérivée et de quelle image. Attributs de DICOM PS3.3, modules General Image et General
+Reference :
+
+| Attribut | Valeur |
+|---|---|
+| `ImageType` (0008,0008) | première valeur `DERIVED` ; les autres sont celles de la source, sinon `SECONDARY` |
+| `DerivationDescription` (0008,2111) | texte fixe, en ASCII, après celui de la source s'il y en a un |
+| `SourceImageSequence` (0008,2112) | un élément : classe et identifiant de la source, et son rôle, code DCM 121322. Remplace celui de la source |
+
+**Une copie de recherche n'a aucun de ces liens** : ni séquence, ni description, ni identifiant de la source. Sa liste d'autorisation
+bloque l'export s'ils apparaissent (`ResearchHeaderTest.noReferenceToTheSource`).
+
+Les marques ne portent que sur les pixels, et le registre retrouve une copie par son propre identifiant : l'en-tête ajouté ne change ni les
+marques, ni la vérification. Une copie émise avant ce changement se vérifie comme avant
+(`EmissionPipelineTest.copieAuFormatPrecedentToujoursVerifiee`). Son format est reproduit octet pour octet, d'après l'empreinte relevée avec
+l'ancien code (`DicomWriterTest.previousFormatIsReproducedExactly`).
 
 ## En-tête d'une copie de recherche (SEC-D06)
 
@@ -157,7 +177,7 @@ fenêtrage peuvent aider à reconnaître un type d'appareil. Une anatomie rare p
 | `DicomTrapTest` | 47 fichiers piégés rejetés, générés octet par octet (PE, ELF, 4 Mach-O, DICM absent, tailles, longueurs impaires ou aberrantes, longueur indéfinie hors séquence, profondeur 9, plus de 5 000 éléments dans le jeu de données et dans les méta-informations, en-tête et méta-informations au-delà de 1 Mio, JPEG, Big Endian, Deflate, Rows × Columns, multi-image, RGB, PALETTE COLOR, 32 bits, caractères de contrôle (BEL, DEL, ESC en LT, NUL dans un LO, balise mêlée à un caractère de contrôle), PixelData absent, tronqué, trop long, trop court, encapsulé, valeurs hors profondeur…) : motif attendu, message fixe sans valeur du fichier, événement d'audit pour les préambules seulement. 5 textes à balise neutralisés (`<script>` en LO et en UT, `<img onerror>` en PN, `>` seul, `<script>` dans un item de séquence) : acceptés, `DICOM_SUSPICIOUS_TEXT` émis une fois, valeur absente des événements, sorties, journaux et `toString` |
 | `DicomFuzzTest` | 200 mutations à graine fixe : 0 plantage non maîtrisé, 0 dépassement du délai |
 | `DicomReaderTest` | Explicit et Implicit VR LE, 8 bits à nombre de pixels impair, représentation signée, `PixelPaddingValue`, MG, statuts non marquables, délai (flux bloqué, flux lent) |
-| `DicomWriterTest` | SEC-D07 (élément privé, séquence privée, octets de fin, valeurs extrêmes : absents de la copie ; copie identique hors RONI, `SOPInstanceUID` et attributs signés) ; mode signé 12 bits et 8 bits à fond nul, original signé : attributs 1 / 16 / 16 / 15, valeurs négatives relues, mêmes blocs W, S, F |
+| `DicomWriterTest` | SEC-D07 (élément privé, séquence privée, octets de fin, valeurs extrêmes : absents de la copie ; copie identique hors RONI, `SOPInstanceUID`, dérivation et attributs signés) ; SEC-M06 (image dérivée, source désignée, format précédent) ; mode signé 12 bits et 8 bits à fond nul, original signé : attributs 1 / 16 / 16 / 15, valeurs négatives relues, mêmes blocs W, S, F |
 | `DicomCorpusTest` (`@Tag("corpus")`) | corpus réel de `docs/CORPUS.md` (voir ci-dessous) |
 
 ## Corpus réel

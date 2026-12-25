@@ -13,7 +13,8 @@ export function Alerts() {
   return (
     <section aria-labelledby={`${id}-t`}>
       <h1 id={`${id}-t`}>Alertes</h1>
-      <p className="hint">Consultation seule. La corrélation retrouve l’événement déclencheur dans le journal.</p>
+      <p className="hint">Consultation seule. La corrélation retrouve l’événement déclencheur dans le journal. Un même cas ne donne
+        qu’une alerte par heure ; « Fois » compte ses répétitions.</p>
       <div className="field">
         <label htmlFor={`${id}-r`}>Règle</label>
         <select id={`${id}-r`} value={regle} onChange={(e) => setRegle(e.target.value as RegleAlerte | '')}>
@@ -44,6 +45,7 @@ function AlertTable({ filters }: { filters: string }) {
               <th scope="col">Gravité</th>
               <th scope="col">Acteur (pseudonyme)</th>
               <th scope="col">Précision</th>
+              <th scope="col">Fois</th>
               <th scope="col">Corrélation</th>
             </tr>
           </thead>
@@ -57,6 +59,10 @@ function AlertTable({ filters }: { filters: string }) {
                 <td>{a.gravite}</td>
                 <td>{a.acteur ?? '—'}</td>
                 <td>{a.detail ?? '—'}</td>
+                <td>
+                  {a.occurrences ?? '—'}
+                  {a.derniereFois !== undefined && a.occurrences !== 1 && `, la dernière le ${formatDate(a.derniereFois)}`}
+                </td>
                 <td>
                   <code>{a.correlationId ?? '—'}</code>
                 </td>

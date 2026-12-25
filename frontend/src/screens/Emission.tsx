@@ -128,6 +128,14 @@ export function Emission() {
       </form>
       {busy && <Notice kind="operation">Régénération, marquage et contrôle de la copie…</Notice>}
       {error !== null && <ErrorNotice error={error} />}
+      {error instanceof ApiError && error.kind === 'rate_limited' && (
+        <Notice kind="avertissement" title="La copie n’est pas partie" testId="emission-limitee">
+          <p>
+            Votre choix est gardé : appuyez de nouveau sur le bouton après ce délai. Si le patient ne peut pas attendre, prévenez
+            le destinataire et demandez à un collègue d’émettre la copie. Le responsable sécurité est averti.
+          </p>
+        </Notice>
+      )}
       {result && !busy && <EmissionResult emission={result} />}
     </section>
   )

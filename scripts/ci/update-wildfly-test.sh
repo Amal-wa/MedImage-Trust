@@ -5,7 +5,9 @@
 #   reussite : mise à jour réussie ; ancrages hors du serveur, propriété avec caractères spéciaux, magasin des sources de données
 #              et son contenu, sources de données, tas, HTTP/2, CORS, en-têtes et ligne de standalone.conf retrouvés ; aucun secret
 #              dans le journal. Puis chaque sorte de réglage est retirée : la comparaison la nomme ;
-#   perte    : medimage.anchors.copy.path disparaît pendant le déploiement : échec, message clair, ancienne instance remise.
+#   perte    : medimage.anchors.copy.path disparaît pendant le déploiement : échec, message clair, ancienne instance remise ;
+#   filtre   : ancienne instance sans filtre de désérialisation (serveur installé avant lui) ; la nouvelle démarre avec un autre
+#              filtre que celui du dépôt : échec, réglage nommé, ancienne instance remise.
 # Simulés : GitHub (curl), systemd (sudo, systemctl), deploy.sh (déploiement et test de fumée, joués par le job deploy-dev).
 #
 # Usage : scripts/ci/update-wildfly-test.sh
@@ -122,7 +124,7 @@ EOS
     anchors_kept || die "préparation : medimage.anchors.copy.path absent"
 }
 
-# update-wildfly.sh du dépôt, avec un deploy.sh qui applique les réglages web, puis la commande jboss-cli $1.
+# update-wildfly.sh du dépôt, avec un deploy.sh qui applique les réglages web, puis la commande jboss-cli $1, puis la ligne bash $2.
 update() {
     mkdir -p "$WORK/depot"
     cp -R /repo/scripts "$WORK/depot/"
@@ -134,6 +136,7 @@ set -euo pipefail
 source "$WORK/depot/scripts/lib/common.sh"
 apply_web_config "\$MIT_WILDFLY_HOME" prod
 [[ -z '$1' ]] || jboss_cli "\$MIT_WILDFLY_HOME" --command='$1' > /dev/null
+${2:-}
 reload_wildfly "\$MIT_WILDFLY_HOME"
 EOS
     MIT_BIND=127.0.0.1 bash "$WORK/depot/scripts/update-wildfly.sh" prod > "$WORK/update.log" 2>&1
@@ -183,6 +186,8 @@ EOS
     [[ "$(result "/subsystem=undertow/configuration=filter/response-header=hsts-header:read-attribute(name=header-value)")" \
         == *max-age=* ]] || die "en-tête HSTS absent"
     ok "CORS et en-têtes en place"
+    serial_filter_active "$home" || die "filtre de désérialisation absent de la nouvelle instance"
+    ok "filtre de désérialisation actif dans la nouvelle instance"
     grep -q "aucun réglage du serveur perdu" "$WORK/update.log" || die "contrôle final absent du journal"
     ! grep -q "valeur du dépôt appliquée" "$WORK/update.log" || die "différence inattendue : $(grep "valeur du dépôt" "$WORK/update.log")"
     no_secret_in_log
@@ -242,6 +247,19 @@ scenario_perte() {
     no_secret_in_log
 }
 
+scenario_filtre() {
+    # Ancien serveur : le bloc n'existe pas encore, WildFly garde sa liste de refus.
+    sed -i '/^# >>> medimage-serial/,/^# <<< medimage-serial/d' "${MIT_BASE}/wildfly-${OLD}/bin/standalone.conf"
+    # La liste du dépôt change après le démarrage de la nouvelle instance : sa JVM n'a donc plus le filtre attendu.
+    if update "" "sed -i 's/^maxdepth=.*/maxdepth=99/' '$WORK/depot/scripts/wildfly/serial-filter.txt'"; then
+        die "mise à jour réussie avec un autre filtre de désérialisation"
+    fi
+    grep -qx "maxdepth=99" "$WORK/depot/scripts/wildfly/serial-filter.txt" || die "liste du dépôt non modifiée par le test"
+    grep -q "réglage perdu : jdk.serialFilter" "$WORK/update.log" || { cat "$WORK/update.log" >&2; die "message du filtre absent"; }
+    grep -q "ERREUR : mise à jour annulée ; WildFly ${OLD} est de nouveau actif" "$WORK/update.log" || die "retour non annoncé"
+    ok "autre filtre : échec, réglage nommé, ancienne instance remise"
+}
+
 # --- Point d'entrée -------------------------------------------------------------------------------------------------
 
 inside() {
@@ -265,7 +283,7 @@ main() {
     if command -v cygpath > /dev/null 2>&1; then
         dir="$(cygpath -m "$dir")"
     fi
-    for scenario in reussite perte; do
+    for scenario in reussite perte filtre; do
         MSYS_NO_PATHCONV=1 docker run --rm --network none --user 0 --entrypoint bash -v "${dir}:/repo:ro" "$image" \
             /repo/scripts/ci/update-wildfly-test.sh "$scenario" &
         pids+=("$!")
@@ -279,6 +297,6 @@ main() {
 
 case "${1:-}" in
     "") main ;;
-    reussite | perte) inside "$1" ;;
+    reussite | perte | filtre) inside "$1" ;;
     *) die "usage : $0" ;;
 esac

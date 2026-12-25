@@ -1,9 +1,14 @@
 package tn.medimagetrust.iam.cli;
 
 import jakarta.persistence.EntityManagerFactory;
+import tn.medimagetrust.common.audit.AuditEvent;
+import tn.medimagetrust.common.audit.AuditEventType;
+import tn.medimagetrust.common.audit.AuditOutcome;
+import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.account.AccountService;
+import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
 import tn.medimagetrust.iam.keys.KeyStoreSigningKeyProvider;
 import tn.medimagetrust.iam.mfa.RecoveryCodes;
@@ -25,6 +30,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -316,7 +322,7 @@ public final class CreateAccount {
      *
      * @return vide si le tenant est refusé : rien n'est écrit
      */
-    static Optional<Created> create(IamStore store, Options o, String passwordPhc, TotpSecretCipher cipher,
+    static Optional<Created> create(IamStore store, AuditSink audit, Options o, String passwordPhc, TotpSecretCipher cipher,
                                     PasswordHasher hasher, SecureRandom random, PrintWriter out) {
         Optional<UUID> tenant = tenantFor(store, o, out);
         if (tenant.isEmpty()) {
@@ -327,6 +333,9 @@ public final class CreateAccount {
             return Optional.empty();
         }
         UUID id = UUID.randomUUID();
+        if (!audited(audit, tenant.get(), id, o.roles(), out)) {
+            return Optional.empty();
+        }
         byte[] secret = Totp.newSecret(random);
         try {
             store.createAccount(new Account(tenant.get(), id, o.login(), passwordPhc, cipher.seal(id, secret), false,
@@ -341,6 +350,26 @@ public final class CreateAccount {
         } catch (RuntimeException e) {
             Arrays.fill(secret, (byte) 0);
             throw e;
+        }
+    }
+
+    /**
+     * Mêmes événements que la création par un administrateur, avant l'écriture du compte ; un administrateur créé lève donc
+     * l'alerte A5. Faux (et message) si le journal refuse.
+     */
+    private static boolean audited(AuditSink audit, UUID tenant, UUID id, List<String> roles, PrintWriter out) {
+        Clock clock = Clock.systemUTC();
+        try {
+            audit.record(AuditEvent.of(tenant, AuditEventType.ACCOUNT_ADMIN, AccountAdmin.actor(), id + ".new",
+                    AuditOutcome.SUCCESS, "account_created", clock));
+            for (String role : roles) {
+                audit.record(AuditEvent.of(tenant, AuditEventType.PRIVILEGE_CHANGE, AccountAdmin.actor(),
+                        id + ".a" + AccountService.roleCode(role), AuditOutcome.SUCCESS, "role_added", clock));
+            }
+            return true;
+        } catch (RuntimeException e) {
+            out.println("Audit impossible (base injoignable ou compte de base sans le droit d'écrire audit_log) : compte non créé.");
+            return false;
         }
     }
 
@@ -409,7 +438,7 @@ public final class CreateAccount {
         try (EntityManagerFactory emf = IamPersistence.open(o.url(), dbUser, new String(dbPassword), Map.of())) {
             RepositoryIamStore store = new RepositoryIamStore(() -> emf);
             try {
-                created = create(store, o, passwordPhc, cipher, hasher, random, out);
+                created = create(store, new RepositoryAuditSink(() -> emf), o, passwordPhc, cipher, hasher, random, out);
             } catch (RepositoryIamStore.IamStoreException e) {
                 // Saisies déjà validées : reste une base injoignable, un mot de passe de base refusé ou des droits
                 // insuffisants (compte de base hors de iam_admin), ou un identifiant déjà pris dans ce tenant.

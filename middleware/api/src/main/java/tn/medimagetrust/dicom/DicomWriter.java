@@ -32,6 +32,8 @@ import tn.medimagetrust.embedding.PixelImage;
  *   <li>{@code Smallest/LargestImagePixelValue} et {@code Smallest/LargestPixelValueInSeries} retirés : les valeurs
  *       extrêmes changent avec le marquage (attributs de type 3) ;</li>
  *   <li>nouveau {@code SOPInstanceUID} {@code 2.25.<entier d'un UUID aléatoire>} ;</li>
+ *   <li>copie clinique : image déclarée dérivée, avec la référence de sa source (PS3.3 C.7.6.1.1.2 et C.12.4.1.1), voir
+ *       {@link #derived}. Copie de recherche : aucune référence, l'en-tête est celui de {@link ResearchHeader} ;</li>
  *   <li>rien après les données de pixels : les octets de fin du fichier d'origine ne sont jamais lus.</li>
  * </ul>
  *
@@ -48,6 +50,12 @@ public final class DicomWriter {
     /** Racine des UID tirés d'un UUID (PS3.5 B.2). */
     static final String UUID_ROOT = "2.25.";
     private static final int CHUNK = 64 * 1024;
+
+    /** {@code DerivationDescription} : textes fixes, en ASCII, lisibles quel que soit le jeu de caractères du fichier. */
+    static final String MARKED = "Copie MedImage-Trust : marques inserees hors de la zone diagnostique";
+    static final String UNMARKED = "Copie MedImage-Trust : pixels identiques a la source";
+    /** Longueur maximale de la représentation ST (PS3.5). */
+    private static final int MAX_DESCRIPTION = 1024;
 
     /** Attributs de valeurs extrêmes, retirés de la copie. */
     static final Set<Integer> EXTREME_VALUE_TAGS = Set.of(Tag.SmallestImagePixelValue, Tag.LargestImagePixelValue,
@@ -76,7 +84,7 @@ public final class DicomWriter {
      */
     public String writeCopy(DicomImage original, EmbeddingResult marked, OutputStream out) throws IOException {
         Objects.requireNonNull(original, "original");
-        return writeMarked(original, sanitizedCopy(original.dataset()), marked, false, out);
+        return writeMarked(original, derived(original, MARKED), marked, false, out);
     }
 
     /**
@@ -139,11 +147,47 @@ public final class DicomWriter {
     public String writeUnmarkedCopy(DicomImage original, OutputStream out) throws IOException {
         Objects.requireNonNull(original, "original");
         Objects.requireNonNull(out, "flux de sortie");
-        Attributes ds = sanitizedCopy(original.dataset());
+        Attributes ds = derived(original, UNMARKED);
         String sopInstanceUid = uids.get();
         ds.setString(Tag.SOPInstanceUID, VR.UI, sopInstanceUid);
         write(original, ds, original.image(), original.bitsAllocated(), false, out);
         return sopInstanceUid;
+    }
+
+    /**
+     * En-tête filtré d'une copie clinique, déclarée dérivée :
+     * <ul>
+     *   <li>{@code ImageType} : première valeur {@code DERIVED}, les autres gardées ({@code SECONDARY} si la source n'en a pas) ;</li>
+     *   <li>{@code DerivationDescription} : {@code description}, après le texte de la source s'il y en a un ;</li>
+     *   <li>{@code SourceImageSequence} : un seul élément, la classe et l'identifiant de la source, avec son rôle (CID 7202,
+     *       « Source image for image processing operation »). Il remplace celui de la source, qui désignait ses propres sources.</li>
+     * </ul>
+     */
+    static Attributes derived(DicomImage original, String description) {
+        Attributes source = original.dataset();
+        Attributes ds = sanitizedCopy(source);
+        String[] type = ds.getStrings(Tag.ImageType);
+        if (type == null || type.length < 2) {
+            type = new String[] {"DERIVED", "SECONDARY"};
+        } else {
+            type = type.clone();
+            type[0] = "DERIVED";
+        }
+        ds.setString(Tag.ImageType, VR.CS, type);
+        String before = ds.getString(Tag.DerivationDescription);
+        String both = before == null ? description : before + " | " + description;
+        ds.setString(Tag.DerivationDescription, VR.ST, both.length() <= MAX_DESCRIPTION ? both : description);
+
+        Attributes role = new Attributes(ds.bigEndian());
+        role.setString(Tag.CodeValue, VR.SH, "121322");
+        role.setString(Tag.CodingSchemeDesignator, VR.SH, "DCM");
+        role.setString(Tag.CodeMeaning, VR.LO, "Source image for image processing operation");
+        Attributes reference = new Attributes(ds.bigEndian());
+        reference.setString(Tag.ReferencedSOPClassUID, VR.UI, source.getString(Tag.SOPClassUID));
+        reference.setString(Tag.ReferencedSOPInstanceUID, VR.UI, original.sopInstanceUid());
+        reference.newSequence(Tag.PurposeOfReferenceCodeSequence, 1).add(role);
+        ds.newSequence(Tag.SourceImageSequence, 1).add(reference);
+        return ds;
     }
 
     private static void write(DicomImage original, Attributes ds, PixelImage image, int bitsAllocated,

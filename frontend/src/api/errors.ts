@@ -22,6 +22,8 @@ export type ApiErrorKind =
   | 'roles_forbidden'
   | 'own_account'
   | 'not_configured'
+  | 'rate_limited'
+  | 'import_quota'
   | 'too_large'
   | 'rejected'
   | 'server'
@@ -44,6 +46,8 @@ export const GENERIC_MESSAGES: Record<ApiErrorKind, string> = {
   roles_forbidden: 'Un administrateur ne peut avoir aucun autre rôle.',
   own_account: 'Vous ne pouvez pas modifier votre propre compte.',
   not_configured: 'Service non configuré : une clé de chiffrement manque. Prévenez votre administrateur.',
+  rate_limited: 'Vous avez fait trop de demandes en peu de temps. Celle-ci n’a pas été traitée.',
+  import_quota: 'Le quota d’import de la journée est atteint, pour vous ou pour votre établissement. Le fichier n’a pas été importé.',
   too_large: 'Le fichier dépasse la taille autorisée.',
   rejected: 'Le fichier ou la demande a été refusé par le serveur.',
   server: 'Une erreur est survenue côté serveur.',
@@ -68,14 +72,26 @@ export class ApiError extends Error {
   }
 }
 
-/** Valeur de Retry-After (secondes ou date HTTP) en secondes, bornée à 1 h ; undefined si absente ou illisible. */
-export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+const HEURE = 3600
+const JOUR = 86_400
+
+/**
+ * Valeur de Retry-After (secondes ou date HTTP) en secondes, bornée à `max` (1 h ; un quota quotidien attend jusqu'à un jour) ;
+ * undefined si absente ou illisible.
+ */
+export function parseRetryAfter(value: string | null, now: number = Date.now(), max: number = HEURE): number | undefined {
   if (!value) return undefined
   const v = value.trim()
-  if (/^\d{1,12}$/.test(v)) return Math.min(3600, Math.max(1, Number(v)))
+  if (/^\d{1,12}$/.test(v)) return Math.min(max, Math.max(1, Number(v)))
   const date = Date.parse(v)
   if (Number.isNaN(date)) return undefined
-  return Math.min(3600, Math.max(1, Math.ceil((date - now) / 1000)))
+  return Math.min(max, Math.max(1, Math.ceil((date - now) / 1000)))
+}
+
+/** Délai d'une erreur qui en a un : saturation, limite du compte, quota de la journée. */
+export function retryAfterOf(kind: ApiErrorKind, header: string | null): number | undefined {
+  if (kind === 'import_quota') return parseRetryAfter(header, undefined, JOUR)
+  return kind === 'busy' || kind === 'rate_limited' ? parseRetryAfter(header) : undefined
 }
 
 /** Problèmes précisés par leur type (core, Problems) ; le statut doit aussi correspondre. */
@@ -86,6 +102,8 @@ const KIND_BY_TYPE: Record<string, { status: number; kind: ApiErrorKind }> = {
   'urn:medimage:problem:recipient-limit': { status: 409, kind: 'recipient_limit' },
   'urn:medimage:problem:burned-in-forbidden': { status: 409, kind: 'burned_in_forbidden' },
   'urn:medimage:problem:unmarked-reason-required': { status: 409, kind: 'unmarked_reason_required' },
+  'urn:medimage:problem:rate-limited': { status: 429, kind: 'rate_limited' },
+  'urn:medimage:problem:import-quota-exceeded': { status: 429, kind: 'import_quota' },
   'urn:medimage:problem:login-taken': { status: 409, kind: 'login_taken' },
   'urn:medimage:problem:role-combination-forbidden': { status: 409, kind: 'roles_forbidden' },
   'urn:medimage:problem:own-account': { status: 409, kind: 'own_account' },

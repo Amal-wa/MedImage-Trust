@@ -5,6 +5,7 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
@@ -234,11 +235,17 @@ public final class AccountAdmin {
         return account;
     }
 
+    /** Réactiver un administrateur lève l'alerte A5 : motif à part. */
+    private static String reason(Command command, Account account) {
+        return command == Command.ENABLE && account.roles().contains(Roles.ADMINISTRATEUR) ? "admin_enabled"
+                : command.auditReason;
+    }
+
     /** Événement d'audit de l'action, avant elle ; faux (et message) s'il ne peut pas être écrit. */
     private static boolean audited(AuditSink audit, Clock clock, Options o, Account account, PrintWriter out) {
         try {
             audit.record(AuditEvent.of(o.tenant(), AuditEventType.ACCOUNT_ADMIN, actor(), account.id().toString(),
-                    AuditOutcome.SUCCESS, o.command().auditReason, clock));
+                    AuditOutcome.SUCCESS, reason(o.command(), account), clock));
             return true;
         } catch (RuntimeException e) {
             out.println("Audit impossible (base injoignable ou compte de base sans le droit d'écrire audit_log) : "

@@ -6,6 +6,7 @@ import tn.medimagetrust.api.data.DirectoryRepository_;
 import tn.medimagetrust.api.data.KekKeyRow;
 import tn.medimagetrust.api.data.KeyRepository;
 import tn.medimagetrust.api.data.KeyRepository_;
+import tn.medimagetrust.api.data.PostgresAlertCounters;
 import tn.medimagetrust.api.data.PostgresAuditStore;
 import tn.medimagetrust.api.data.ProtocolRow;
 import tn.medimagetrust.api.data.RecipientRow;
@@ -500,7 +501,8 @@ final class ApiAdminService {
     /** Écrit d'abord : un refus de la chaîne arrête tout. Les alertes (A5) sont inscrites dans la même chaîne. */
     private void audit(UUID tenant, EventType type, String resource) {
         try {
-            new AuditLog(new PostgresAuditStore(sessions, tenant), new AlertEngine(), alert -> { })
+            new AuditLog(new PostgresAuditStore(sessions, tenant), new AlertEngine(new PostgresAlertCounters(sessions, tenant)),
+                    alert -> { })
                     .append(new AuditEvent(clock.instant(), type, actor(), resource, Result.SUCCESS, "none"));
         } catch (AuditException e) {
             throw new Refusal("Audit impossible");

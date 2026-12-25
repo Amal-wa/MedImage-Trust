@@ -4,6 +4,7 @@ import jakarta.persistence.EntityManagerFactory;
 import org.junit.jupiter.api.Assumptions;
 import tn.medimagetrust.api.cli.AdminRuns;
 import tn.medimagetrust.api.data.ApiPersistence;
+import tn.medimagetrust.api.data.PostgresAlertCounters;
 import tn.medimagetrust.api.data.PostgresAuditStore;
 import tn.medimagetrust.api.keys.KekStore;
 import tn.medimagetrust.api.keys.StoreMasks;
@@ -57,6 +58,20 @@ public final class TestPlatform implements AutoCloseable {
         unit = db == null ? null : ApiPersistence.open(db.jdbcUrl(), db.user("api"), db.password(),
                 Map.of("hibernate.connection.pool_size", "8"));
         api = new DataSessions(() -> unit);
+    }
+
+    /** Seconde instance d'api, ou la même après un redémarrage : ses propres connexions, la même base. */
+    public record Instance(EntityManagerFactory unit, DataSessions sessions) implements AutoCloseable {
+        @Override
+        public void close() {
+            unit.close();
+        }
+    }
+
+    public Instance restarted() {
+        EntityManagerFactory fresh = ApiPersistence.open(db.jdbcUrl(), db.user("api"), db.password(),
+                Map.of("hibernate.connection.pool_size", "8"));
+        return new Instance(fresh, new DataSessions(() -> fresh));
     }
 
     /** Avant chaque test : dossier de données vide et magasin de KEK neuf. */
@@ -227,9 +242,15 @@ public final class TestPlatform implements AutoCloseable {
 
     /** Chaîne d'audit en base, une par établissement, avec ses règles d'alerte. */
     public AuditSink chain() {
+        return chain(api);
+    }
+
+    /** Même chose par ces connexions : une autre instance d'api, ou la même après un redémarrage. */
+    public AuditSink chain(DataSessions sessions) {
         Map<UUID, AuditLog> logs = new ConcurrentHashMap<>();
         return new AuditChainSink(t -> logs.computeIfAbsent(t,
-                k -> new AuditLog(new PostgresAuditStore(api, k), new AlertEngine(), new InMemoryAlertSink())));
+                k -> new AuditLog(new PostgresAuditStore(sessions, k), new AlertEngine(new PostgresAlertCounters(sessions, k)),
+                        new InMemoryAlertSink())));
     }
 
     /** Journal d'un établissement, sans les événements de clés ni de données de référence. */

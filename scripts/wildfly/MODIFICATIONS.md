@@ -57,11 +57,8 @@ Aucune autre ligne ne diffère : `diff fournis/X.cli X.cli` ne montre que les co
 
 ## Constats sur les scripts fournis, non corrigés
 
-1. **Échappements perdus dans la regex CORS.** `\\.` et `\\d` arrivent dans le modèle sous la forme `.` et `d` :
-   `^(https://(?:.+.)?medimage.localhost(?::d{1,5})?…`. Le point accepte n'importe quel caractère et une origine avec
-   un port explicite (`https://x.medimage.localhost:8443`) est refusée. Sans effet pour nos origines sur le port 443.
-   Sur api et iam, `cors.cli` remplace ce motif par l'égalité exacte avec `https://www.<domaine>` ; il reste sur www
-   et admin (requêtes de même origine).
+1. **Motif CORS.** Sur api et iam, `cors.cli` remplace le motif fourni par l'égalité exacte avec `https://www.<domaine>`. www et admin, qui
+   ne servent que des requêtes de même origine, gardent le motif fourni.
 2. **`add-api.cli` ne pose pas `Cache-Control`** sur les hôtes api et iam : `Cache-Control: no-store` y est posé par
    l'application (`NoStoreFilter`), ce que vérifie le test de fumée. (`nosniff`, absent lui aussi des scripts fournis, est
    ajouté par un durcissement, voir plus haut.)

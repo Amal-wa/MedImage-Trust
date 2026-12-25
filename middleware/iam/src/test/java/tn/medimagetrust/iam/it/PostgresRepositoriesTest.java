@@ -206,9 +206,17 @@ class PostgresRepositoriesTest {
                 "revocation_reader n'inscrit pas");
     }
 
+    private static long admitted(List<Future<Boolean>> attempts) throws Exception {
+        long n = 0;
+        for (Future<Boolean> f : attempts) {
+            n += f.get() ? 1 : 0;
+        }
+        return n;
+    }
+
     @Test
-    @DisplayName("Ralentissement en base : 8 échecs simultanés comptent pour 8 (compte, adresse) ; deux magasins "
-            + "distincts voient les mêmes compteurs")
+    @DisplayName("Ralentissement en base : 8 échecs simultanés comptent pour 8 (adresse) ; 8 essais simultanés d'un compte ou d'un "
+            + "identifiant, 5 admis ; deux magasins distincts voient les mêmes compteurs")
     void throttleCounters() throws Exception {
         UUID id = newAccount("it-throttle");
         Instant t = now();
@@ -218,17 +226,22 @@ class PostgresRepositoriesTest {
         String ip = "198.51.100." + (1 + new java.security.SecureRandom().nextInt(200));
         ExecutorService pool = Executors.newFixedThreadPool(8);
         List<Future<?>> results = new ArrayList<>();
+        List<Future<Boolean>> account = new ArrayList<>();
+        List<Future<Boolean>> login = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
             RepositoryThrottleStore s = i % 2 == 0 ? a : b;
             results.add(pool.submit(() -> s.failure(ThrottleStore.Scope.IP, ip, t)));
-            results.add(pool.submit(() -> iam.recordFailure(tenantA, id, t)));
+            account.add(pool.submit(() -> iam.takeAttempt(tenantA, id, t)));
+            login.add(pool.submit(() -> s.takeAttempt(ThrottleStore.Scope.LOGIN, "mfa/" + id, t)));
         }
         for (Future<?> f : results) {
             f.get();
         }
+        assertEquals(ThrottlePolicy.MAX_FAILURES, admitted(account), "compte : 5 essais admis, pas un de plus");
+        assertEquals(ThrottlePolicy.MAX_FAILURES, admitted(login), "identifiant : 5 essais admis, pas un de plus");
         pool.shutdown();
-        // 5 échecs : attente de 1 min (palier 1) ; les 3 suivants ouvrent une nouvelle fenêtre.
-        ThrottlePolicy.State expected = new ThrottlePolicy.State(3, t, 1, t.plus(ThrottlePolicy.FIRST_WAIT));
+        // 5 essais comptés : attente de 1 min (palier 1) ; les 3 suivants, refusés, ne changent rien.
+        ThrottlePolicy.State expected = new ThrottlePolicy.State(0, null, 1, t.plus(ThrottlePolicy.FIRST_WAIT));
         assertEquals(expected, iam.findAccount(tenantA, id).orElseThrow().throttle(), "compte : aucune mise à jour perdue");
         assertEquals(ThrottlePolicy.FIRST_WAIT, a.waitRemaining(ThrottleStore.Scope.IP, ip, t).orElseThrow());
         assertEquals(ThrottlePolicy.FIRST_WAIT, b.waitRemaining(ThrottleStore.Scope.IP, ip, t).orElseThrow(),
@@ -236,7 +249,9 @@ class PostgresRepositoriesTest {
         assertTrue(a.waitRemaining(ThrottleStore.Scope.LOGIN, ip, t).isEmpty(), "autre portée");
         b.success(ThrottleStore.Scope.IP, ip);
         assertTrue(a.waitRemaining(ThrottleStore.Scope.IP, ip, t).isEmpty(), "remise à zéro vue par l'autre");
-        assertTrue(iam.recordFailure(tenantA, UUID.randomUUID(), t).isEmpty(), "compte inconnu");
+        assertFalse(iam.takeAttempt(tenantA, UUID.randomUUID(), t), "compte inconnu : échec fermé");
+        assertFalse(iam.takeAttempt(tenantB, id, t.plus(Duration.ofHours(1))), "compte d'un autre établissement");
+        assertTrue(iam.takeAttempt(tenantA, id, t.plus(Duration.ofHours(1))), "attente finie");
         try (Connection c = db.admin();
              PreparedStatement keyed = c.prepareStatement("SELECT count(*) FROM login_throttle WHERE scope = 'IP' "
                      + "AND key_hash = ?");

@@ -52,6 +52,34 @@ tenant_of() {
         | sed -n 's/^Compte créé dans le tenant \([0-9a-f-]\{36\}\)\..*/\1/p'
 }
 
+# Pics d'usage du banc : plus grand nombre de requêtes d'un compte dans une fenêtre, par famille, hors du compte qui éprouve les
+# limites (e2e-generique). Déclencheur du banc seulement, dans son propre schéma.
+watch_usage() {
+    compose exec -T db psql -X -q -v ON_ERROR_STOP=1 -U postgres -d medimage << 'SQL'
+CREATE SCHEMA banc;
+CREATE TABLE banc.pic (family TEXT PRIMARY KEY, used INTEGER NOT NULL, refused INTEGER NOT NULL);
+CREATE FUNCTION banc.releve() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.account a WHERE a.id = NEW.subject AND a.login = 'e2e-generique') THEN
+    INSERT INTO banc.pic AS p VALUES (NEW.family, NEW.used, NEW.refused)
+      ON CONFLICT (family) DO UPDATE SET used = greatest(p.used, NEW.used), refused = greatest(p.refused, NEW.refused);
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER releve AFTER UPDATE ON public.usage_counter FOR EACH ROW EXECUTE FUNCTION banc.releve();
+SQL
+}
+
+# Un usage ordinaire, joué par une machine et donc plus rapide qu'une personne, ne rencontre aucune limite.
+check_usage() {
+    local peaks
+    peaks="$(compose exec -T db psql -X -At -F ' ' -U postgres -d medimage \
+        -c "SELECT family, used, refused FROM banc.pic ORDER BY family" | tr -d '\r')"
+    [[ -n "$peaks" ]] || die "aucun pic d'usage relevé"
+    log "pics d'usage par compte et par minute : $(awk '{printf "%s%s %s", sep, $1, $2; sep = ", "}' <<<"$peaks")"
+    ! awk '$3 > 0 {found = 1} END {exit !found}' <<<"$peaks" || die "un usage ordinaire a rencontré une limite : ${peaks}"
+}
+
 up() {
     local war t1 t2 t3
     for war in middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war middleware/db/target/db-migrate.jar; do
@@ -72,6 +100,7 @@ up() {
     compose exec -T db bash /repo/scripts/ci/e2e-iam/db-setup.sh
     log "migrations Flyway"
     in_tools migrate
+    watch_usage
     in_wildfly keys
     log "WildFly : démarrage et configuration (configure_wildfly dev)"
     in_wildfly start
@@ -118,6 +147,7 @@ run_tests() {
         certificate="$(cygpath -m "$certificate")"
     fi
     (cd "${MIT_REPO}/frontend" && NODE_EXTRA_CA_CERTS="$certificate" npx playwright test -c playwright.iam.config.ts)
+    check_usage
     in_wildfly check-load
     in_tools journal
 }

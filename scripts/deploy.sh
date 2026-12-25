@@ -354,31 +354,18 @@ check_tls() {
     log "OK : TLS 1.2 refusé, TLS 1.3 négocié"
 }
 
+# /api/whoami sans jeton : 401, rien d'autre. Un 404 dit qu'api n'est pas servie comme prévu : c'est un échec.
 check_whoami() {
-    local body_file result code type
-    body_file="$(mktemp)"
-    result="$(curl -sS "${CURL_TLS[@]}" --max-time 10 -o "$body_file" -w '%{http_code} %{content_type}' \
-        "https://api.${DOMAIN}/api/whoami")"
-    code="${result%% *}"
-    type="${result#* }"
-    # TODO(prompt-12) : rendre ce contrôle strict (supprimer la tolérance du 404 une fois /api/whoami livré).
-    if [[ "$code" == "404" ]]; then
-        rm -f "$body_file"
-        echo "::warning::endpoint whoami absent (prompt 12)"
-        log "avertissement : /api/whoami répond 404, endpoint whoami absent (prompt 12) ; contrôle non bloquant"
-        return 0
-    fi
-    if [[ "$code" != "401" ]]; then
-        rm -f "$body_file"
-        fail "/api/whoami sans jeton répond $code au lieu de 401 (socle du prompt 12)"
-    fi
-    [[ "$type" == application/problem+json* ]] || { rm -f "$body_file"; fail "/api/whoami : type $type au lieu de application/problem+json"; }
-    if grep -Eq 'Exception|	at |\.java:[0-9]+' "$body_file"; then
-        rm -f "$body_file"
-        fail "/api/whoami : la réponse contient une trace d'appel"
-    fi
-    rm -f "$body_file"
-    log "OK : /api/whoami sans jeton → 401 application/problem+json, sans trace"
+    local detail
+    detail="$(pc_check_whoami "https://${API_HOST}" "${CURL_TLS[@]}")" || fail "$detail"
+    log "OK : $detail"
+}
+
+# Filtre de désérialisation Java actif dans la JVM en service, le même que celui de cette version.
+check_serial_filter() {
+    serial_filter_active "$HOME_WF" \
+        || fail "jdk.serialFilter absent de la JVM de WildFly, ou différent de wildfly/serial-filter.txt (en prod : prod/prepare-api.sh)"
+    log "OK : filtre de désérialisation actif dans la JVM de WildFly, tout le reste refusé"
 }
 
 # Base de prod, sur le serveur : PostgreSQL actif, à l'écoute de l'interface locale seulement, et aucune migration en
@@ -469,6 +456,7 @@ main() {
     check_redirect
     check_tls
     check_whoami
+    check_serial_filter
     if [[ "$ENV_NAME" == "prod" ]]; then
         check_prod_only
     fi

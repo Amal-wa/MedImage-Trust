@@ -28,14 +28,13 @@ Le magasin est créé vide par `prepare-api.sh` (`KekStoreInit`), avec un mot de
 `api-admin.sh` et api y écrivent (`KekStore.add`, fichier remplacé d'un coup) : l'écran Clés crée une KEK, sans jamais la montrer. La ressource Elytron est en lecture seule (`modifiable=false`) : ne jamais ajouter d'alias
 par `jboss-cli`, la KEK n'aurait ni ligne en base ni trace d'audit.
 
-**Le masquage n'est pas une protection.** Il est réversible : le sel et le nombre de tours sont écrits à côté. Il évite
-seulement un mot de passe lisible d'un coup d'œil. Sur un seul serveur, la prise du compte `deploy` donne les KEK, donc
-tous les fichiers. Ce qui protège vraiment : les droits du compte `deploy`, l'accès SSH par clé, l'export hors ligne.
+**Le masquage n'est pas une protection.** Il évite seulement un mot de passe lisible d'un coup d'œil. Ce qui protège : les droits du
+compte `deploy`, l'accès SSH par clé, l'export hors ligne.
 
 **Amélioration prévue en v2 : Azure Key Vault.** La KEK resterait dans le coffre, et le serveur demanderait le
 déchiffrement sans jamais la lire. Rien n'est commencé.
 
-iam garde son key-store PKCS#12 et son mot de passe dans un fichier 600.
+iam garde son key-store PKCS#12.
 
 ## Export et restauration
 
