@@ -127,7 +127,7 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           # engines : node >= 24.15 (jsdom 31), imposé par engine-strict=true (.npmrc).
           node-version: '24'
@@ -243,7 +243,7 @@ jobs:
           # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
           show-download-progress: true
       - uses: ./.github/actions/maven-cache
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           check-latest: true
@@ -487,7 +487,7 @@ jobs:
       - uses: ./.github/actions/maven-cache
       - name: WAR d'api et d'iam, outils d'iam (cli-lib) et de migration (hors ligne)
         run: mvn -B -o -f middleware/pom.xml -DskipTests package
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           check-latest: true
