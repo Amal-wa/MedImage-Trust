@@ -1,8 +1,8 @@
 # Schéma des données métier d'api
 
 Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql`,
-`V10__api_unmarked_copies_analysis.sql`, `V14__api_admin_keys_audit.sql` et `V15__api_platform_key_orphans_exports.sql`. Tests SQL :
-`db/test/003` à `007`.
+`V10__api_unmarked_copies_analysis.sql`, `V14__api_admin_keys_audit.sql`, `V15__api_platform_key_orphans_exports.sql`,
+`V16__security_alerts.sql` et `V17__usage_limits.sql`. Tests SQL : `db/test/003` à `009`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
@@ -19,7 +19,7 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | Table | Contenu | Écrite par |
 |---|---|---|
 | `tenant_issuer` | numéro d'émetteur de W, libellé | outil |
-| `tenant_policy` | émission dégradée autorisée, texte incrusté autorisé sans marque, copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout | outil, `tenant_policy_set` |
+| `tenant_policy` | émission dégradée autorisée, texte incrusté autorisé sans marque, copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout. Quotas d'import, bornés ; vides : valeurs par défaut | outil, `tenant_policy_set`, `tenant_quota_set` |
 | `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil, `kek_activate` |
 | `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil, `kek_activate`, `signing_key_revoke` |
 | `platform_kek` | KEK de la plateforme : kid, clé publique d'ancrage, active ou retirée, date du dernier export ; jamais un octet de clé | outil |
@@ -32,6 +32,11 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | `emission` | copies émises : destinataire, empreintes, paramètres de marquage, dégradé oui ou non ; ajout seul | api |
 | `reception` | copies reçues | `deposit_reception` seulement |
 | `verification_result` | verdict, motif, empreinte du fichier contrôlé ; ajout seul | api |
+| `security_counter` | connexions refusées récentes, par compte et par origine ; clés HMAC, ni adresse ni identifiant | fonctions de V16 |
+| `security_alert` | compteur de chaque alerte sur les comptes, les limites, et de A2 à A4 ; une ligne par entrée du journal | fonctions de V16 |
+| `audit_refusal_budget` | refus déjà écrits au journal dans la fenêtre, refus à résumer | fonctions de V16 |
+| `usage_counter` | requêtes d'un compte par famille, dans la minute | `usage_take` |
+| `import_usage` | fichiers et octets importés dans la journée, par compte et par établissement | `import_take` |
 | `analysis_result`, `analysis_accusation` | résultat, seuil ; destinataires au-dessus du seuil seulement ; ajout seul | api |
 
 Une image ne devient `marquable` qu'après une décision « valider » du **même** masque : contrôle fait par la base.
@@ -69,6 +74,28 @@ plateforme et à un établissement, une deuxième clé active, le retour d'une c
 
 `audit_chain_tenants()` rend la liste des chaînes pour les contrôles quotidiens : des identifiants, rien d'autre.
 
+## Alertes et limites (V16, V17)
+
+Aucun compte de l'application n'écrit ces cinq tables. Des fonctions `SECURITY DEFINER`, propriétaire `api_owner`, `search_path` fixé, sont
+la seule voie. Aucun seuil n'est en base : ils viennent d'`AlertPolicy` et d'`UsagePolicy` (core), en paramètres.
+
+| Fonction | Effet | Réservée à |
+|---|---|---|
+| `login_refused(…)` | compte un refus de connexion, lève les alertes dues, dit si le refus s'écrit un par un | `iam_app` |
+| `login_succeeded(…)` | alerte si la réussite suit une série de refus ; la série repart de zéro | `iam_app` |
+| `security_alert(…)` | alerte dans la chaîne du tenant de la session, ou compteur de l'alerte ouverte | `api_app`, `iam_app`, `iam_admin` |
+| `audit_refusal_allowed(…)` | place au journal pour un refus | `api_app`, `iam_app` |
+| `security_watch_sweep(…)` | résume les refus non écrits, retire les compteurs inactifs depuis une heure | `iam_app` |
+| `usage_take(…)` | compte une requête ; rend l'attente si elle est refusée | `api_app`, `iam_app` |
+| `import_take(…)` | réserve un import dans les quatre quotas, ou aucun | `api_app` |
+| `tenant_quota_set(…)` | change un quota, avec son événement et l'alerte A5 | `api_app` |
+
+A2, A3 et A4 n'ont pas de table : api compte les entrées récentes d'un compte dans `audit_log` (index `audit_log_by_actor`), puis appelle
+`security_alert`.
+
+`api_owner` ne lit du journal que le numéro des entrées. Ordre des verrous : lignes de compteur, puis chaîne de l'établissement, puis
+chaîne de la plateforme.
+
 ## Dépôt chez un autre établissement
 
 `deposit_reception(émission, corrélation, fichier, kid)` est la seule écriture d'api hors de son tenant. `SECURITY DEFINER`,
@@ -101,7 +128,7 @@ aucun événement d'audit avant elle dans la même transaction.
 
 ## Tests
 
-- SQL (`003` à `007`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
+- SQL (`003` à `009`) : droits par colonne, RLS sur chaque table, dépôt refusé sans relation ou vers un tenant suspendu, aucune
   donnée de l'autre tenant lisible par la fonction.
 - Java, groupe `postgres` (`ApiPostgresTest`) : entités conformes au schéma, isolation, tenant forgé refusé, huit
   écrivains sur une chaîne, dépôts croisés simultanés. `DatabaseRolesTest` : aucune table sans `ENABLE` + `FORCE`.

@@ -273,6 +273,11 @@ class MigrateKeyStoreTest {
         }
 
         @Override
+        public boolean takeAttempt(Scope scope, String key, Instant now) {
+            return delegate.takeAttempt(scope, key(scope, key), now);
+        }
+
+        @Override
         public void success(Scope scope, String key) {
             delegate.success(scope, key(scope, key));
         }
@@ -280,6 +285,16 @@ class MigrateKeyStoreTest {
         @Override
         public String pseudonym(Scope scope, String value) {
             return key(scope, value).substring(0, 16);
+        }
+
+        @Override
+        public boolean refused(Refusal refusal, Instant now) {
+            return delegate.refused(refusal, now);
+        }
+
+        @Override
+        public void succeeded(java.util.UUID tenant, String login, String account, String origin, Instant now) {
+            delegate.succeeded(tenant, login, account, origin, now);
         }
     }
 

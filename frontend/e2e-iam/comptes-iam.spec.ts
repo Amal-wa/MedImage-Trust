@@ -211,7 +211,9 @@ test.describe.serial('Comptes contre le vrai iam', () => {
     expect(events.map((r) => r.slice(r.lastIndexOf('.') + 1))).toEqual(['new', 'acl', 'cod', 'act', 'mfa', 'act', 'pwd', 'act', 'off'])
     // Administrateur et titulaire sur le même poste : une alerte à chaque activation, sans adresse.
     const alertes = sql(`SELECT resource FROM audit_log WHERE type = 'ALERT_RAISED' AND resource LIKE '%${id}%' ORDER BY seq`).split('\n')
-    expect(alertes).toEqual(Array(3).fill(`SAME_ORIGIN_ACTIVATION:${id}.ip`))
+    expect(alertes.filter((a) => a.startsWith('SAME_ORIGIN_ACTIVATION'))).toEqual(Array(3).fill(`SAME_ORIGIN_ACTIVATION:${id}.ip`))
+    // Second facteur réinitialisé, mot de passe oublié : alerte A5. Création d'un compte ordinaire et désactivation : aucune.
+    expect(alertes.filter((a) => !a.startsWith('SAME_ORIGIN_ACTIVATION'))).toEqual([`A5:${id}.mfa`, `A5:${id}.pwd`])
     const journal = execFileSync('docker', ['exec', WILDFLY, 'cat', '/opt/medimage/logs/console.log'], {
       encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
     })

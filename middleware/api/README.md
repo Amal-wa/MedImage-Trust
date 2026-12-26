@@ -4,7 +4,7 @@
 
 | Package (`tn.medimagetrust`) | Rôle | Document |
 |---|---|---|
-| `api.rest` | points d'accès, matrice des droits | [droits](docs/droits.md) |
+| `api.rest` | points d'accès, matrice des droits, limites par compte | [droits](docs/droits.md), [limites](docs/limites.md) |
 | `api.images` | import, aperçu, décision sur la zone | [images](docs/images.md) |
 | `api.emission` | émission, export de recherche, réception | [émission](docs/emission.md) |
 | `api.checks` | vérification, extraction du lien, analyse d'une fuite | [contrôle des copies](docs/controle-copies.md) |

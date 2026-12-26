@@ -39,8 +39,7 @@ import javax.net.ssl.TrustManagerFactory;
  * {@code changeit} : magasin de confiance public du certificat autosigné de dev, aucun secret). Rapport
  * {@code load.md} dans le dossier passé en argument. Code de sortie 1 si une réponse 5xx (hors 503 de la rafale), un
  * délai dépassé, un p95 ≥ 2 s, une santé dégradée après la rafale, ou une réponse de {@code /api/whoami} autre que
- * 401 en {@code application/problem+json} ; un 404 sur {@code /api/whoami} (endpoint du prompt 12 pas encore livré)
- * n'est qu'un avertissement.</p>
+ * 401 en {@code application/problem+json}, 404 compris.</p>
  */
 public final class LoadBench {
 
@@ -97,18 +96,11 @@ public final class LoadBench {
         if (burst.timeouts() > 0) errors.add("rafale : " + burst.timeouts() + " requête(s) suspendue(s) plus de 10 s");
         if (burst.errors() > 0) errors.add("rafale : " + burst.errors() + " erreur(s) de connexion");
         if (!healthyAfter) errors.add("santé après la rafale : HTTP " + after.statusCode() + " " + after.body());
-        // /api/whoami sans jeton : 401 en application/problem+json attendu. Un 404 (endpoint pas encore livré) n'est
-        // qu'un avertissement ; toute autre réponse est un échec.
-        // TODO(prompt-12) : rendre ce contrôle strict (supprimer la tolérance du 404 une fois /api/whoami livré).
+        // /api/whoami sans jeton : 401 en application/problem+json, rien d'autre.
         long whoami401 = whoami.statuses().stream().filter(c -> c == 401).count();
-        long whoami404 = whoami.statuses().stream().filter(c -> c == 404).count();
-        long whoamiOther = whoami.statuses().size() - whoami401 - whoami404;
-        if (whoami404 > 0) {
-            warnings.add("endpoint whoami absent (prompt 12) : " + whoami404 + " / " + whoami.statuses().size()
-                    + " réponses 404");
-        }
+        long whoamiOther = whoami.statuses().size() - whoami401;
         if (whoamiOther > 0) {
-            errors.add("/api/whoami sans jeton : " + whoamiOther + " réponse(s) ni 401 ni 404");
+            errors.add("/api/whoami sans jeton : " + whoamiOther + " réponse(s) autres que 401");
         }
         if (whoami401 > 0) {
             HttpResponse<String> probe = client.send(get(URI.create(api + "/api/whoami")),

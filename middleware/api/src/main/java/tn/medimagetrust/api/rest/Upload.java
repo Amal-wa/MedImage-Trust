@@ -82,10 +82,15 @@ final class Upload {
             return queue.upload(() -> work.apply(this::file));
         } catch (RuntimeException e) {
             if (!started) {
-                discard();
+                discard(in, clock);
             }
             throw e;
         }
+    }
+
+    /** Taille annoncée, contrôlée. */
+    long size() {
+        return size;
     }
 
     private File file(Runnable mismatch) {
@@ -127,8 +132,8 @@ final class Upload {
         throw new BadRequestException();
     }
 
-    /** Lit et jette le reste du corps, sans le garder en mémoire, dans la même durée totale que {@link #read}. */
-    private void discard() {
+    /** Lit et jette le reste d'un corps, sans le garder en mémoire, dans la même durée totale que {@link #read}. */
+    static void discard(InputStream in, Clock clock) {
         Instant deadline = clock.instant().plus(UPLOAD_TIME);
         byte[] buffer = new byte[64 * 1024];
         try {

@@ -3,6 +3,7 @@ package tn.medimagetrust.api.rest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tn.medimagetrust.api.data.ApiPersistence;
+import tn.medimagetrust.api.data.PostgresAlertCounters;
 import tn.medimagetrust.api.data.PostgresAuditStore;
 import tn.medimagetrust.audit.AlertEngine;
 import tn.medimagetrust.audit.AuditLog;
@@ -11,12 +12,14 @@ import tn.medimagetrust.audit.Result;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.watch.RefusalBudget;
 
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Adaptateur : les événements d'audit de core ({@link AuditEvent}) sont écrits dans le journal chaîné du package
@@ -59,7 +62,8 @@ import java.util.function.Function;
  *
  * <p><b>Persistance.</b> En production, la chaîne est la table {@code audit_log} ({@link PostgresAuditStore}), la même
  * que celle d'iam. Les alertes sont inscrites dans la chaîne ({@code ALERT_RAISED}) et signalées dans le journal du
- * serveur ({@link AlertLog}). Les fenêtres de comptage du moteur d'alertes restent propres à une instance.</p>
+ * serveur ({@link AlertLog}). Les règles à seuil comptent dans la chaîne elle-même ({@link PostgresAlertCounters}) : aucun
+ * compteur dans l'application.</p>
  *
  * <p>Une écriture impossible lève l'exception de {@link AuditLog} : l'appelant refuse l'opération (échec fermé).</p>
  */
@@ -72,15 +76,21 @@ public class AuditChainSink implements AuditSink {
     @Inject
     ApiPersistence persistence;
 
+    /** Vrai si l'événement s'écrit ; un refus répété à volonté par un client est borné ({@link RefusalBudget}). */
+    private final Predicate<AuditEvent> budget;
+
     /** Bean CDI : la chaîne de chaque tenant dans PostgreSQL. */
     public AuditChainSink() {
-        this.factory = tenant -> new AuditLog(new PostgresAuditStore(persistence.sessions(), tenant), new AlertEngine(),
-                new AlertLog());
+        this.budget = event -> !RefusalBudget.covers(event) || persistence.sessions().inTransaction(event.tenant(),
+                s -> RefusalBudget.take(s, event, event.timestamp()));
+        this.factory = tenant -> new AuditLog(new PostgresAuditStore(persistence.sessions(), tenant),
+                new AlertEngine(new PostgresAlertCounters(persistence.sessions(), tenant)), new AlertLog());
     }
 
     /** Chaînes données (tests) : {@code factory} fournit la chaîne d'un tenant, appelée une fois par tenant. */
     public AuditChainSink(Function<UUID, AuditLog> factory) {
         this.factory = Objects.requireNonNull(factory, "factory");
+        this.budget = event -> true;
     }
 
     /** Chaîne du tenant, créée à la première écriture. */
@@ -91,7 +101,9 @@ public class AuditChainSink implements AuditSink {
 
     @Override
     public void record(AuditEvent event) {
-        log(event.tenant()).append(chained(event));
+        if (budget.test(event)) {
+            log(event.tenant()).append(chained(event));
+        }
     }
 
     @Override

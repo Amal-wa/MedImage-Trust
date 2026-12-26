@@ -293,7 +293,7 @@ class CopyCheckPostgresTest {
             assertEquals(404, r.getStatus());
             assertEquals(denied.getContentAsString(), r.getContentAsString());
         }
-        assertEquals("ALERT_RAISED A3 SUCCESS", platform.trail(clinician.tid()).getLast());
+        assertEquals("ALERT_RAISED A3:" + clinician.sub() + " SUCCESS", platform.trail(clinician.tid()).getLast());
 
         // Clinicien habilité de l'établissement destinataire : la copie est valide, mais la clé n'est pas la sienne.
         MedImagePrincipal other = platform.account(specialist.tid(), Roles.CLINICIEN);

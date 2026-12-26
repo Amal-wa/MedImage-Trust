@@ -22,7 +22,7 @@ class AlertEngineTest {
     void setUp() {
         store = new InMemoryAuditStore();
         sink = new InMemoryAlertSink();
-        log = new AuditLog(store, new AlertEngine(), sink);
+        log = new AuditLog(store, new AlertEngine(new InMemoryAlertCounters(store)), sink);
     }
 
     private void emit(Instant t, EventType type, String actor) {
@@ -206,7 +206,7 @@ class AlertEngineTest {
     @Test
     void uneDestinationEnPanneNeCasseNiLOperationNiLaChaine() {
         InMemoryAuditStore s = new InMemoryAuditStore();
-        AuditLog l = new AuditLog(s, new AlertEngine(), alert -> {
+        AuditLog l = new AuditLog(s, new AlertEngine(new InMemoryAlertCounters(s)), alert -> {
             throw new IllegalStateException("console hors ligne");
         });
         l.append(event(T0, EventType.ROLE_CHANGE, "admin-1"));

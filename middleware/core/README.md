@@ -8,7 +8,9 @@ Le code commun aux deux WAR. Un jar, sans serveur ni base propres.
 | `security` | authentification, rôles, attributs, ré-authentification, révocation, cookie d'empreinte |
 | `tenant` | identifiant d'un établissement |
 | `data` | une session de base par opération, ouverte pour un établissement |
-| `audit` | événements d'audit, format commun de la chaîne |
+| `audit` | événements d'audit, format commun de la chaîne, seuils d'alerte (`AlertPolicy`) |
+| `watch` | refus écrits au journal, en nombre borné |
+| `limit` | limites par compte et quotas (`UsagePolicy`), communs à api et iam |
 | `error` | erreurs génériques (RFC 9457) |
 | `log` | `SafeLog` : journal sans injection de ligne ; identifiant de corrélation |
 | `web` | `Cache-Control: no-store` |

@@ -9,6 +9,7 @@ import tn.medimagetrust.audit.AuditEntry;
 import tn.medimagetrust.audit.AuditLog;
 import tn.medimagetrust.audit.EventType;
 import tn.medimagetrust.audit.InMemoryAlertSink;
+import tn.medimagetrust.audit.InMemoryAlertCounters;
 import tn.medimagetrust.audit.InMemoryAuditStore;
 import tn.medimagetrust.audit.Result;
 import tn.medimagetrust.common.audit.AuditChainFormat;
@@ -201,7 +202,8 @@ class AuditAdaptersTest {
     @DisplayName("PRIVILEGE_CHANGE → ROLE_CHANGE : l'alerte A5 est levée et inscrite dans la chaîne")
     void privilegeChangeRaisesA5() {
         InMemoryAlertSink alerts = new InMemoryAlertSink();
-        AuditLog log = new AuditLog(new InMemoryAuditStore(), new AlertEngine(), alerts);
+        InMemoryAuditStore store = new InMemoryAuditStore();
+        AuditLog log = new AuditLog(store, new AlertEngine(new InMemoryAlertCounters(store)), alerts);
         new AuditChainSink(t -> log).record(AuditEvent.of(TENANT, AuditEventType.PRIVILEGE_CHANGE, "u-admin", "u-7f3a9c",
                 AuditOutcome.SUCCESS, "role_granted", CLOCK));
         assertEquals(1, alerts.alerts(AlertRule.A5).size());

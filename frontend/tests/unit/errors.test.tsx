@@ -1,9 +1,10 @@
 import { render, screen } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { apiJson } from '../../src/api/client'
+import { apiJson, poll } from '../../src/api/client'
 import { ApiError, parseRetryAfter } from '../../src/api/errors'
 import { ErrorNotice } from '../../src/ui/ErrorNotice'
+import { delai } from '../../src/ui/RetryAfter'
 import { cfg, loginAs, server } from './helpers'
 
 const LEAK = 'PatientName=DUPONT^JEAN /var/lib/medimage/archive at tn.medimagetrust.Foo.bar(Foo.java:42)'
@@ -80,6 +81,46 @@ describe('T-SEC08 saturation : 429 et 503 avec Retry-After', () => {
     expect(parseRetryAfter('Tue, 08 Dec 2026 10:00:20 GMT', now)).toBe(20)
     expect(parseRetryAfter('abc', now)).toBeUndefined()
     expect(parseRetryAfter('99999999', now)).toBe(3600)
+  })
+})
+
+describe('T-SEC08 limite du compte et quota d’import', () => {
+  const limite = (type: string, attente: string) =>
+    HttpResponse.json({ type, title: 'x', status: 429, correlationId: 'corr-429' }, {
+      status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': attente },
+    })
+  const lue = async (type: string, attente: string) => {
+    server.use(http.get(`${cfg.apiOrigin}/api/images`, () => limite(type, attente)))
+    return (await apiJson('/images').catch((x: unknown) => x)) as ApiError
+  }
+
+  it('message propre à chaque cas, délai affiché en entier', async () => {
+    await loginAs('clinicien')
+    const debit = await lue('urn:medimage:problem:rate-limited', '42')
+    expect(debit.kind).toBe('rate_limited')
+    render(<ErrorNotice error={debit} />)
+    expect(screen.getByText(/trop de demandes/)).toBeInTheDocument()
+    expect(screen.getByTestId('retry-after').textContent).toBe('Réessayez dans 42 s.')
+  })
+  it('quota : jusqu’au lendemain, plus loin que la borne d’une heure', async () => {
+    await loginAs('clinicien')
+    const quota = await lue('urn:medimage:problem:import-quota-exceeded', '40000')
+    expect(quota.kind).toBe('import_quota')
+    expect(quota.retryAfter).toBe(40_000)
+    render(<ErrorNotice error={quota} />)
+    expect(screen.getByText(/quota d’import de la journée/)).toBeInTheDocument()
+    expect(screen.getByTestId('retry-after').textContent).toBe('Réessayez dans 11 h 7 min.')
+    expect((await lue('urn:medimage:problem:import-quota-exceeded', '999999')).retryAfter).toBe(86_400)
+  })
+  it('délai écrit en minutes ou en heures, arrondi vers le haut', () => {
+    expect([1, 119, 120, 121, 3540, 3541, 7200, 86_400].map(delai)).toEqual(['1 s', '119 s', '2 min', '3 min', '59 min', '1 h', '2 h', '24 h'])
+  })
+  it('suivi d’un traitement : une lecture limitée fait attendre, sans perdre le résultat', async () => {
+    await loginAs('clinicien')
+    let appels = 0
+    server.use(http.get(`${cfg.apiOrigin}/api/images`, () => (++appels === 2 ? limite('urn:medimage:problem:rate-limited', '1') : HttpResponse.json({ n: appels }))))
+    const vu = await poll<{ n: number }>('/images', (v) => v.n < 3, { intervalMs: 5, maxAttempts: 1000 })
+    expect(vu.n).toBe(3)
   })
 })
 

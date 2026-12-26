@@ -69,15 +69,18 @@ public class AlertResource {
         if (detail >= 0) {
             out.add("detail", alert.row().resource.substring(detail + 1));
         }
+        alert.repeats().ifPresent(repeats -> out.add("occurrences", repeats.occurrences())
+                .add("derniereFois", repeats.last().toString()));
         return out;
     }
 
-    /** Haute : preuve, journal ou compte peut-être compromis. Moyenne : à examiner. */
+    /** Haute : preuve, journal ou compte peut-être compromis, ou patient privé d'une copie. Moyenne : à examiner. */
     static String severity(AlertRule rule) {
         return switch (rule) {
-            case A1B, A3, A6, A7, ANCHOR_FAILURE, SAME_ORIGIN_ACTIVATION, KEY_NOT_EXPORTED -> "haute";
+            case A1B, A3, A6, A7, ANCHOR_FAILURE, SAME_ORIGIN_ACTIVATION, KEY_NOT_EXPORTED, ORIGIN_FAILURES,
+                 SUCCESS_AFTER_FAILURES, EMISSION_LIMITED -> "haute";
             case A1, A2, A4, A5, VERIFICATION_STALE, DEGRADED_EMISSION, SERVICE_NOT_CONFIGURED,
-                 ORPHAN_FILES -> "moyenne";
+                 ORPHAN_FILES, LIMIT_EXCEEDED -> "moyenne";
         };
     }
 }

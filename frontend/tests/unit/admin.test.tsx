@@ -173,6 +173,26 @@ describe('CU09 comptes, sur l’hôte iam', () => {
     expect(await screen.findByLabelText(/Exiger que la RONI/)).toHaveValue('oui')
   })
 
+  it('quota d’import : un nombre entre ses bornes, envoyé en texte ; hors bornes, rien n’est envoyé', async () => {
+    await loginAs('admin')
+    const seen = recordRequests()
+    renderAt('/administration')
+    const champ = await screen.findByLabelText('Fichiers importés par jour et par compte, au plus')
+    expect(champ).toHaveValue(200)
+    expect([champ.getAttribute('type'), champ.getAttribute('min'), champ.getAttribute('max')]).toEqual(['number', '1', '2000'])
+    const enregistrer = within(champ.closest('form')!).getByRole('button', { name: 'Enregistrer' })
+    await userEvent.clear(champ)
+    await userEvent.type(champ, '2001')
+    await userEvent.click(enregistrer)
+    expect(champ).toBeInvalid()
+    expect(seen.filter((s) => s.method === 'PUT')).toEqual([])
+    await userEvent.clear(champ)
+    await userEvent.type(champ, '350')
+    await userEvent.click(enregistrer)
+    await waitFor(() => expect(seen.filter((s) => s.method === 'PUT').map((s) => new URL(s.url).pathname)).toEqual(['/api/admin/parametres/import_fichiers_compte']))
+    expect(await screen.findByLabelText('Fichiers importés par jour et par compte, au plus')).toHaveValue(350)
+  })
+
   it('simulateur : tout autre rôle reçoit 404', async () => {
     await loginAs('securite')
     expect(iam.admin('GET', '/admin/comptes', new URLSearchParams(), null, '').status).toBe(401)

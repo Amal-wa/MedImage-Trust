@@ -31,4 +31,17 @@ public class TenantPolicyRow {
     /** À la réception, toute copie non marquée est refusée ; vérifié par {@code deposit_reception}. */
     @Column(name = "reject_unmarked_copies", nullable = false)
     public boolean rejectUnmarkedCopies;
+
+    /** Quotas quotidiens d'import ; {@code null} : valeur par défaut ({@code common.limit.ImportQuota}). */
+    @Column(name = "import_files_account")
+    public Integer importFilesAccount;
+
+    @Column(name = "import_files_tenant")
+    public Integer importFilesTenant;
+
+    @Column(name = "import_mib_account")
+    public Integer importMibAccount;
+
+    @Column(name = "import_mib_tenant")
+    public Integer importMibTenant;
 }

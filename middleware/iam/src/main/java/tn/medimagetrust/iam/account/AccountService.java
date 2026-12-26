@@ -40,7 +40,8 @@ import java.util.regex.Pattern;
  *   <li><b>Droits relus.</b> L'administrateur est relu en base à chaque appel : désactivé ou privé de son rôle, son jeton
  *       encore valable ne suffit plus.</li>
  *   <li><b>Audit d'abord.</b> Chaque changement écrit ses événements avant d'agir ; journal indisponible : rien n'est changé.
- *       Un ajout ou un retrait de rôle a son propre événement {@code PRIVILEGE_CHANGE}, destiné au responsable sécurité.</li>
+ *       Un ajout ou un retrait de rôle a son propre événement {@code PRIVILEGE_CHANGE}. Les changements sensibles lèvent
+ *       l'alerte A5 avec leur événement ({@code iam.audit.data.AccountAlerts}).</li>
  * </ul>
  */
 public final class AccountService {
@@ -151,6 +152,11 @@ public final class AccountService {
         return java.util.Collections.unmodifiableMap(out);
     }
 
+    /** Code d'un rôle dans la ressource d'un événement ; {@code sv} pour le rôle de service, que seuls les outils donnent. */
+    public static String roleCode(String role) {
+        return Roles.SERVICE.equals(role) ? "sv" : Objects.requireNonNull(ROLE_CODES.get(role), "rôle");
+    }
+
     /** Vrai si {@code login} a la forme d'un identifiant de connexion : la forme seulement, aucun compte n'est cherché. */
     public static boolean wellFormedLogin(String login) {
         return login != null && LOGIN.matcher(login).matches();
@@ -256,14 +262,15 @@ public final class AccountService {
             return Optional.of(view(tenant, account));
         }
         for (String role : added) {
-            audited(tenant, admin, AuditEventType.PRIVILEGE_CHANGE, id + ".a" + ROLE_CODES.get(role), "role_added");
+            audited(tenant, admin, AuditEventType.PRIVILEGE_CHANGE, id + ".a" + ROLE_CODES.get(role), "role_granted");
         }
         for (String role : removed) {
-            audited(tenant, admin, AuditEventType.PRIVILEGE_CHANGE, id + ".r" + ROLE_CODES.get(role), "role_removed");
+            audited(tenant, admin, AuditEventType.PRIVILEGE_CHANGE, id + ".r" + ROLE_CODES.get(role), "role_revoked");
         }
         if (disabled != account.disabled()) {
             audited(tenant, admin, AuditEventType.ACCOUNT_ADMIN, id + (disabled ? ".off" : ".on"),
-                    disabled ? "account_disabled" : "account_enabled");
+                    disabled ? "account_disabled"
+                            : next.contains(Roles.ADMINISTRATEUR) ? "admin_enabled" : "account_enabled");
         }
         if (!store.updateAccess(account, next, disabled, clock.instant())) {
             throw new RefusedException(Refusal.STATE); // modifié entre la lecture et l'écriture

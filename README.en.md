@@ -76,6 +76,8 @@ flowchart LR
 | Account and roles read again on every request: a removed right stops working at once | [`ActivationResourceTest`](middleware/iam/src/test/java/tn/medimagetrust/iam/rest/ActivationResourceTest.java), [access matrix](middleware/api/src/test/java/tn/medimagetrust/api/rest/AccessMatrixTest.java) |
 | Encrypted files, one master key per institution | [`EncryptedFileStoreTest`](middleware/api/src/test/java/tn/medimagetrust/api/storage/EncryptedFileStoreTest.java), [`TenantKeyProvider`](middleware/api/src/main/java/tn/medimagetrust/api/keys/TenantKeyProvider.java) |
 | Chained audit log, its head signed and anchored outside the database every day | [`OversightPostgresTest`](middleware/api/src/test/java/tn/medimagetrust/api/journal/OversightPostgresTest.java) |
+| Repeated attempts, suspicious sign-in and account changes: the security officer is alerted | [`SignInAlertsPostgresTest`](middleware/iam/src/test/java/tn/medimagetrust/iam/it/SignInAlertsPostgresTest.java) |
+| Per-account limits and import quota, counted in the database under a row lock | [`UsageLimitsPostgresTest`](middleware/api/src/test/java/tn/medimagetrust/api/rest/UsageLimitsPostgresTest.java) |
 | TLS 1.3 only | [`tls.cli`](scripts/wildfly/tls.cli), checked at each deployment by [`deploy.sh`](scripts/deploy.sh) |
 
 ## Delivery
@@ -115,10 +117,10 @@ mvn -B -f middleware/pom.xml clean verify
 ## Limits
 
 - An attribution is never proof. It is a statistical clue that an investigation must confirm.
-- The robust mark can be erased: cropping, a photo of the screen, a JPEG of a 12-bit image without windowing.
+- The robust mark does not survive every image transformation ([robustness bench](docs/ci-cd.md#banc-de-robustesse)).
 - The research export removes identifiers from the header, but no DICOM PS3.15 conformance is claimed.
 - Text burned into the image and not declared is not detected. A person must state that there is none.
-- Keys and backups are on the same server. Copying them elsewhere is a manual task.
+- Copying keys and backups off the server is a manual task.
 - This is not a certified medical device.
 - Synthetic images or [public collections](docs/CORPUS.md) only. No patient data.
 

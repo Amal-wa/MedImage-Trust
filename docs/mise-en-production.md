@@ -287,7 +287,7 @@ d'audit, registre des tenants, iam) ; schémas appliqués par **Flyway** au dép
 | Mots de passe d'api et d'iam (`medimage_api`, `medimage_iam`) | magasin d'identifiants Elytron `medimage-db` (`/opt/medimage/iam/db-credentials.cs`), lu par les sources de données | idem |
 | Magasin des KEK (credential store Elytron), son mot de passe masqué, répertoire de données | `/opt/medimage/api` (deploy, 700), `/opt/medimage/data` (deploy, 700) | `scripts/prod/prepare-api.sh` (deploy) |
 | Copie des fichiers chiffrés et des ancrages du journal, sans les KEK | `/var/backups/medimage-files` (deploy, 700), `medimage-files-backup.service` | `bootstrap-postgres.sh` |
-| Schémas (migrations `V1` à `V15`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
+| Schémas (migrations `V1` à `V17`) | `middleware/api/db/migration/`, `middleware/iam/db/migration/` ; configuration `middleware/db/flyway.conf` | déploiement (`activate.sh`, outil `db-migrate.jar` livré avec la version) |
 
 Les mots de passe sont tirés sur le serveur (`openssl rand`, 32 octets), jamais affichés, jamais passés en argument,
 et **ne sortent jamais du serveur**. WildFly ne peut pas lire `/etc/medimage` (`InaccessiblePaths` dans le service
@@ -376,7 +376,7 @@ livraison) arrive avec la version et tourne avec le java du serveur. `activate.s
 Une migration en échec arrête tout avant la bascule : la fenêtre est refermée, la version active reste en service,
 la base est inchangée (transaction annulée). Ensuite seulement : bascule, redéploiement, test de fumée (serveur et
 internet), avec les contrôles de base décrits plus bas. Journal attendu : `OK : base à jour, fenêtre de migration
-refermée : 15 migrations appliquées, dernière version V15`. Journal système :
+refermée : 17 migrations appliquées, dernière version V17`. Journal système :
 
 ```bash
 journalctl -t medimage-db-window -t medimage-activate --since today   # ouvertures, fermetures, version, résultat
@@ -503,7 +503,7 @@ Enfin, la connexion du premier administrateur (étape 3, point 4) prouve la cha�
 
 ### Fonctions métier d'api : ordre des étapes
 
-À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V15. L'ordre compte. Les étapes 1 et 2
+À faire **une fois**, avant d'approuver le premier déploiement qui apporte les migrations V7 à V17. L'ordre compte. Les étapes 1 et 2
 clonent `main`. Le job `prod` reste en attente jusqu'à l'étape 3.
 
 Avant l'étape 1, vérifier qu'aucun compte ne cumule `administrateur` et un autre rôle. Aucune ligne attendue ; sinon s'arrêter, V11
@@ -517,8 +517,8 @@ sudo -u postgres psql -d medimage -Atc "SELECT tenant_id, id FROM account WHERE 
 |---|---|---|---|
 | 1 | serveur, root | `bootstrap-postgres.sh` (étape 1, copie à jour du dépôt) : rôles `api_owner`, `api_app`, `api_admin`, `iam_account_manager` ; copie des fichiers chiffrés et des ancrages | la migration échoue, la base et la version active restent inchangées |
 | 1 bis | serveur, root | `bootstrap-postgres.sh --renew-store`, même copie du dépôt : nouveaux mots de passe pour le magasin `medimage-db`, `medimage_api` et `medimage_iam` | le mot de passe du magasin, affiché par les anciennes versions du script, reste valable |
-| 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé | `activate.sh` s'arrête avant la migration |
-| 3 | poste | déploiement (étape 2) : V7 à V15, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée. Sans V12 et V13, les nouveaux WAR refusent tout jeton (échec fermé) |
+| 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé, filtre de désérialisation | `activate.sh` s'arrête avant la migration |
+| 3 | poste | déploiement (étape 2) : V7 à V17, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée. Sans V12 et V13, les nouveaux WAR refusent tout jeton (échec fermé) |
 | 4 | serveur, deploy | `api-admin.sh` : `platform-key-new` une fois, `issuer` et `key-new` pour chaque établissement, puis un seul `key-export` | sans KEK d'établissement : import et émission refusés en 503 « service non configuré », avec audit et alerte ; sans KEK de plateforme : alerte `ANCHOR_FAILURE` chaque jour ; sans export : alerte `KEY_NOT_EXPORTED` chaque jour |
 | 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires, protocoles, habilitations | aucun destinataire proposé ; copie non marquée, export de recherche et extraction du lien interdits |
 
@@ -528,8 +528,8 @@ utilisateurs rechargent la page ou se reconnectent. Prévenir, et choisir une he
 Le magasin est prêt avant la migration, mais chaque KEK est créée après : son numéro (kid) vient d'une séquence que V7
 installe.
 
-Le mot de passe du magasin est masqué, pas protégé : **la prise du compte `deploy` donne les KEK**. Accès SSH de
-`deploy` par clé seulement, réservé à la CI et à l'administration (`middleware/api/docs/stockage.md`).
+**Le compte `deploy` est à protéger comme les KEK elles-mêmes.** Accès SSH par clé seulement, réservé à la CI et à l'administration
+(`middleware/api/docs/stockage.md`).
 
 #### Renouveler le magasin des mots de passe de la base (étape 1 bis)
 
@@ -613,6 +613,50 @@ bash $a capability --tenant <émetteur> --login <clinicien> --capability extract
 ```
 
 `--token on` seulement si le protocole permet de réidentifier : la copie porte alors la référence de dossier chiffrée.
+
+#### Serveur déjà en service : filtre de désérialisation, V16 et V17
+
+À faire **une fois**, avant d'approuver le déploiement qui apporte V16 et V17. Aucun nouveau rôle : `bootstrap-postgres.sh` n'est pas à
+relancer.
+
+1. En `<admin>`, relancer l'étape 2 ci-dessus (`prepare-api.sh`, copie à jour du dépôt), à une heure creuse : WildFly redémarre une fois. Attendu :
+   `filtre de désérialisation modifié`, puis `OK : serveur prêt pour api`. Relancer ne change rien. Sans cette étape, `activate.sh`
+   s'arrête avant la migration : base et version active inchangées.
+2. Approuver le déploiement. Attendu : `17 migrations appliquées, dernière version V17`, puis, au test de fumée,
+   `filtre de désérialisation actif dans la JVM de WildFly`.
+3. Se connecter en responsable sécurité et ouvrir l'écran Alertes.
+4. Se connecter en administrateur : les quatre quotas d'import sont dans l'écran Administration. Les adapter si l'établissement importe plus de
+   200 fichiers ou 2 Gio par personne et par jour.
+
+Si la base ne répond plus après l'étape 1, lire `journalctl -u medimage-wildfly` : `filter status: REJECTED` nomme une classe refusée. Ne pas
+élargir le filtre sur le serveur. Retirer le bloc `medimage-serial` de `/opt/medimage/wildfly/bin/standalone.conf`, redémarrer le service, puis
+corriger la liste dans le dépôt.
+
+**Retour arrière.** La base reste en V17 et la version précédente démarre avec elle. Mais si une nouvelle alerte ou un résumé de refus est déjà
+au journal, son écran Alertes et sa vérification du journal échouent sur ces entrées : elle ne les connaît pas. Rien n'est perdu ni altéré.
+Remettre la version suivante dès que possible.
+
+### Quand une alerte arrive
+
+Pour le **responsable sécurité** de l'établissement. L'écran Alertes montre la règle, le compte et le nombre de fois ; la corrélation retrouve
+l'événement dans l'écran Audit. Joindre la personne **au numéro de l'annuaire**, jamais à celui d'un message.
+
+| Alerte | D'abord | Ensuite |
+|---|---|---|
+| **`SUCCESS_AFTER_FAILURES`**, tout de suite | Appeler la personne : « Est-ce vous, à cette heure ? » | **Non, ou injoignable** : faire désactiver le compte par un administrateur ; ses sessions se ferment aussitôt. Lire dans le journal ce que le compte a fait depuis. Puis « Mot de passe oublié » et nouveau second facteur, en main propre. **Oui** : noter, rien d'autre |
+| `ORIGIN_FAILURES` | Chercher une alerte `SUCCESS_AFTER_FAILURES` à la même heure : si oui, la traiter d'abord | Donner le pseudonyme `origine.…` à l'exploitant : il le retrouve dans le journal du serveur (`ip=…`) et peut bloquer l'origine en amont |
+| `A1`, `A1B` | Appeler la personne | Ce n'est pas elle : son mot de passe a pu fuiter, le faire changer. Rien ne presse tant qu'aucune connexion n'a réussi : le ralentissement freine les essais |
+| `A5` | Lire la précision : `.a…` rôle donné, `.r…` rôle retiré, `.mfa` second facteur, `.pwd` mot de passe oublié, `.aad` rôle administrateur donné, à la création ou ensuite, `.on` administrateur réactivé ; sans précision : réglage ou quota | Demander à l'administrateur qui l'a fait, et pourquoi. Personne ne le reconnaît : désactiver le compte visé **et** celui de l'administrateur |
+| `EMISSION_LIMITED` | Appeler le clinicien : une copie attendue n'est pas partie | La faire renvoyer, ou émettre par un collègue. Il n'a rien demandé : traiter comme un compte pris |
+| `A2`, `A3`, `A4` | Appeler la personne : fichiers refusés, extractions refusées, copies non marquées | Besoin réel : l'aider à préparer ses fichiers, ou revoir sa demande. Sinon : traiter comme un compte pris |
+| `LIMIT_EXCEEDED` | Appeler la personne | Besoin réel (`quota_cpt`, `quota_etab`) : l'administrateur relève le quota. Sinon : traiter comme un compte pris |
+
+- Précision « autres » : plus de dix cas en une heure pour cette règle. C'est une vague : prévenir l'exploitant tout de suite.
+- Un administrateur désactive un compte dans l'écran Administration ; sans administrateur, `disable-account.sh` sur le serveur.
+- Compte administrateur en cause : passer par un autre administrateur, ou par le serveur.
+- Ne rien effacer. Noter l'heure, la corrélation, la personne jointe et la décision.
+- Établissement inconnu ou absent : l'alerte est sur la chaîne de la plateforme, sans écran. L'**exploitant** la lit avec
+  `api-admin.sh journal-verify`, chaque semaine et après toute vague.
 
 ### Mémoire d'une VM de 8 Go
 
@@ -837,15 +881,11 @@ Pendant l'arrêt, un job `deploy-prod` approuvé échoue (SSH injoignable) sans 
 
 ## Ce qui n'est pas automatisé
 
-- Copie des sauvegardes de la base **hors du serveur** : aucune pour l'instant. Les 7 sauvegardes quotidiennes de
-  `/var/backups/medimage` sont sur le disque de la VM : sa perte (suppression de la VM, du disque, chiffrement par un
-  attaquant) perd aussi les sauvegardes. À prévoir : Azure Backup de la VM, ou copie chiffrée vers un compte de
-  stockage à rétention immuable.
-- Copie hors du serveur des fichiers chiffrés (`/var/backups/medimage-files`) : aucune, même risque.
+- Copie des sauvegardes de la base et des fichiers chiffrés **hors du serveur** : à prévoir. Azure Backup de la VM, ou copie chiffrée vers
+  un compte de stockage à rétention immuable.
 - Export des KEK après chaque nouvelle clé (outil ou écran Clés), et sa conservation hors ligne : à la main, « KEK ». Une alerte
   quotidienne signale une clé active jamais exportée.
-- Copie des ancrages du journal hors du serveur (`medimage.anchors.copy.path`) : à la main, « Journal d'audit ». Sans elle, les deux exemplaires et leur
-  sauvegarde sont sur le disque de la VM.
+- Copie des ancrages du journal hors du serveur (`medimage.anchors.copy.path`) : à la main, « Journal d'audit ».
 - Suppression et durée de conservation des images : rien ([état d'avancement](etat-avancement.md#ce-qui-reste)).
 - Lancement de `bootstrap-postgres.sh` (root, une fois, puis à chaque changement de `roles.conf`) et de
   `create-first-admin.sh` (une fois) : à la main, « Base de données », étapes 1 et 3.

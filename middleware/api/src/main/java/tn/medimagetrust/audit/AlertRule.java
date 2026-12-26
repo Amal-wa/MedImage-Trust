@@ -34,5 +34,16 @@ public enum AlertRule {
     /** Fichiers chiffrés qu'aucune ligne ne désigne ; inscrite dans la chaîne de la plateforme. */
     ORPHAN_FILES,
     /** Clé active sans export hors ligne : la perte du serveur rendrait ses fichiers illisibles. */
-    KEY_NOT_EXPORTED
+    KEY_NOT_EXPORTED,
+    /** Connexions refusées sur plusieurs comptes depuis une même origine ; précision : pseudonyme de l'origine. */
+    ORIGIN_FAILURES,
+    /**
+     * Connexion réussie juste après une série de refus : le cas le plus grave, un accès a peut-être été obtenu. Précision :
+     * {@code <compte>.cpt} (refus sur ce compte) ou {@code <compte>.ori} (refus sur d'autres comptes, même origine).
+     */
+    SUCCESS_AFTER_FAILURES,
+    /** Limite d'usage dépassée plusieurs fois ; précision : {@code <compte>.<famille>}, ou le quota d'import atteint. */
+    LIMIT_EXCEEDED,
+    /** Émission clinique refusée par la limite d'usage, dès la première fois : une copie attendue n'est pas partie. */
+    EMISSION_LIMITED
 }
