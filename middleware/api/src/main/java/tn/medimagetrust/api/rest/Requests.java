@@ -93,6 +93,14 @@ final class Requests {
         return Long.parseLong(cursor);
     }
 
+    /** Numéro d'entrée d'un chemin ; toute autre forme : même 404 qu'une entrée inexistante. */
+    static long entryId(String text) {
+        if (!ENTRY.matcher(text).matches()) {
+            throw new NotFoundException();
+        }
+        return Long.parseLong(text);
+    }
+
     /** Valeur d'une liste fermée ; absente : {@code null} ; toute autre : 400. */
     static <E extends Enum<E>> E constant(Class<E> type, String name) {
         if (name == null) {

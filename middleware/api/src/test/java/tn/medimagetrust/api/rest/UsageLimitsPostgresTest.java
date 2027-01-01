@@ -305,7 +305,7 @@ class UsageLimitsPostgresTest {
         AlertResource resource = new AlertResource(new JournalService(platform.api, platform.keks,
                 new AnchorVolumes(platform.files(), name -> null), Clock.systemUTC()));
         String page = resource.listerAlertes(new TokenSecurityContext(TestPlatform.principal(tenant, Roles.RESPONSABLE_SECURITE), true),
-                null, null, null, null, null);
+                null, null, null, null, null, null);
         return Json.createReader(new StringReader(page)).readObject().getJsonArray("elements").getValuesAs(JsonObject.class);
     }
 

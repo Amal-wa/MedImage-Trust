@@ -1,4 +1,4 @@
-import type { EtatEmission, EtatImage, Image, MotifEmission, MotifNonMarquable, MotifNonMarquee, MotifRefusRoni, RegleAlerte, Role } from '../api/types'
+import type { EtatEmission, EtatImage, Image, MotifEmission, MotifNonMarquable, MotifNonMarquee, MotifRefusRoni, RegleAlerte, Role, StatutQualification } from '../api/types'
 
 export const ROLE_LABELS: Record<Role, string> = {
   clinicien: 'Clinicien',
@@ -100,6 +100,13 @@ export const REGLES_ALERTE: Record<RegleAlerte, string> = {
   SUCCESS_AFTER_FAILURES: 'Connexion réussie juste après une série de refus : à traiter en premier',
   LIMIT_EXCEEDED: 'Limite d’usage dépassée plusieurs fois',
   EMISSION_LIMITED: 'Émission clinique refusée par la limite d’usage : copie non partie',
+}
+
+/** Statuts de qualification d'une alerte (BF10). */
+export const STATUTS_QUALIFICATION: Record<StatutQualification, string> = {
+  examinee: 'Examinée',
+  faux_positive: 'Faux positif',
+  enquete_ouverte: 'Enquête ouverte',
 }
 
 /** Fin de l'identifiant technique : distingue deux images de même modalité et de mêmes dimensions. */
