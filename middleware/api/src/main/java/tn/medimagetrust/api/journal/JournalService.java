@@ -4,6 +4,9 @@ import jakarta.data.Limit;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.ServiceUnavailableException;
+import tn.medimagetrust.api.data.AlertQualificationRepository;
+import tn.medimagetrust.api.data.AlertQualificationRepository_;
+import tn.medimagetrust.api.data.AlertQualificationRow;
 import tn.medimagetrust.api.data.ApiPersistence;
 import tn.medimagetrust.api.data.AuditLogRow;
 import tn.medimagetrust.api.data.AuditRepository;
@@ -50,7 +53,7 @@ import java.util.function.Function;
  * Journal d'audit d'un établissement : lecture (CU10), alertes, vérification et ancrage (SEC09).
  *
  * <p>Lecture seule : aucune méthode ne modifie ni ne supprime une entrée. Une vérification et un ancrage <b>ajoutent</b>
- * chacun une entrée, avec leur résultat.</p>
+ * chacun une entrée, avec leur résultat. La qualification d'une alerte (BF10) s'écrit dans une table à part, jamais ici.</p>
  *
  * <p>Une chaîne dont la vérification échoue n'est jamais ancrée : l'ancrage signerait la falsification. Toute autre chaîne
  * l'est, celle de la plateforme comprise ({@link ChainKeys}).</p>
@@ -62,6 +65,8 @@ public class JournalService {
     public static final String SYSTEM = "system";
     /** Une seule vérification à la demande à la fois : elle relit toute la chaîne. */
     private static final long RETRY_SECONDS = 30;
+    /** Alertes relues à la fois pour le filtre par statut de qualification. */
+    private static final int FILTER_BATCH = 500;
 
     /**
      * Page du journal.
@@ -74,14 +79,15 @@ public class JournalService {
     /**
      * Alerte et ce qui l'a déclenchée.
      *
-     * @param actor   compte concerné ; vide si aucun événement de la même requête ne le donne
-     * @param repeats répétitions du même cas ; vide pour une règle qui n'en compte pas
+     * @param actor         compte concerné ; vide si aucun événement de la même requête ne le donne
+     * @param repeats       répétitions du même cas ; vide pour une règle qui n'en compte pas
+     * @param qualification la plus récente ; vide si l'alerte n'a jamais été qualifiée, ou si elle n'a pas été lue
      */
     public record RaisedAlert(AuditLogRow row, AlertRule rule, Optional<String> actor,
-                              Optional<AuditRepository.Repeats> repeats) {
+                              Optional<AuditRepository.Repeats> repeats, Optional<AlertQualificationRow> qualification) {
         /** Alerte sans compteur. */
         public RaisedAlert(AuditLogRow row, AlertRule rule, Optional<String> actor) {
-            this(row, rule, actor, Optional.empty());
+            this(row, rule, actor, Optional.empty(), Optional.empty());
         }
     }
 
@@ -121,24 +127,90 @@ public class JournalService {
         return in(tenant, r -> page(r, search));
     }
 
-    /** Page des alertes inscrites dans la chaîne, la plus récente d'abord. */
+    /**
+     * Page des alertes inscrites dans la chaîne, la plus récente d'abord, sans leur qualification : l'outil d'administration
+     * lit ainsi la chaîne de la plateforme, sans droit sur les qualifications.
+     */
     public Alerts alerts(UUID tenant, JournalSearch search) {
-        return in(tenant, r -> {
-            Entries page = page(r, search);
-            Map<Long, AuditRepository.Repeats> repeats = r.repeats(tenant, page.rows().stream().map(row -> row.seq).toList());
-            return new Alerts(page.rows().stream().map(row -> alert(r, row)).map(a -> new RaisedAlert(a.row(), a.rule(),
-                    a.actor(), Optional.ofNullable(repeats.get(a.row().seq)))).toList(), page.next());
+        return in(tenant, r -> alerts(r, tenant, page(r, search), Map.of()));
+    }
+
+    /**
+     * Même page, avec la dernière qualification de chaque alerte (BF10).
+     *
+     * @param status ne garde que les alertes dans cet état ; {@code null} : toutes
+     */
+    public Alerts qualifiedAlerts(UUID tenant, JournalSearch search, AlertStatus status) {
+        return sessions().inTransaction(tenant, s -> {
+            AuditRepository chain = new AuditRepository_(s);
+            AlertQualificationRepository qualifications = new AlertQualificationRepository_(s);
+            Entries page = status == null ? page(chain, search) : page(chain, qualifications, search, status);
+            return alerts(chain, tenant, page, qualifications.latest(numbers(page.rows())));
         });
     }
 
+    /**
+     * Ajoute une qualification à une alerte de l'établissement ; le journal n'est que lu. Les précédentes restent.
+     *
+     * @return la qualification enregistrée ; vide si aucune alerte de cet établissement n'a ce numéro
+     */
+    public Optional<AlertQualificationRow> qualify(UUID tenant, long alert, AlertStatus status, String comment, String author) {
+        return sessions().inTransaction(tenant, s -> {
+            if (new AuditRepository_(s).entry(alert).filter(e -> EventType.ALERT_RAISED.name().equals(e.type)).isEmpty()) {
+                return Optional.empty();
+            }
+            AlertQualificationRow row = new AlertQualificationRow();
+            row.alertSeq = alert;
+            row.status = status.code();
+            row.comment = comment;
+            row.author = author;
+            return Optional.of(new AlertQualificationRepository_(s).add(row));
+        });
+    }
+
+    private static Alerts alerts(AuditRepository journal, UUID tenant, Entries page,
+                                 Map<Long, AlertQualificationRow> qualifications) {
+        Map<Long, AuditRepository.Repeats> repeats = journal.repeats(tenant, numbers(page.rows()));
+        return new Alerts(page.rows().stream().map(row -> alert(journal, row)).map(a -> new RaisedAlert(a.row(), a.rule(),
+                a.actor(), Optional.ofNullable(repeats.get(a.row().seq)),
+                Optional.ofNullable(qualifications.get(a.row().seq)))).toList(), page.next());
+    }
+
+    private static List<Long> numbers(List<AuditLogRow> rows) {
+        return rows.stream().map(row -> row.seq).toList();
+    }
+
     private static Entries page(AuditRepository journal, JournalSearch s) {
-        List<AuditLogRow> read = journal.search(s.before(), s.type() == null ? null : s.type().name(),
-                s.rule() == null ? null : s.rule().name(), s.correlation(), s.from().toEpochMilli(), s.to().toEpochMilli(),
-                s.size() + 1);
-        if (read.size() <= s.size()) {
+        return cut(read(journal, s, s.before(), s.size() + 1), s.size());
+    }
+
+    /** Page d'un seul statut : la chaîne est relue par lots, avec la même requête, jusqu'à remplir la page. */
+    private static Entries page(AuditRepository journal, AlertQualificationRepository qualifications, JournalSearch s,
+                                AlertStatus status) {
+        List<AuditLogRow> kept = new ArrayList<>();
+        List<AuditLogRow> read;
+        long before = s.before();
+        do {
+            read = read(journal, s, before, FILTER_BATCH);
+            Map<Long, AlertQualificationRow> latest = qualifications.latest(numbers(read));
+            read.stream().filter(row -> status.code().equals(
+                    latest.containsKey(row.seq) ? latest.get(row.seq).status : AlertStatus.AUCUN.code())).forEach(kept::add);
+            before = read.isEmpty() ? before : read.getLast().seq;
+        } while (kept.size() <= s.size() && read.size() == FILTER_BATCH);
+        return cut(kept, s.size());
+    }
+
+    private static List<AuditLogRow> read(AuditRepository journal, JournalSearch s, long before, int limit) {
+        return journal.search(before, s.type() == null ? null : s.type().name(), s.rule() == null ? null : s.rule().name(),
+                s.correlation(), s.from().toEpochMilli(), s.to().toEpochMilli(), limit);
+    }
+
+    /** Page de {@code size} lignes ; une ligne de plus annonce une suite. */
+    private static Entries cut(List<AuditLogRow> read, int size) {
+        if (read.size() <= size) {
             return new Entries(read, OptionalLong.empty());
         }
-        List<AuditLogRow> rows = read.subList(0, s.size());
+        List<AuditLogRow> rows = read.subList(0, size);
         return new Entries(rows, OptionalLong.of(rows.getLast().seq));
     }
 

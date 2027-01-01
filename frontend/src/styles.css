@@ -51,6 +51,7 @@ input:not([type='checkbox']):not([type='radio']), select, textarea {
 }
 textarea { min-height: 6rem; }
 input[aria-invalid='true'], textarea[aria-invalid='true'] { border: 2px solid var(--err-fg); }
+.free-text { display: block; max-width: 28rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .field-error { color: var(--err-fg); margin: 0.25rem 0; }
 .hint { color: var(--muted); font-size: 0.9rem; margin: 0.25rem 0; }
 .inline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.75rem 0; }

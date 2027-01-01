@@ -647,12 +647,16 @@ paths:
     get:
       tags: [audit]
       operationId: listerAlertes
-      summary: Alertes (SEC07), lues dans la chaîne d'audit, lecture seule, la plus récente d'abord
+      summary: Alertes (SEC07), lues dans la chaîne d'audit, la plus récente d'abord, avec leur dernière qualification (BF10)
       x-roles: [responsable_securite]
       parameters:
         - name: regle
           in: query
           schema: { $ref: '#/components/schemas/RegleAlerte' }
+        - name: statut
+          in: query
+          description: 'statut de la dernière qualification ; `aucun` : jamais qualifiée ; absent : toutes ; autre valeur : 400'
+          schema: { type: string, enum: [aucun, examinee, faux_positive, enquete_ouverte] }
         - $ref: '#/components/parameters/Depuis'
         - $ref: '#/components/parameters/Jusqua'
         - $ref: '#/components/parameters/CurseurJournal'
@@ -670,6 +674,37 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/Alerte' }
                   suivant: { $ref: '#/components/schemas/NumeroEntree' }
+        '400': { $ref: '#/components/responses/Probleme' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
+
+  /alertes/{id}/qualification:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: numéro de l'alerte
+        schema: { $ref: '#/components/schemas/NumeroEntree' }
+    post:
+      tags: [audit]
+      operationId: qualifierAlerte
+      summary: Qualifier une alerte (CU10, BF10), hors du journal, qui n'est ni modifié ni complété
+      description: |
+        Chaque appel ajoute une qualification ; la plus récente fait foi, les précédentes sont gardées. Auteur et date
+        viennent du serveur. Alerte inexistante ou d'un autre établissement : même 404.
+      x-roles: [responsable_securite]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DemandeQualification' }
+      responses:
+        '201':
+          description: qualification enregistrée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Qualification' }
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
@@ -1575,9 +1610,27 @@ components:
       enum: [A1, A1B, A2, A3, A4, A5, A6, A7, ANCHOR_FAILURE, VERIFICATION_STALE, DEGRADED_EMISSION,
              SAME_ORIGIN_ACTIVATION, SERVICE_NOT_CONFIGURED, ORPHAN_FILES, KEY_NOT_EXPORTED, ORIGIN_FAILURES,
              SUCCESS_AFTER_FAILURES, LIMIT_EXCEEDED, EMISSION_LIMITED]
+    StatutQualification:
+      type: string
+      enum: [examinee, faux_positive, enquete_ouverte]
+    DemandeQualification:
+      type: object
+      additionalProperties: false
+      required: [statut]
+      properties:
+        statut: { $ref: '#/components/schemas/StatutQualification' }
+        commentaire: { type: string, maxLength: 500, description: 'texte libre, facultatif ; jamais journalisé' }
+    Qualification:
+      type: object
+      required: [statut, commentaire, auteur, horodatage]
+      properties:
+        statut: { $ref: '#/components/schemas/StatutQualification' }
+        commentaire: { type: [string, 'null'], maxLength: 500 }
+        auteur: { type: string, maxLength: 64, description: compte du responsable sécurité }
+        horodatage: { type: string, format: date-time }
     Alerte:
       type: object
-      required: [id, regle, horodatage, gravite]
+      required: [id, regle, horodatage, gravite, qualification]
       properties:
         id: { $ref: '#/components/schemas/NumeroEntree' }
         regle: { $ref: '#/components/schemas/RegleAlerte' }
@@ -1591,6 +1644,11 @@ components:
           description: fois où le même cas s'est présenté dans la fenêtre de l'alerte ; absent pour une règle qui ne les compte pas
         derniereFois: { type: string, format: date-time, description: dernière de ces fois }
         correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+        qualification:
+          description: la plus récente ; null si l'alerte n'a jamais été qualifiée
+          oneOf:
+            - $ref: '#/components/schemas/Qualification'
+            - type: 'null'
     EvenementAudit:
       type: object
       required: [id, horodatage, type, resultat]

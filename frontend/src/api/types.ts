@@ -175,6 +175,20 @@ export type RegleAlerte =
   | 'LIMIT_EXCEEDED'
   | 'EMISSION_LIMITED'
 
+export const STATUTS = ['examinee', 'faux_positive', 'enquete_ouverte'] as const
+export type StatutQualification = (typeof STATUTS)[number]
+
+/** Longueur maximale du commentaire d'une qualification, en caractères Unicode, comme le serveur. */
+export const COMMENTAIRE_MAX = 500
+
+/** Qualification d'une alerte (BF10), enregistrée hors du journal ; auteur et date viennent du serveur. */
+export interface Qualification {
+  statut: StatutQualification
+  commentaire: string | null
+  auteur: string
+  horodatage: string
+}
+
 export interface Alerte {
   id: string
   regle: RegleAlerte
@@ -186,6 +200,8 @@ export interface Alerte {
   occurrences?: number
   derniereFois?: string
   correlationId?: string
+  /** La plus récente ; null : jamais qualifiée. */
+  qualification: Qualification | null
 }
 
 export interface EvenementAudit {
