@@ -1,0 +1,67 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe B, figure B4 (diagramme 4), page 64.
+' Cas d'abus et cas d'utilisation de sécurité : axe fingerprinting.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-b4-fingerprinting
+left to right direction
+skinparam shadowing false
+skinparam usecase {
+  BackgroundColor #F1F1F1
+  BackgroundColor<<abus>> #333333
+  FontColor<<abus>> #FFFFFF
+  StereotypeFontColor<<abus>> #FFFFFF
+  BackgroundColor<<sécurité>> #E2F0D9
+  BorderColor<<sécurité>> #6A9955
+}
+
+title Diagramme 4 — Axe fingerprinting : attribution des fuites
+
+actor "Responsable\nsécurité" as RS
+actor "Clinicien" as CLI
+actor "Destinataires complices" as DC <<malveillant>>
+actor "Utilisateur malveillant" as UM <<malveillant>>
+
+rectangle "Système MedImage Trust" {
+  usecase "CU08 - Analyser une copie suspecte" as CU08
+  usecase "CU03 - Transmettre une copie\nen flux clinique" as CU03
+  usecase "CU07 - Insérer le code du destinataire\n(inclus dans la préparation de la copie)" as CU07
+
+  usecase "CUS08 - Attribuer une copie malgré\nune collusion limitée" as CUS08 <<sécurité>>
+  usecase "CUS15 - Encadrer le\nmode dégradé" as CUS15 <<sécurité>>
+  usecase "CUS20 - Lier chaque copie\nà son émission" as CUS20 <<sécurité>>
+
+  usecase "CA08 - Collusion de deux\ndestinataires" as CA08 <<abus>>
+  usecase "CA11 - Altération ou rejeu de marque" as CA11 <<abus>>
+  usecase "CA16 - Contournement du marquage\npar le mode dégradé" as CA16 <<abus>>
+  usecase "CA21 - Greffe de la partition F pour\naccuser un innocent" as CA21 <<abus>>
+}
+
+RS -- CU08
+CLI -- CU03
+
+CU08 ..> CUS08 : <<include>>
+CU03 ..> CUS15 : <<include>>
+CU07 ..> CUS20 : <<include>>
+
+CUS08 ..> CA08 : <<mitigates>>
+CUS08 ..> CA11 : <<mitigates>>
+CUS15 ..> CA16 : <<mitigates>>
+CUS20 ..> CA21 : <<mitigates>>
+
+CA08 ..> CU08 : <<threatens>>
+CA08 ..> CU07 : <<threatens>>
+CA11 ..> CU08 : <<threatens>>
+CA16 ..> CU03 : <<threatens>>
+CA21 ..> CU08 : <<threatens>>
+
+CA08 -- DC
+CA21 -- DC
+CA11 -- UM
+CA16 -- UM
+
+legend right
+  Gris clair : cas d'utilisation
+  Noir : cas d'abus (« threatens »)
+  Vert : cas d'utilisation de sécurité (« mitigates », inclus par « include »)
+endlegend
+@enduml

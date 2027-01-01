@@ -1,0 +1,796 @@
+# Intégration continue SecDevOps (prompt 08). Correspondance exigence → job : docs/ci-cd.md.
+name: CI
+
+# Un seul run par commit : push sur main seulement (après fusion), pull_request vers toute branche (le run de la PR
+# remplace celui du push de la branche), lancement manuel. Les noms de jobs (checks requis du ruleset protection-main)
+# ne changent pas, sauf CodeQL, renommé avec l'ajout de JavaScript/TypeScript (ruleset à mettre à jour : docs/ci-cd.md).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Un seul calcul par branche : un nouveau push annule le précédent, sauf sur main (chaque commit y est vérifié).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Aucun droit par défaut : chaque job déclare le minimum dont il a besoin.
+permissions: {}
+
+jobs:
+  maven-cache:
+    # Seul job qui enregistre le cache Maven. Si la clé commune (.github/actions/maven-cache) n'a pas encore de cache, il
+    # précharge tout ce que les jobs Maven de la CI et du CD utilisent (scripts/ci/maven-preload.sh) puis l'enregistre.
+    # Les jobs Maven en dépendent et ne font que le restaurer : ils tournent ensuite hors ligne (-o), sauf sbom.
+    name: cache Maven (préchargement)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+        with:
+          save: 'true'
+
+  build:
+    name: build (compilation, tests, ArchUnit)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Compilation, tests unitaires, ArchUnit, vecteurs NIST
+        # Hors ligne (-o) : tout est dans le cache préchargé ; un artefact manquant fait échouer le job au lieu d'un
+        # téléchargement depuis Maven Central.
+        run: mvn -B -o -f middleware/pom.xml clean verify
+      - name: Tests de mémoire (tag memory, tas de 300 Mio)
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test -Dgroups=memory -DargLine=-Xmx300m -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Nombre de tests dans le résumé
+        if: always()
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import glob, xml.etree.ElementTree as ET
+          rows = {}
+          for f in glob.glob('middleware/*/target/surefire-reports/TEST-*.xml'):
+              mod = f.split('/')[1]
+              s = ET.parse(f).getroot()
+              r = rows.setdefault(mod, [0, 0, 0, 0])
+              for i, k in enumerate(('tests', 'failures', 'errors', 'skipped')):
+                  r[i] += int(s.get(k, 0))
+          print('## Tests\n\n| Module | Tests | Échecs | Erreurs | Ignorés |\n|---|---|---|---|---|')
+          for mod, r in sorted(rows.items()):
+              print(f'| {mod} | {r[0]} | {r[1]} | {r[2]} | {r[3]} |')
+          EOF
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rapports-tests
+          path: middleware/*/target/surefire-reports/
+          retention-days: 14
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/build.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-build
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
+
+  fournis:
+    name: scripts de base fournis intacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sommes SHA-256 de scripts/wildfly/fournis/
+        run: bash scripts/check-fournis.sh
+
+  hibernate-wildfly:
+    # Dependabot ignore org.hibernate.orm (.github/dependabot.yml) : Hibernate ORM est le module org.hibernate de
+    # WildFly. hibernate.version de middleware/pom.xml doit être la version de hibernate-core de ce module dans
+    # l'archive épinglée (scripts/wildfly/versions.properties), lue dans son module.xml.
+    name: Hibernate aligné sur WildFly
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      # Archive de WildFly (environ 260 Mo) : indexée par versions.properties, renouvelée avec la version épinglée.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/medimage/downloads
+          key: wildfly-${{ hashFiles('scripts/wildfly/versions.properties') }}
+      - name: Version d'Hibernate du POM et du module org.hibernate de l'archive épinglée (somme SHA-256 vérifiée)
+        # Archive du cache : somme vérifiée ; absente ou différente : téléchargée, puis vérifiée.
+        env:
+          MIT_BASE: ${{ runner.temp }}/medimage
+        run: bash scripts/ci/check-hibernate-wildfly.sh
+
+  frontend:
+    # PWA (frontend/) : dépendances verrouillées installées sans scripts, ESLint (règles de sécurité : aucune insertion
+    # d'HTML, aucun stockage), types, tests unitaires, build de production et build mock, puis Playwright sur les mocks et
+    # sur le build de production (CSP avec Trusted Types, service worker). Produit l'artefact frontend-dist.
+    name: PWA (lint, types, tests, build, e2e)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          # engines : node >= 24.15 (jsdom 31), imposé par engine-strict=true (.npmrc).
+          node-version: '24'
+          check-latest: true
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Dépendances (package-lock.json, sans scripts d'installation)
+        run: npm ci --ignore-scripts
+      - name: ESLint
+        run: npm run lint
+      - name: Types
+        run: npm run typecheck
+      - name: Tests unitaires
+        run: npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results-junit/vitest.xml
+      - name: Build de production
+        run: npm run build
+      - name: Build mock (Playwright)
+        run: npm run build:mock
+      - name: Chromium de Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Playwright (mocks et build de production)
+        env:
+          CI: 'true'
+        run: npx playwright test
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: |
+          python3 ../scripts/ci/traceability.py collect --kind vitest --out "$RUNNER_TEMP/tracabilite/vitest.tsv" test-results-junit/vitest.xml
+          python3 ../scripts/ci/traceability.py collect --kind playwright --out "$RUNNER_TEMP/tracabilite/playwright.tsv" test-results-junit/playwright.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-frontend
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
+      - name: Aucun établissement synthétique dans le build de production
+        run: |
+          if grep -rl -e 'synthétique' -e 'a1111111-1111-4111-8111-11111111111a' dist; then
+            echo "::error::données synthétiques dans frontend/dist"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-rapport
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  gitleaks:
+    name: gitleaks (secrets dans tout l'historique)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  codeql:
+    # Deux langages : Java (middleware/) et JavaScript/TypeScript (frontend/), sans compilation (build-mode none).
+    # Une analyse et une catégorie par langage (/language:<langage>, valeur par défaut d'analyze).
+    # Modèles du dépôt : pack .github/codeql/extensions/medimage-java-models (barrière log-injection sur SafeLog,
+    # CodeQL ≥ 2.25.2). GitHub détecte et utilise les packs de ce dossier, aussi en configuration avancée ; l'entrée
+    # packs: de l'action ne vise que des packs publiés. L'étape ci-dessous fait échouer le job si le pack manque.
+    name: CodeQL (Java, JavaScript/TypeScript)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Modèles CodeQL du dépôt (.github/codeql/extensions)
+        run: |
+          pack=.github/codeql/extensions/medimage-java-models
+          test -f "$pack/codeql-pack.yml" && grep -q '^library: true$' "$pack/codeql-pack.yml"
+          grep -h 'barrierModel\|"log-injection"' "$pack"/models/*.yml
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin, javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+
+  dependency-review:
+    name: revue des dépendances (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v5.0.1
+        with:
+          fail-on-severity: high
+
+  sbom:
+    name: SBOM CycloneDX
+    # Après build : la nomenclature décrit des modules dont la compilation et les tests ont réussi.
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          check-latest: true
+      - name: Nomenclature npm de la PWA (package-lock.json, sans installation)
+        working-directory: frontend
+        run: npm sbom --package-lock-only --sbom-format cyclonedx --sbom-type application > bom.json
+      - name: Nomenclature agrégée des modules (outil de migration compris)
+        # Version du plugin épinglée dans le pluginManagement de middleware/pom.xml (2.9.3). En ligne : ce goal refuse
+        # le mode hors ligne (« Goal requires online mode ») ; le préchargement l'a déjà exécuté, rien n'est téléchargé.
+        run: mvn -B -f middleware/pom.xml cyclonedx:makeAggregateBom
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom-cyclonedx
+          path: |
+            middleware/target/bom.json
+            middleware/target/bom.xml
+            frontend/bom.json
+
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Analyse de tous les scripts bash
+        # ShellCheck est préinstallé sur ubuntu-latest ; -x suit les « source », -P SCRIPTDIR les résout depuis le script.
+        run: |
+          shellcheck --version
+          find scripts middleware -name '*.sh' -not -path '*/target/*' -print0 | xargs -0 shellcheck -x -P SCRIPTDIR
+
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # Binaire officiel de rhysd/actionlint ; somme relevée le 27/11/2026 (fichier de sommes de la release et empreinte
+      # de l'asset sur l'API GitHub concordants). Changer les deux valeurs ensemble (voir docs/ci-cd.md).
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@v7
+      - name: Téléchargement d'actionlint et vérification de la somme SHA-256
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -version
+      - name: Analyse des workflows (avec ShellCheck sur les blocs run)
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
+  liens:
+    # Liens internes et ancres de tous les fichiers Markdown du dépôt, hors ligne : aucun site tiers ne peut faire échouer
+    # ce job. Liens externes : liens-externes.yml, chaque semaine, sans bloquer.
+    name: liens internes (lychee)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # Binaire officiel de lycheeverse/lychee ; empreinte de l'asset relevée sur l'API GitHub le 24/12/2026. Changer les
+      # deux valeurs ensemble, ici et dans liens-externes.yml (voir docs/ci-cd.md).
+      LYCHEE_VERSION: 0.24.2
+      LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+    steps:
+      - uses: actions/checkout@v7
+      - name: Téléchargement de lychee et vérification de la somme SHA-256
+        run: |
+          archive="lychee-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/${archive}"
+          echo "${LYCHEE_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/lychee"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/lychee" --strip-components=1
+          "$RUNNER_TEMP/lychee/lychee" --version
+      - name: Liens internes et ancres (hors ligne)
+        run: |
+          git ls-files -z '*.md' \
+            | xargs -0 "$RUNNER_TEMP/lychee/lychee" --offline --include-fragments=full --no-progress
+
+  migrations-immuables:
+    # Une migration publiée sur main ne change plus jamais (docs/mise-en-production.md, « Base de données ») :
+    # chaque V*.sql de main doit exister à l'identique dans la révision contrôlée ; noms V<n>__<description>.sql,
+    # versions uniques, nouvelle migration au-dessus de la dernière publiée.
+    name: migrations immuables
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Aucune migration publiée modifiée ni supprimée
+        env:
+          # Pull request : main ; push sur main : le commit d'avant le push.
+          BASE_REF: ${{ github.event_name == 'push' && github.event.before || 'origin/main' }}
+        run: |
+          if [[ "$BASE_REF" =~ ^0+$ ]]; then BASE_REF=origin/main; fi
+          bash scripts/ci/check-migrations-immutable.sh "$BASE_REF"
+
+  audit-schema:
+    # Schéma PostgreSQL du journal d'audit (middleware/api/db) : migrations appliquées par l'outil de migration du
+    # dépôt (db-migrate.jar, construit par Maven, le même que le déploiement), triggers d'ajout seul, garde-fou DELETE,
+    # droits, vecteurs de hash communs avec AuditChain.java. Nouveau job, pas encore un check requis (docs/ci-cd.md).
+    name: schéma du journal d'audit (PostgreSQL 18)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          # Base jetable du job, joignable seulement depuis le runner : connexion sans mot de passe, donc aucun secret.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Outil de migration (db-migrate.jar, le même que le déploiement)
+        # Construit par Maven, hors ligne (-o) ; ses tests unitaires tournent dans le job build.
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Versions du client psql et du serveur
+        run: |
+          psql --version
+          psql -At -d postgres -c 'SHOW server_version'
+      - name: Schéma (outil de migration) et tests SQL (db/test/run.sh)
+        # run.sh s'arrête à la première erreur (ON_ERROR_STOP) ; la dernière ligne attendue est vérifiée en plus.
+        run: |
+          bash middleware/api/db/test/run.sh | tee "$RUNNER_TEMP/audit-schema.log"
+          grep -q 'TOUS LES TESTS DU SCHEMA AUDIT_LOG SONT PASSES' "$RUNNER_TEMP/audit-schema.log"
+          grep -q 'TOUS LES TESTS DES DONNEES METIER SONT PASSES' "$RUNNER_TEMP/audit-schema.log"
+
+  iam-postgres:
+    # Fournisseur d'identité (prompt 13) : tests SQL du schéma d'iam (middleware/iam/db, service postgres:18), outil de
+    # migration sur une base vide (validate, migrate, second migrate sans effet, clean refusé), puis tests des dépôts Jakarta Data, de
+    # l'interchangeabilité de deux instances d'iam, des droits des comptes (aucun DDL, RLS), des migrations et
+    # validation du schéma, groupe « postgres » (Testcontainers, postgres:18, schéma appliqué par l'API Flyway).
+    name: iam (PostgreSQL)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          # Base jetable du job, joignable seulement depuis le runner : connexion sans mot de passe, donc aucun secret.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Outil de migration (db-migrate.jar, le même que le déploiement)
+        # Construit par Maven, hors ligne (-o) ; ses tests unitaires tournent dans le job build.
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Schéma et tests SQL d'iam (db/test/run.sh, migrations appliquées par l'outil de migration)
+        run: |
+          bash middleware/iam/db/test/run.sh | tee "$RUNNER_TEMP/iam-schema.log"
+          grep -q 'TOUS LES TESTS DU SCHEMA IAM SONT PASSES' "$RUNNER_TEMP/iam-schema.log"
+      - name: Outil de migration sur une base vide (validate, migrate, second migrate sans effet, clean refusé)
+        # db-migrate.jar et configuration commune middleware/db/flyway.conf : les mêmes que le serveur de prod.
+        run: bash scripts/ci/flyway-empty-db.sh medimage_flyway_ci
+      - name: Fenêtre de migration (constat 62, propriétaire sans connexion au repos, fenêtre refermée après échec)
+        # scripts/prod/db-window.sh en mode test (sans root ni systemd) et db_migrate_in_window, ceux du déploiement.
+        run: bash scripts/ci/db-window-test.sh medimage_window_ci
+      - name: Tests des dépôts Jakarta Data sur PostgreSQL 18 (Testcontainers, groupe postgres)
+        run: mvn -B -o -f middleware/pom.xml -pl api,iam -am test -Dgroups=postgres -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Tests PostgreSQL réellement exécutés (aucun test sauté)
+        # Sans Docker, les tests seraient sautés avec un message : ici, un test sauté fait échouer le job.
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          runs = skipped = 0
+          for f in (glob.glob('middleware/iam/target/surefire-reports/TEST-tn.medimagetrust.iam.it.*.xml')
+                    + glob.glob('middleware/api/target/surefire-reports/TEST-tn.medimagetrust.api.*PostgresTest.xml')):
+              s = ET.parse(f).getroot()
+              runs += int(s.get('tests', 0))
+              skipped += int(s.get('skipped', 0))
+          print(f'tests PostgreSQL : {runs}, sautés : {skipped}')
+          sys.exit(0 if runs > 0 and skipped == 0 else 1)
+          EOF
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/postgres.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-postgres
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
+
+  e2e-iam:
+    # Connexion de bout en bout PWA ↔ vrai iam (scripts/ci/e2e-iam) : PostgreSQL 18, WildFly 42 configuré par les
+    # fonctions de scripts/lib/common.sh (dev), migrations Flyway (db-migrate), api et iam déployés, PWA de production
+    # servie par WildFly. Comptes de test créés par l'outil réel CreateAccount pendant le job ; secrets TOTP et codes de
+    # secours lus dans sa sortie (fichier hors du dépôt, $RUNNER_TEMP), jamais affichés ni publiés en artefact.
+    # Scénarios Playwright : première connexion par TOTP (totp_confirmed), rejeu TOTP, codes de secours, refus
+    # génériques, déconnexion (famille révoquée). Contrat de la PWA (frontend/openapi/medimage.yaml) comparé au document
+    # OpenAPI de WildFly et à chaque réponse reçue : tout écart fait échouer le job. Images Docker épinglées par empreinte (compose.yml).
+    name: iam de bout en bout (WildFly, PostgreSQL, Playwright)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: WAR d'api et d'iam, outils d'iam (cli-lib) et de migration (hors ligne)
+        run: mvn -B -o -f middleware/pom.xml -DskipTests package
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          check-latest: true
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: PWA de production (dépendances sans scripts d'installation)
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Chromium de Playwright
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Banc, scénarios Playwright contre le vrai iam, arrêt (volumes et secrets supprimés)
+        env:
+          CI: 'true'
+        run: bash scripts/ci/e2e-iam/run.sh all
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind playwright --out "$RUNNER_TEMP/tracabilite/iam.tsv" frontend/test-results-junit/playwright-iam.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-iam
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
+
+  update-wildfly:
+    # scripts/update-wildfly.sh prod, sans réseau, avec le vrai WildFly du banc (image épinglée) : aucun réglage propre au
+    # serveur perdu ; réglage perdu : échec et retour à l'ancienne instance (scripts/ci/update-wildfly-test.sh).
+    name: mise à jour de WildFly (réglages du serveur conservés)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Pilote PostgreSQL (middleware/db/target/lib, hors ligne)
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Contrôles du test de fumée, filtre de désérialisation (sans serveur)
+        run: bash scripts/ci/checks-test.sh
+      - name: Mise à jour réussie, puis réglage perdu
+        run: bash scripts/ci/update-wildfly-test.sh
+      - name: Rechargement de WildFly, déploiement et retour arrière
+        run: bash scripts/ci/deploy-rollback-test.sh
+
+  renew-store:
+    # scripts/prod/bootstrap-postgres.sh --renew-store, sans réseau, avec PostgreSQL 18 et WildFly (images épinglées du banc) :
+    # accord demandé, trois mots de passe renouvelés, reprise après un arrêt (scripts/ci/renew-store-test.sh).
+    name: renouvellement des mots de passe de la base (PostgreSQL, WildFly)
+    needs: maven-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Pilote PostgreSQL (middleware/db/target/lib, hors ligne)
+        run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Renouvellement complet, cinq arrêts suivis d'une relance, réponse de WildFly perdue
+        run: bash scripts/ci/renew-store-test.sh
+
+  attack-bench:
+    name: banc de robustesse (attribution, PSNR, faux positifs)
+    needs: build
+    runs-on: ubuntu-latest
+    # Bloquant : le programme échoue si le vrai destinataire n'est pas accusé dans toutes les copies d'un scénario
+    # (sans attaque, JPEG Q75, redimensionnement 75 %, en 8 et en 12 bits), si un faux positif dépasse 1 % ou si le
+    # PSNR passe sous 40 dB. Une récupération des bits F sous 95 % reste un avertissement (::warning::), sans échec.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: AttackBench (JPEG Q75 en 8 et 12 bits, redimensionnement 75 %)
+        # Dans le réacteur, sans installation : core est compilé et pris dans core/target/classes. exec:java est sauté
+        # dans le parent et dans core (configuration du parent), et ne s'exécute que dans api.
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
+      - name: Rapport dans le résumé
+        if: always()
+        run: |
+          if [[ -f middleware/api/target/bench/report.md ]]; then
+            cat middleware/api/target/bench/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: banc-attaques
+          path: middleware/api/target/bench/
+          if-no-files-found: warn
+
+  corpus:
+    name: corpus réel (lecture, marquage, copie)
+    needs: build
+    runs-on: ubuntu-latest
+    # Bloquant : chaque fichier de docs/CORPUS.md est téléchargé (API publique TCIA) et vérifié par sa SHA-256, puis
+    # les tests @Tag("corpus") le lisent, le marquent s'il est marquable, écrivent et relisent la copie. Les fichiers
+    # restent hors du dépôt et des artefacts. Le cache est enregistré juste après le téléchargement, même incomplet et même
+    # si le job échoue ensuite ; il ne remplace jamais la vérification SHA-256, refaite à chaque passage.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Dossier du corpus, hors du dépôt
+        run: echo "MEDIMAGE_CORPUS_DIR=$RUNNER_TEMP/medimage-corpus" >> "$GITHUB_ENV"
+      - name: Script de téléchargement (TCIA simulé, sans réseau)
+        run: bash scripts/ci/fetch-corpus-test.sh
+      - name: Restauration du cache du corpus
+        # Clé propre à ce passage, donc jamais trouvée : le cache le plus récent de ce manifeste est repris, sinon le plus
+        # récent de tous. Un cache ne se modifie pas : chaque ajout de fichiers en crée un nouveau, plus complet.
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/medimage-corpus
+          key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            corpus-${{ hashFiles('docs/CORPUS.md') }}
+            corpus-
+      - name: Vérification des SHA-256, cache compris, et téléchargement de ce qui manque
+        # Corpus complet et conforme : aucune requête vers TCIA. Somme différente : fichier supprimé.
+        id: fetch
+        run: bash scripts/corpus/fetch-corpus.sh
+      - name: Enregistrement du cache du corpus (fichiers vérifiés seulement)
+        # Même si TCIA s'est arrêté en route : ce qui est vérifié n'est plus à télécharger. Rien d'ajouté : rien à enregistrer.
+        if: always() && steps.fetch.outputs.added != '' && steps.fetch.outputs.added != '0'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/medimage-corpus
+          key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Tests du corpus (tag corpus)
+        run: mvn -B -o -f middleware/pom.xml -pl api -am verify -Dgroups=corpus
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/corpus.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-corpus
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
+      - name: Banc, section « Corpus réel » (critères 1 à 6 bloquants)
+        # Échec si un des six critères n'est pas tenu, le sixième (une série marquable en CT et en MR) compris : une ligne
+        # ::error:: nomme le critère (« Corpus réel, critère N (…) »). Mammographie non marquable : ::warning:: seulement.
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
+      - name: Rapports dans le résumé
+        if: always()
+        run: |
+          if [[ -f middleware/api/target/corpus/corpus-report.md ]]; then
+            { echo "## Corpus réel : lecture et copies"; echo; cat middleware/api/target/corpus/corpus-report.md; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f middleware/api/target/bench/report.md ]]; then
+            sed -n '/^## Corpus réel/,$p' middleware/api/target/bench/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Aucun fichier DICOM dans l'artefact
+        id: no-dicom
+        if: always()
+        # Par le nom et par le contenu (« DICM » à l'octet 128).
+        run: |
+          for dir in middleware/api/target/corpus middleware/api/target/bench; do
+            [[ -d "$dir" ]] || continue
+            while IFS= read -r -d '' file; do
+              if [[ "$file" == *.dcm ]] || tail -c +129 "$file" | head -c 4 | grep -aq '^DICM'; then
+                echo "::error::fichier DICOM dans l'artefact : $file"
+                exit 1
+              fi
+            done < <(find "$dir" -type f -print0)
+          done
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.no-dicom.outcome == 'success'
+        with:
+          name: corpus-reel
+          path: |
+            middleware/api/target/corpus/
+            middleware/api/target/bench/
+          if-no-files-found: warn
+
+  objectifs:
+    # Banc des objectifs O1 à O6 du dossier (effectifs exacts, graines fixes, incertitude à 95 %) et parcours des images
+    # réelles du corpus par les ressources d'api, avec PostgreSQL (Testcontainers) et les fichiers chiffrés. Bloquant. O3 est
+    # contredit : ses écarts réels sont publiés, et ses bornes documentées bloquent. O7 : job tracabilite.
+    # Après corpus : son cache est complet, TCIA n'est interrogé que s'il a été effacé.
+    name: objectifs (O1 à O6, images réelles)
+    needs: corpus
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Dossier du corpus, hors du dépôt
+        run: echo "MEDIMAGE_CORPUS_DIR=$RUNNER_TEMP/medimage-corpus" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/medimage-corpus
+          key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            corpus-${{ hashFiles('docs/CORPUS.md') }}
+            corpus-
+      - name: Vérification des SHA-256 du corpus
+        run: bash scripts/corpus/fetch-corpus.sh
+      - name: Banc des objectifs (groupe objectifs, trois processus)
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test -Dgroups=objectifs -Dsurefire.failIfNoSpecifiedTests=false -DforkCount=3
+      - name: Chiffres et incertitude dans le résumé
+        if: always()
+        # Des nombres et des noms du manifeste ; les fichiers et les copies restent dans des dossiers temporaires.
+        run: |
+          {
+            echo '## Objectifs du dossier'
+            echo
+            echo 'Entre crochets : intervalle exact (Clopper et Pearson) à 95 %.'
+            echo
+            cat middleware/api/target/objectifs/*.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/objectifs.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-objectifs
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
+
+  tracabilite:
+    # tests/traceability.csv : chaque exigence a un test qui existe, porte son identifiant, a tourné et réussi dans ce passage,
+    # ou un écart documenté, ou un lot prévu. Le contrôle est lui-même éprouvé d'abord (test supprimé, renommé, ignoré).
+    # Tourne aussi quand un autre job échoue : la liste des exigences sans preuve est alors dans le résumé.
+    name: traçabilité
+    if: ${{ !cancelled() }}
+    needs: [build, frontend, iam-postgres, e2e-iam, corpus, attack-bench, objectifs, audit-schema, gitleaks, codeql, dependency-review, sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Essai du contrôle (test cité supprimé, renommé ou ignoré)
+        run: python3 scripts/ci/traceability-test.py
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tracabilite-*
+          path: ${{ runner.temp }}/tracabilite
+      - name: Exigences, tests, résultats de ce passage
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/traceability.py check --results "$RUNNER_TEMP/tracabilite"

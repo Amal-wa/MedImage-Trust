@@ -1,0 +1,47 @@
+# Cache Maven commun à la CI et au CD (docs/ci-cd.md, « Téléchargements Maven Central »). Une seule clé, calculée ici
+# pour tous les jobs. Seul le job maven-cache de ci.yml enregistre le cache (save: 'true') : les autres jobs le
+# restaurent seulement, donc aucun job ne peut enregistrer un cache partiel.
+name: Cache Maven
+description: >-
+  Restaure le dépôt Maven local. S'il est absent, le précharge avec scripts/ci/maven-preload.sh, puis l'enregistre si
+  save vaut 'true'.
+inputs:
+  save:
+    description: Enregistre le cache après un préchargement (job maven-cache de ci.yml seulement).
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Version de Maven
+      # Les noms des propriétés de réessai (middleware/.mvn/maven.config) dépendent de la version de Maven Resolver.
+      shell: bash
+      run: mvn -v
+    - name: Clé du cache Maven
+      id: key
+      # Condensat des POM, de la configuration Maven, du script de préchargement et de cette action. Un changement de
+      # l'un d'eux crée une nouvelle clé, donc un nouveau préchargement. Les versions de tous les plugins sont épinglées
+      # dans le POM parent : le contenu du cache ne dépend pas de la version de Maven du runner.
+      shell: bash
+      env:
+        HASH: ${{ hashFiles('middleware/**/pom.xml', 'middleware/.mvn/**', 'scripts/ci/maven-preload.sh', '.github/actions/maven-cache/action.yml') }}
+      run: |
+        [[ -n "$HASH" ]] || { echo "::error::clé du cache Maven vide : aucun fichier trouvé pour le condensat"; exit 1; }
+        echo "key=maven-${RUNNER_OS}-${HASH}" >> "$GITHUB_OUTPUT"
+    - name: Restauration du cache Maven
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.m2/repository
+        key: ${{ steps.key.outputs.key }}
+    - name: Préchargement (cache absent pour cette clé)
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/ci/maven-preload.sh
+    - name: Enregistrement du cache Maven
+      # Seulement après un préchargement réussi : un échec (429 après tous les réessais) arrête le job avant.
+      if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.m2/repository
+        key: ${{ steps.key.outputs.key }}

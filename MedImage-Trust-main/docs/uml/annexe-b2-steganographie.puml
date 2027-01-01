@@ -1,0 +1,64 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe B, figure B2 (diagramme 2), page 63.
+' Cas d'abus et cas d'utilisation de sécurité : axe stéganographie.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-b2-steganographie
+left to right direction
+skinparam shadowing false
+skinparam usecase {
+  BackgroundColor #F1F1F1
+  BackgroundColor<<abus>> #333333
+  FontColor<<abus>> #FFFFFF
+  StereotypeFontColor<<abus>> #FFFFFF
+  BackgroundColor<<sécurité>> #E2F0D9
+  BorderColor<<sécurité>> #6A9955
+}
+
+title Diagramme 2 — Axe stéganographie : lien patient et copies sortantes
+
+actor "Clinicien" as CLI
+actor "Initié malveillant" as IM <<malveillant>>
+actor "Chercheur malveillant" as CM <<malveillant>>
+
+rectangle "Système MedImage Trust" {
+  usecase "CU05 - Extraire le lien patient\n(réidentification autorisée)" as CU05
+  usecase "CU03 - Transmettre une copie\nen flux clinique" as CU03
+  usecase "CU04 - Préparer un export\nde recherche" as CU04
+
+  usecase "CUS05 - Limiter l'accès au\nlien patient caché" as CUS05 <<sécurité>>
+  usecase "CUS12 - Régénérer chaque\ncopie sortante" as CUS12 <<sécurité>>
+  usecase "CUS09 - Préparer un export de\nrecherche pseudonymisé" as CUS09 <<sécurité>>
+
+  usecase "CA05 - Extraction non autorisée\ndu lien patient" as CA05 <<abus>>
+  usecase "CA13 - Données cachées non autorisées\ndans une copie sortante" as CA13 <<abus>>
+  usecase "CA09 - Réidentification\nnon autorisée" as CA09 <<abus>>
+}
+
+CLI -- CU05
+CLI -- CU03
+CLI -- CU04
+
+CU05 ..> CUS05 : <<include>>
+CU03 ..> CUS12 : <<include>>
+CU04 ..> CUS12 : <<include>>
+CU04 ..> CUS09 : <<include>>
+
+CUS05 ..> CA05 : <<mitigates>>
+CUS12 ..> CA13 : <<mitigates>>
+CUS09 ..> CA09 : <<mitigates>>
+
+CA05 ..> CU05 : <<threatens>>
+CA13 ..> CU03 : <<threatens>>
+CA13 ..> CU04 : <<threatens>>
+CA09 ..> CU04 : <<threatens>>
+
+CA05 -- IM
+CA13 -- IM
+CA09 -- CM
+
+legend right
+  Gris clair : cas d'utilisation
+  Noir : cas d'abus (« threatens »)
+  Vert : cas d'utilisation de sécurité (« mitigates », inclus par « include »)
+endlegend
+@enduml

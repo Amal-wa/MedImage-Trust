@@ -1,0 +1,110 @@
+exigence,critere,test,etat,ecart,lot
+O1,Tout fichier contrôlé avant traitement ; 30 fichiers piégés rejetés sans plantage,java:dicom.ObjectiveFilesTest#files | java:dicom.DicomTrapTest#trapIsRejectedWithItsReasonAndAFixedMessage,prouvé,,
+O2,SHA-256 de l'original identique après 100 émissions,java:api.emission.ObjectiveOriginalTest#hundredEmissions,prouvé,,
+O3,Aucun pixel de la ROI modifié ; écart d'au plus 1 dans la RONI,java:pipeline.ObjectiveMarksTest#gapsByPartition,contredit,oui,6
+O4,"Lien patient rendu avec la clé, rien sans elle, sur 20 copies",java:pipeline.ObjectiveMarksTest#patientLink,prouvé,,
+O5,200 falsifications refusées avec le bon motif ; 50 copies valides acceptées,java:pipeline.ObjectiveMarksTest#signedProof,prouvé,,
+O6,"3 000 collusions simulées, taux et incertitude ; 100 essais de bout en bout",java:pipeline.ObjectiveMarksTest#collusions,prouvé,,
+O7,"CI : tests, dépendances, secrets, traçabilité",ci:build | ci:dependency-review | ci:gitleaks | ci:objectifs,prouvé,,
+AC01,20 fichiers valides acceptés ; 30 piégés rejetés ; 200 mutations sous 30 s ; image de 20 000 × 20 000 rejetée en moins de 2 s,exigence:O1 | java:embedding.EmbeddingLimitsTest#decompressionBombRejectedFast,prouvé,,
+AC02,Original identique après 100 émissions,exigence:O2,prouvé,,
+AC03,"ROI identique, écarts bornés, PSNR de 40 dB au moins ; 95 % des bits F relus après attaque",java:pipeline.ObjectiveMarksTest#gapsByPartition | ci:attack-bench,contredit,oui,6
+AC04,"Lien patient correct avec clé et autorisation, impossible sans",exigence:O4 | exigence:SEC-D01,prouvé,,
+AC05,"200 falsifications refusées, 50 copies valides acceptées",exigence:O5,prouvé,,
+AC06,Taux publiés sur 3 000 collusions ; 100 essais de bout en bout,exigence:O6,prouvé,,
+AC07,Matrice des droits complète ; aucun accès entre établissements,exigence:SEC03,à prouver,,6
+AC08,Ligne du journal altérée détectée ; alertes A1 à A7 produites,exigence:SEC07 | exigence:SEC09,prouvé,,
+AC09,"Image non marquable : copie clinique avec alerte, export refusé, statut non forçable",exigence:SEC-D08,contredit,,3
+AC10,"CI verte : tests, CodeQL, dépendances, secrets, traçabilité",exigence:O7 | ci:codeql,prouvé,,
+AC11,"Démonstration complète sur données synthétiques, en une commande",ci:e2e-iam,partiel,,7
+AC12,"Mesures publiées ; restauration démontrée, originaux chiffrés compris",exigence:SEC-R03,partiel,,5
+SEC01,Chaque opération sensible attribuée au bon compte,java:iam.rest.AccountResourceTest#clientValuesNeverSkipAuthorization | java:api.rest.AuditAdaptersTest#everyTypeMapsToItsExpectedChainType,partiel,,2
+SEC02,"Deux facteurs, essais ralentis, session bornée","java:iam.throttle.ThrottleTest#progression | java:iam.rest.EndToEndTest#secondFactorMandatory | java:iam.rest.EndToEndTest#totpReplay | java:iam.it.AttemptLimitPostgresTest#reauthentication | playwright:frontend/e2e/storage.spec.ts::T-SEC04 T-SEC02 aucune donnée sensible dans le stockage du navigateur, pendant et après la session",contredit,oui,2
+SEC03,Droits vérifiés à chaque appel ; 404 identique,java:api.rest.AccessMatrixTest#everyRoleOnEveryOperation | java:api.rest.AccessMatrixTest#withoutToken | java:api.images.ImagePostgresTest#otherTenant | java:iam.rest.TenantIsolationTest#crossTenantResource404,à prouver,,6
+SEC04,Échanges et stockage chiffrés ; aucune donnée de santé ni clé côté navigateur,"java:api.storage.EncryptedFileStoreTest#roundTrip | playwright:frontend/e2e/storage.spec.ts::T-SEC04 T-SEC02 aucune donnée sensible dans le stockage du navigateur, pendant et après la session | playwright:frontend/e2e/service-worker.spec.ts::T-SEC04 service worker : précache sans image ni réponse d’API ; hors ligne, aucune donnée",à prouver,,6
+SEC05,Original contrôlé avant chaque émission et chaque jour,java:api.emission.ObjectiveOriginalTest#hundredEmissions | java:api.emission.EmissionPostgresTest#alteredOriginal | java:api.journal.OversightPostgresTest#originals,prouvé,,
+SEC06,"Registre des émissions complet, jamais modifiable par l'application",java:api.emission.ObjectiveOriginalTest#hundredEmissions | sql:middleware/api/db/test/003_api_business_test.sql,prouvé,,
+SEC07,Journal à schéma fixe ; séquence anormale signalée (A1 à A7),java:iam.it.SignInAlertsPostgresTest#repeatedOnOneAccount | java:api.images.ImagePostgresTest#rejected | java:api.checks.CopyCheckPostgresTest#noLink | java:api.emission.EmissionPostgresTest#degradedAlertSurvivesRestart | java:iam.it.SignInAlertsPostgresTest#accountChanges | java:api.journal.OversightPostgresTest#originals | java:api.journal.OversightPostgresTest#tamperedChain | java:common.log.SafeLogTest#crlfInjection,prouvé,,
+SEC08,"Taille maximale ; traitements bornés, le suivant attend ; 20 opérations sensibles par minute et par compte",java:api.rest.UsageLimitsPostgresTest#perAccountAndFamily | java:api.jobs.ProcessingQueueTest#computationsAndDownloads | java:api.rest.ImageResourceTest#uploadsAreBounded,partiel,oui,2
+SEC09,"Journal chaîné, ancré et vérifié chaque jour ; atteinte signalée",java:api.journal.OversightPostgresTest#dailyAnchor | java:api.journal.OversightPostgresTest#tamperedChain | java:api.journal.OversightPostgresTest#truncatedChainOrErasedAnchors | sql:middleware/api/db/test/001_audit_log_test.sql,prouvé,,
+SEC10,"Administrateur sans image, clé ni journal ; changements de rôle notifiés ; tentatives signalées",java:api.rest.AccessMatrixTest#everyRoleOnEveryOperation | java:iam.rest.AccountResourceTest#creationRefused | java:iam.it.SignInAlertsPostgresTest#accountChanges,partiel,oui,2
+SEC-D01,Référence de dossier chiffrée avant d'être cachée,java:pipeline.ObjectiveMarksTest#patientLink | java:stego.StegoServiceTest#tokenTransplantedOnAnotherImageFails | java:stego.StegoServiceTest#referenceNeverAppearsInClear | java:api.checks.CopyCheckPostgresTest#link,prouvé,,
+SEC-D02,Fichiers reçus contrôlés ; texte traité comme non fiable,java:dicom.ObjectiveFilesTest#files | java:dicom.DicomTrapTest#trapIsRejectedWithItsReasonAndAFixedMessage | java:dicom.DicomTrapTest#markupIsAcceptedAndReportedWithoutTheValue | java:dicom.DicomCorpusTest#corpus,prouvé,oui,
+SEC-D03,"Preuve signée : tout écart refusé, motifs distincts",java:pipeline.ObjectiveMarksTest#signedProof | java:api.checks.CopyCheckPostgresTest#altered,prouvé,,
+SEC-D04,"Code du destinataire : attribution, fausses accusations, bits relus après attaque",java:pipeline.ObjectiveMarksTest#collusions | java:api.checks.CopyCheckPostgresTest#leak | ci:attack-bench,partiel,oui,6
+SEC-D05,"Clés séparées, renouvelables sans invalider les anciennes preuves",java:crypto.KeyHierarchyTest#sixClesDistinctes | java:crypto.CryptoServiceTest#seulLeKidActifPeutSignerApresRotation | java:api.journal.OversightPostgresTest#rotation | ci:gitleaks,prouvé,,
+SEC-D06,20 exports de recherche sans identifiant,java:dicom.ResearchHeaderTest#twentyExports | java:dicom.ResearchHeaderTest#everyAttributeTrapped | java:api.emission.ResearchExportPostgresTest#export,prouvé,oui,
+SEC-D07,Copie reconstruite : original augmenté des seules marques,java:dicom.DicomWriterTest#copyIsRebuiltWithoutPrivateElementsNorTrailingBytes | java:dicom.DicomCorpusTest#corpus | java:embedding.FailClosedTest#unusedFBlockWriteIsDetected,prouvé,oui,
+SEC-D08,Mode dégradé signalé ; alerte à la 4e émission en 24 h,java:api.emission.EmissionPostgresTest#degraded | java:api.emission.EmissionPostgresTest#degradedAlertSurvivesRestart | java:api.emission.ResearchExportPostgresTest#attestationAndState,prouvé,oui,3
+SEC-M01,"Masque identique avant et après marquage, sur 1 000 images",java:embedding.InvariantPropertyTest#invariantsHoldOnRandomImages | java:embedding.MaskStabilityCorpusTest#maskIsIdenticalOnEveryMarkableFile,à prouver,oui,6
+SEC-M02,"RONI validée par une personne habilitée, tracée","java:api.images.ImagePostgresTest#importThenValidate | java:api.images.ImagePostgresTest#refusal | java:api.emission.EmissionPostgresTest#badDemands | vitest:frontend/tests/unit/roni.test.tsx::refus sans motif : bloqué, aucune requête ; avec motif : envoyé",prouvé,,
+SEC-M03,Contrôle après marquage ; écart de 12 au plus dans les blocs F,java:pipeline.ObjectiveMarksTest#gapsByPartition | java:embedding.FailClosedTest#roiWriteIsDetected | java:api.emission.CopyMakerTest#proofRefused,contredit,oui,6
+SEC-M04,"12 images de refus, motif attendu, aucun contournement",java:embedding.RoniDetectorTest#burnedInRefused | java:embedding.RoniDetectorTest#overlayRefused | java:embedding.RoniDetectorTest#bodyTouchingEdgesRefused | java:api.images.ImagePostgresTest#notMarkable,à prouver,,6
+SEC-M05,Export bloqué sans attestation,"java:api.emission.ResearchExportPostgresTest#attestationAndState | vitest:frontend/tests/unit/export.test.tsx::sans attestation, l’export est bloqué ; avec, il part",prouvé,,
+SEC-M06,Nouvel identifiant pour 100 copies ; source citée,java:api.emission.ObjectiveOriginalTest#hundredEmissions | java:dicom.DicomWriterTest#clinicalCopyNamesItsSource,prouvé,,
+SEC-F01,"Fichiers hors profil rejetés, sans valeur dans le message",java:dicom.DicomTrapTest#trapIsRejectedWithItsReasonAndAFixedMessage,prouvé,oui,
+SEC-F02,Limites de taille exactes ; mémoire bornée,java:embedding.EmbeddingLimitsTest#exactLimits | java:embedding.MemoryBudgetTest#fullSessionOn36Megapixels | java:api.rest.ImageResourceTest#importHeaders,prouvé,,
+SEC-F03,SHA-256 du client recalculé ; écart refusé,"java:api.rest.ImageResourceTest#digestMismatch | java:api.checks.CorpusJourneyTest#everyImage | vitest:frontend/tests/unit/upload.test.ts::envoie Repr-Digest, application/dicom, délai 120 s ; confirme le SHA-256 renvoyé",prouvé,,
+SEC-F04,200 mutations sans plantage ; mémoire stable après 200 imports,java:dicom.DicomFuzzTest#seededMutationsNeverCrashNorOverrun | java:dicom.DicomReaderTest#blockedStreamTimesOut,à prouver,,6
+SEC-F05,Original jamais servi,java:api.emission.EmissionPostgresTest#markedCopy | vitest:frontend/tests/unit/contract.test.ts::aucune route vers un original (SEC-F05) | vitest:frontend/tests/unit/inbox.test.tsx::aucun lien ni bouton vers l’original ; le téléchargement vise /copie,prouvé,,
+SEC-W01,CSP stricte ; valeurs DICOM affichées comme du texte,"playwright:frontend/e2e/csp.spec.ts::T-SEC-W01 en-têtes servis : CSP stricte, nosniff, no-referrer, frame-ancestors none | playwright:frontend/e2e/csp.spec.ts::T-SEC-W01 T-SEC-D02 texte hostile d’un autre établissement affiché en texte, aucun script exécuté, aucune violation CSP | vitest:frontend/tests/unit/xss.test.tsx::code source : aucun dangerouslySetInnerHTML, innerHTML, outerHTML ni insertAdjacentHTML",prouvé,,
+SEC-P01,Aucune identité en base après 100 imports,"java:api.images.ImagePostgresTest#importThenValidate | vitest:frontend/tests/unit/errors.test.tsx::n’affiche ni titre, ni détail, ni trace, ni chemin, ni attribut DICOM du serveur",à prouver,,6
+SEC-P02,"Images synthétiques ou publiques, licence et provenance documentées",vitest:frontend/tests/unit/synthetic.test.ts::aucun fichier DICOM ni image médicale dans le frontend | ci:corpus,à prouver,,6
+SEC-K01,"Primitives de la plateforme, aucune écrite localement",java:crypto.HkdfTest#vecteurOfficielRfc5869Cas1,à prouver,,6
+SEC-K02,100 000 nonces sans doublon,java:crypto.TokenSTest#centMilleNoncesSansDoublon,prouvé,,
+SEC-K03,"Formats fixes, versionnés, étiquetés",java:watermark.WatermarkSignedMessageTest#signatureCoversDomainLabelOnceThenHeader | java:watermark.WatermarkMessagesTest#longueurInvalide | java:watermark.WatermarkMessagesTest#versionNonSupportee | java:audit.AnchorTest#versionInconnueEtEtiquetteCroiseeRejetees,prouvé,oui,
+SEC-K04,"Secrets protégés, jamais exposés",java:api.keys.KekStoreTest#failsClosed | vitest:frontend/tests/unit/keys.test.tsx::aucun champ ni type de clé privée ou secrète dans le code ni dans le contrat,partiel,,5
+SEC-K05,"Registre des clés : refus motivés, changements journalisés et notifiés",java:api.checks.CopyCheckPostgresTest#revokedKey | java:api.journal.OversightPostgresTest#revocation | java:watermark.WatermarkServiceTest#kidInconnuEstRefuse | vitest:frontend/tests/unit/roles.test.tsx::seul le rôle responsable sécurité voit l’écran des clés,partiel,oui,2
+SEC-K06,Vecteurs officiels et tests négatifs en CI,java:crypto.HkdfTest#vecteurOfficielRfc5869Cas1 | java:crypto.Ed25519SeedTest#rfc8032Test1 | java:crypto.AesGcmNistVectorsTest#chiffrement | java:crypto.TokenSTest#refusSiOctetModifie | java:watermark.WatermarkServiceTest#champSignature,prouvé,,
+SEC-C01,Chaîne de livraison contrôlée ; dépendance vulnérable et faux secret bloqués,ci:dependency-review | ci:codeql | ci:gitleaks | ci:sbom,à prouver,,6
+SEC-R01,Disponibilité de 99 % mesurée sur 7 jours,,absent,,5
+SEC-R02,95 % des requêtes ordinaires sous 2 s ; traitements sous le seuil de leur classe,,à prouver,,6
+SEC-R03,Sauvegarde quotidienne ; restauration complète démontrée et mesurée,java:api.cli.ApiAdminPostgresTest#exportAndRestore,partiel,,5
+SEC-R04,"Alertes d'exploitation, hausse des rejets et des erreurs comprise",java:audit.AuditVerifierTest#pasDAlerteDansLes26HEtAlerteAuDela,partiel,,2
+SEC-A01,"Console d'administration fermée, vérifiée de l'extérieur",,à prouver,,5
+SEC-A02,"Services durcis, sans droits inutiles",,partiel,,2
+SEC-A03,Flux sérialisé Java refusé,playwright:frontend/e2e-iam/surveillance-limites-iam.spec.ts::SEC-A03 : objet Java sérialisé envoyé à l’API : 415,prouvé,oui,
+SEC-A04,Comparaisons en temps constant,,à prouver,,6
+SEC-A05,Quota quotidien d'import ; dépassement refusé et signalé,"java:api.rest.UsageLimitsPostgresTest#importQuotas | java:api.rest.UsageLimitsPostgresTest#simultaneousImports | playwright:frontend/e2e-iam/surveillance-limites-iam.spec.ts::SEC-A05 : dernière place du quota, deux imports simultanés : un seul passe ; la PWA dit pourquoi et jusqu’à quand",à prouver,,6
+SEC-A06,Aucun vidage de tas ; clés effacées après usage,,à prouver,,6
+SEC-A07,"Erreurs génériques, sans trace ni version",java:common.error.ExceptionMappersTest#throwableWithSql,à prouver,,6
+SEC-A08,Requêtes paramétrées ; rôle sans DDL ; injections sans effet,java:api.rest.OversightResourceTest#trappedFilters | java:api.rest.OversightResourceTest#trappedCursor | java:iam.it.DatabaseRolesTest#noDdl,prouvé,,
+RM01,Donnée cachée toujours chiffrée,exigence:SEC-D01,prouvé,,
+RM02,Recherche : identifiants retirés ; lien rendu au seul émetteur,exigence:SEC-D06 | java:api.checks.CopyCheckPostgresTest#researchLink,prouvé,,
+RM03,ROI jamais modifiée ; partitions disjointes,java:embedding.PartitionsTest#disjointAndComplete | java:embedding.InvariantPropertyTest#invariantsHoldOnRandomImages,prouvé,,
+RM04,Original conservé sans modification,exigence:O2 | exigence:SEC05,prouvé,,
+RM05,Image non marquable : copie clinique permise avec avertissement et alerte ; recherche refusée,exigence:SEC-D08,contredit,,3
+RM06,Nouvel identifiant par copie ; original jamais servi,exigence:SEC-M06 | exigence:SEC-F05,prouvé,,
+RM07,Aucun marquage sans validation humaine,exigence:SEC-M02,prouvé,,
+RM08,Export bloqué sans preuve d'absence d'identifiant incrusté,exigence:SEC-M05,prouvé,,
+RM09,Aucun destinataire désigné sous le seuil,java:api.checks.CopyCheckPostgresTest#nobodyAccused | java:fingerprint.ColluderAnalyzerTest#unrelatedImageAccusesNobody,prouvé,,
+F01,Authentification et sessions,exigence:SEC02,partiel,,2
+F02,"Autorisation par rôle, établissement et ressource",exigence:SEC03,à prouver,,6
+F03,"Import, contrôle et archivage DICOM",exigence:O1 | exigence:SEC05,prouvé,,
+F04,Proposition et validation de la RONI,exigence:SEC-M01 | exigence:SEC-M02 | exigence:SEC-M04,à prouver,,6
+F05,Écriture et lecture des partitions,java:embedding.InvariantPropertyTest#invariantsHoldOnRandomImages | java:embedding.FailClosedTest#roiWriteIsDetected,prouvé,,
+F06,Stéganographie : lien patient,exigence:O4,prouvé,,
+F07,Watermarking : preuve signée,exigence:O5,prouvé,,
+F08,Fingerprinting : attribution d'une fuite,exigence:O6 | exigence:SEC-D04,partiel,,6
+F09,Émission clinique et mode dégradé,exigence:SEC-D08 | exigence:SEC-D07,contredit,,3
+F10,Export de recherche,exigence:SEC-D06 | exigence:SEC-M05,prouvé,,
+F11,Consultation d'une copie reçue,exigence:SEC-F05,prouvé,,
+F12,Journal chaîné et alertes,exigence:SEC07 | exigence:SEC09,prouvé,,
+F13,Gestion des clés et registre des établissements,exigence:SEC-D05 | exigence:SEC-K05,partiel,,2
+F14,Administration des comptes et des rôles,exigence:SEC10,partiel,,2
+BF01,S'authentifier,exigence:SEC02,partiel,,2
+BF02,Importer et archiver une image,java:api.checks.CorpusJourneyTest#everyImage | java:api.images.ImagePostgresTest#importThenValidate,prouvé,,
+BF03,Transmettre une copie clinique,java:api.checks.CorpusJourneyTest#everyImage | java:api.emission.EmissionPostgresTest#markedCopy,prouvé,,
+BF04,Préparer un export de recherche,java:api.emission.ResearchExportPostgresTest#export,prouvé,,
+BF05,Extraire le lien patient,java:api.checks.CopyCheckPostgresTest#link,prouvé,,
+BF06,Vérifier la ROI et la provenance,java:api.checks.CorpusJourneyTest#everyImage | java:api.checks.CopyCheckPostgresTest#conformant,prouvé,,
+BF07,Individualiser chaque copie,java:pipeline.EmissionPipelineTest#deuxDestinatairesDeLaMemeImageSansConfusion,prouvé,,
+BF08,Analyser une copie suspecte,java:api.checks.CopyCheckPostgresTest#leak,prouvé,,
+BF09,Administrer les rôles et les paramètres,exigence:SEC10 | java:api.journal.OversightPostgresTest#policy,partiel,,2
+BF10,"Consulter, filtrer et qualifier les alertes, sans modifier le journal",java:api.journal.OversightPostgresTest#alerts,contredit,,4
+BF11,Consulter et télécharger une copie reçue,java:api.checks.CorpusJourneyTest#everyImage | java:api.emission.EmissionPostgresTest#otherAccounts,prouvé,,
+BF12,Valider la RONI proposée,java:api.checks.CorpusJourneyTest#everyImage | java:api.images.ImagePostgresTest#refusal,prouvé,,
+BF13,Gérer les clés publiques et le registre,exigence:SEC-K05,partiel,,2
+NF01,"Médiane et 95e centile de l'import, du marquage et de la vérification",,à prouver,,6
+NF02,"Navigateurs récents, ordinateur et tablette",,absent,,7
+NF03,Scénarios d'utilisation P1 à P5,"playwright:frontend/e2e/p1-transmission-clinique.spec.ts::P1 transmission clinique : import, RONI, émission, consultation, téléchargement, vérification | playwright:frontend/e2e/p2-export-recherche.spec.ts::P2 export de recherche : attestation obligatoire, export, réception par le chercheur | playwright:frontend/e2e/p3-non-marquable.spec.ts::P3 non marquable : statut tel quel, émission clinique avertie, export de recherche désactivé | playwright:frontend/e2e/p4-fuite.spec.ts::P4 fuite : rapport indicatif ou attribution impossible ; alertes et journal en lecture | playwright:frontend/e2e/p5-reidentification.spec.ts::P5 réidentification : ré-authentification puis référence affichée",prouvé,,

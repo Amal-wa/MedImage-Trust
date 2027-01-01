@@ -1,0 +1,13 @@
+# SafeLog (middleware/core, tn.medimagetrust.common.log) est la seule porte d'écriture des journaux (règle ArchUnit 13).
+# escape(String) échappe CR, LF, tout contrôle C0/C1, U+2028, U+2029, les contrôles bidirectionnels et la barre
+# oblique inverse ; value(Object) tronque à 256 caractères puis appelle escape (ou masque un secret). Leur valeur de
+# retour ne peut donc pas forger une ligne de journal : barrière pour java/log-injection (kind « log-injection »).
+# Colonnes : package, type, subtypes, name, signature, ext, output, kind, provenance.
+# Test qui garde ce fichier aligné sur le code : SafeLogCodeQlModelTest (middleware/core).
+extensions:
+  - addsTo:
+      pack: codeql/java-all
+      extensible: barrierModel
+    data:
+      - ["tn.medimagetrust.common.log", "SafeLog", false, "escape", "(String)", "", "ReturnValue", "log-injection", "manual"]
+      - ["tn.medimagetrust.common.log", "SafeLog", false, "value", "(Object)", "", "ReturnValue", "log-injection", "manual"]

@@ -1,0 +1,66 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe A, figure A1, page 60.
+' Cas d'utilisation fonctionnels : vue globale.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-a1-cas-utilisation-vue-globale
+left to right direction
+skinparam shadowing false
+skinparam actorStyle default
+
+title Cas d'utilisation fonctionnels — vue globale
+
+actor "Utilisateur\nauthentifié" as UA
+actor "Clinicien" as CLI
+actor "Chercheur" as CHE
+actor "Spécialiste" as SPE
+actor "Responsable\nsécurité" as RS
+actor "Administrateur" as ADM
+
+CLI -|> UA
+CHE -|> UA
+SPE -|> UA
+RS -|> UA
+ADM -|> UA
+
+note "CU03 et CU04 incluent la préparation\nde la copie (CU11) : voir figure A2.\nLe spécialiste (CU03) et le chercheur (CU04)\ny participent comme destinataires." as N1
+note "Le patient est une partie prenante\nsans compte dans cette version :\nil n'est pas acteur." as N2
+
+rectangle "Système MedImage Trust" {
+  usecase "CU05 - Extraire le lien patient\n(réidentification autorisée)" as CU05
+  usecase "CU04 - Préparer un export\nde recherche" as CU04
+  usecase "CU02 - Importer et archiver\nune image DICOM" as CU02
+  usecase "CU16 - Valider la RONI proposée" as CU16
+  usecase "CU03 - Transmettre une copie\nen flux clinique" as CU03
+  usecase "CU15 - Consulter / télécharger\nune copie reçue" as CU15
+  usecase "CU06 - Vérifier la ROI\net la provenance" as CU06
+  usecase "CU08 - Analyser une copie suspecte" as CU08
+  usecase "CU10 - Consulter les alertes\net les événements" as CU10
+  usecase "CU17 - Gérer les clés publiques\net le registre des établissements" as CU17
+  usecase "CU09 - Administrer les rôles\net les paramètres" as CU09
+  usecase "CU01 - S'authentifier" as CU01
+}
+
+CU02 ..> CU16 : <<include>>
+
+CLI -- CU05
+CLI -- CU04
+CLI -- CU02
+CLI -- CU03
+
+CHE -- CU04
+CHE -- CU15
+
+SPE -- CU02
+SPE -- CU03
+SPE -- CU15
+SPE -- CU06
+
+RS -- CU06
+RS -- CU08
+RS -- CU10
+RS -- CU17
+
+ADM -- CU09
+
+UA -- CU01
+@enduml

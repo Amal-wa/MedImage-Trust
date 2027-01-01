@@ -1,0 +1,44 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe A, figure A2, page 61.
+' Préparation d'une copie : détail de CU03 et CU04.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-a2-preparation-copie
+skinparam shadowing false
+
+title Préparation d'une copie — détail de CU03 et CU04
+
+actor "Clinicien" as CLI
+
+rectangle "Système MedImage Trust" {
+  usecase "CU04 - Préparer un export\nde recherche" as CU04
+  usecase "CU03 - Transmettre une copie\nen flux clinique" as CU03
+  usecase "CU14 - Nettoyer\nl'en-tête DICOM" as CU14
+  usecase "CU11 - Régénérer et marquer\nla copie (depuis l'original)" as CU11
+  usecase "CU12 - Insérer le jeton\nchiffré (stégo, S)" as CU12
+  usecase "CU13 - Signer ROI, S\net émission (W)" as CU13
+  usecase "CU07 - Insérer le code\ndu destinataire (F)" as CU07
+  usecase "CU18 - Contrôler\nla copie produite" as CU18
+}
+
+CLI -- CU04
+CLI -- CU03
+
+CU04 ..> CU14 : <<include>>
+CU04 ..> CU11 : <<include>>
+CU03 ..> CU11 : <<include>>
+CU12 .> CU11 : <<extend>>
+CU11 ..> CU13 : <<include>>
+CU11 ..> CU07 : <<include>>
+CU11 ..> CU18 : <<include>>
+
+note top of CU12
+  Condition : flux clinique, ou protocole
+  de recherche qui autorise le jeton.
+end note
+
+note bottom of CU13
+  La signature couvre le condensat de la ROI,
+  le masque RONI, la partition S, l'émetteur
+  et l'identifiant d'émission.
+end note
+@enduml

@@ -1,0 +1,63 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe B, figure B6 (diagramme 6), page 65.
+' Cas d'abus et cas d'utilisation de sécurité : clés, journaux et chaîne
+' d'approvisionnement.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-b6-cles-journaux-chaine
+left to right direction
+skinparam shadowing false
+skinparam usecase {
+  BackgroundColor #F1F1F1
+  BackgroundColor<<abus>> #333333
+  FontColor<<abus>> #FFFFFF
+  StereotypeFontColor<<abus>> #FFFFFF
+  BackgroundColor<<sécurité>> #E2F0D9
+  BorderColor<<sécurité>> #6A9955
+}
+
+title Diagramme 6 — Clés, journaux et chaîne d'approvisionnement
+
+actor "Responsable\nsécurité" as RS
+actor "Initié malveillant" as IM <<malveillant>>
+actor "Attaquant externe" as AE <<malveillant>>
+
+rectangle "Système MedImage Trust" {
+  usecase "CU17 - Gérer les clés publiques\net le registre des établissements" as CU17
+  usecase "CU10 - Consulter les alertes\net les événements" as CU10
+  usecase "CU11 - Régénérer et marquer la copie" as CU11
+
+  usecase "CUS19 - Protéger, versionner\net renouveler les clés" as CUS19 <<sécurité>>
+  usecase "CUS21 - Garder les journaux et les\nerreurs exempts de données de santé" as CUS21 <<sécurité>>
+  usecase "CUS22 - Maintenir les dépendances\net la chaîne de build" as CUS22 <<sécurité>>
+
+  usecase "CA20 - Vol ou usage abusif\ndes clés" as CA20 <<abus>>
+  usecase "CA22 - Fuite de données de santé\npar journaux ou messages d'erreur" as CA22 <<abus>>
+  usecase "CA23 - Dépendance DICOM vulnérable\nou build compromis" as CA23 <<abus>>
+}
+
+RS -- CU17
+RS -- CU10
+
+CU17 ..> CUS19 : <<include>>
+CU10 ..> CUS21 : <<include>>
+CU11 ..> CUS22 : <<include>>
+
+CUS19 ..> CA20 : <<mitigates>>
+CUS21 ..> CA22 : <<mitigates>>
+CUS22 ..> CA23 : <<mitigates>>
+
+CA20 ..> CU17 : <<threatens>>
+CA20 ..> CU11 : <<threatens>>
+CA22 ..> CU10 : <<threatens>>
+CA23 ..> CU11 : <<threatens>>
+
+CA20 -- IM
+CA22 -- AE
+CA23 -- AE
+
+legend right
+  Gris clair : cas d'utilisation
+  Noir : cas d'abus (« threatens »)
+  Vert : cas d'utilisation de sécurité (« mitigates », inclus par « include »)
+endlegend
+@enduml

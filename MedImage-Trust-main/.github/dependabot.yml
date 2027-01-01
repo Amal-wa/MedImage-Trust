@@ -1,0 +1,46 @@
+# Mises à jour de dépendances : bibliothèques Maven du middleware, paquets npm de la PWA (frontend/) et actions GitHub
+# épinglées.
+#
+# Mises à jour de version : regroupées en une seule PR par écosystème et par semaine (groups, applies-to:
+# version-updates), au plus 3 PR ouvertes. Mises à jour de sécurité : jamais regroupées, une PR immédiate par alerte
+# (le groupe ne s'applique pas à elles, et open-pull-requests-limit ne compte que les mises à jour de version).
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /middleware
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+    ignore:
+      # Hibernate ORM (hibernate-core « provided » et hibernate-processor) est fourni par WildFly à l'exécution (module
+      # org.hibernate) : sa version suit celle de la distribution épinglée dans scripts/wildfly/versions.properties
+      # (WildFly 42.0.0.Final : 7.4.13.Final), jamais une version publiée à part. Elle change avec WildFly ;
+      # scripts/ci/check-hibernate-wildfly.sh fait échouer tout écart entre le POM et le module de WildFly.
+      - dependency-name: "org.hibernate.orm:*"
+      # Elytron (magasin des KEK) : même règle, même contrôle.
+      - dependency-name: "org.wildfly.security:*"
+    groups:
+      maven-hebdomadaire:
+        applies-to: version-updates
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+    groups:
+      npm-hebdomadaire:
+        applies-to: version-updates
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies, ci]
+    groups:
+      actions-hebdomadaire:
+        applies-to: version-updates
+        patterns: ["*"]

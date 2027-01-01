@@ -1,0 +1,79 @@
+# Récit de sécurité (dossier v2.6, annexe F ; §5.7 : un récit de sécurité répond à un récit d'abus).
+# Exemples synthétiques uniquement : aucune donnée réelle de patient, aucun secret (SEC-P02).
+name: Security story
+description: Récit de sécurité — ce qu'un acteur légitime attend du système, et le critère d'acceptation.
+title: "[SS??] "
+labels: ["security-story", "security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Un récit de sécurité par issue, lié au récit d'abus qu'il contre. Aucune donnée réelle de patient, aucun secret :
+        exemples synthétiques uniquement.
+  - type: textarea
+    id: story
+    attributes:
+      label: Récit de sécurité
+      description: "En tant que <rôle>, je veux <protection> afin de <but>."
+      placeholder: "En tant que clinicien, je veux que mon compte résiste aux essais répétés afin que personne ne se fasse passer pour moi."
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Rôle
+      options:
+        - Clinicien
+        - Spécialiste
+        - Chercheur
+        - Responsable sécurité
+        - Administrateur
+        - Établissement (partie prenante)
+    validations:
+      required: true
+  - type: input
+    id: abuse
+    attributes:
+      label: Récit d'abus contré
+      description: "Issue abuse-story (AS..) et cas d'abus CA01 à CA23."
+      placeholder: "AS01, CA01"
+    validations:
+      required: true
+  - type: input
+    id: cus
+    attributes:
+      label: Cas d'utilisation de sécurité
+      description: "CUS01 à CUS22 (annexe C)."
+      placeholder: "CUS01"
+    validations:
+      required: true
+  - type: input
+    id: sec
+    attributes:
+      label: Accepté si (exigences)
+      description: "Identifiants présents dans tests/traceability.csv."
+      placeholder: "SEC01, SEC02, SEC07"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Critères d'acceptation
+      description: "Comportement observable, vérifiable par un test automatique."
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: Test T-SEC
+      description: "Test qui prouve le critère (classe#méthode ou job de CI)."
+    validations:
+      required: true
+  - type: checkboxes
+    id: done
+    attributes:
+      label: Fait
+      options:
+        - label: Test écrit
+        - label: Test passant en CI
+        - label: tests/traceability.csv à jour

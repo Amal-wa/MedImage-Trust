@@ -1,0 +1,474 @@
+# Déploiement continu (prompt 08). Correspondance exigence → job : docs/ci-cd.md.
+#
+# deploy-dev : après une CI réussie sur main, sur chaque pull request interne (branche du dépôt, jamais un fork), ou
+# à la demande : WildFly 42 est installé dans le runner sur les ports 80 et 443 par les scripts du dépôt, les WAR sont
+# déployés et le test de fumée de deploy.sh s'exécute ; puis banc de charge et scan ZAP baseline. Les journaux WildFly
+# sont publiés en cas d'échec. Une PR qui casse le déploiement est donc rouge avant la fusion.
+# deploy-prod : après chaque deploy-dev réussi sur main (job en attente d'approbation), ou à la demande
+# (environment=prod) ; environnement GitHub « prod » (approbation manuelle, branche main). Les WAR testés en dev sont
+# livrés dans /opt/medimage/releases/<sha>/ du serveur (domaine Cloudflare, variable MIT_DOMAIN) ; SSH ouvert juste à
+# temps dans le NSG Azure pour l'adresse du runner, puis refermé. Sur le serveur, activate.sh applique d'abord les
+# migrations livrées avec la version, par l'outil de migration livré avec elle (db-migrate.jar, java du serveur :
+# validate puis migrate, propriétaire des migrations), puis la migration du
+# magasin de clés d'iam, et seulement ensuite bascule et redémarre ; une migration en échec arrête tout avant la
+# bascule. Retour arrière automatique (code seulement, la base reste) si un test de fumée échoue. S'arrête proprement avec « prod non configurée » tant que des valeurs manquent. Procédure complète :
+# docs/mise-en-production.md.
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # PR internes seulement : la condition de deploy-dev écarte les forks (head.repo.full_name).
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environnement cible (prod passe d'abord par dev)
+        required: true
+        default: dev
+        type: choice
+        options: [dev, prod]
+
+# Pas de concurrence au niveau du workflow : un job de prod en attente d'approbation (jusqu'à 30 jours) bloquerait
+# sinon les CD de dev suivants. Chaque job a son propre groupe.
+permissions: {}
+
+jobs:
+  deploy-dev:
+    name: dev (runner, ports 80/443)
+    # Une CI réussie sur un push vers main, une pull request interne (sa branche est dans ce dépôt : jamais le code
+    # d'un fork), ou un lancement manuel.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    environment: dev
+    concurrency:
+      # PR : refs/pull/<n>/merge ; un nouveau commit sur la PR annule le déploiement de dev en cours.
+      group: cd-dev-${{ github.event.workflow_run.head_branch || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      MIT_BASE: /opt/medimage
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          # Pas de « cache: maven » : setup-java enregistrait le cache du premier job terminé, même incomplet. Progression
+          # visible : sans elle, setup-java ajoute -ntp à MAVEN_ARGS, qui masque les lignes « Downloading from ».
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Construction des WAR (tests déjà passés en CI)
+        # package suffit : deploy.sh prend les WAR dans */target, et le banc de charge passe par le réacteur.
+        # Hors ligne (-o) : cache Maven commun avec la CI (.github/actions/maven-cache), préchargé.
+        run: mvn -B -o -f middleware/pom.xml -DskipTests package
+      - name: Sommes SHA-256 des WAR (livrés tels quels en prod)
+        # cli-lib : bibliothèques de l'outil de migration du magasin de clés d'iam (deploy.sh, migrate_iam_keys).
+        # db/target : outil de migration des bases (activate.sh), jar et bibliothèques.
+        run: |
+          sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war \
+            middleware/iam/target/cli-lib/*.jar middleware/db/target/db-migrate.jar \
+            middleware/db/target/lib/*.jar > middleware/wars.sha256
+      - uses: actions/setup-node@v5
+        with:
+          # engines : node >= 24.15 (frontend/package.json, engine-strict=true).
+          node-version: '24'
+          check-latest: true
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build de production de la PWA (même commit ; lint, tests et e2e déjà passés en CI)
+        # deploy.sh publie frontend/dist sur www et refuse de déployer sans lui (F-M1). Dépendances sans scripts.
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > ../frontend-dist.sha256
+      - name: PWA testée en dev, pour deploy-prod
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: |
+            frontend/dist/
+            frontend-dist.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - name: WAR testés en dev, pour deploy-prod
+        # Pas pour une PR : deploy-prod ne s'exécute jamais sur une pull request.
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wars
+          path: |
+            middleware/api/target/api-1.0.war
+            middleware/iam/target/iam-1.0.war
+            middleware/iam/target/cli-lib/
+            middleware/db/target/db-migrate.jar
+            middleware/db/target/lib/
+            middleware/wars.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - name: Noms *.medimage.localhost vers 127.0.0.1
+        run: |
+          echo '127.0.0.1 medimage.localhost www.medimage.localhost admin.medimage.localhost api.medimage.localhost iam.medimage.localhost' \
+            | sudo tee -a /etc/hosts
+      - name: Ports 80 et 443 sans root (setcap sur java, voir scripts/README.md)
+        run: |
+          sudo setcap 'cap_net_bind_service=+ep' "$JAVA_HOME/bin/java"
+          # Un binaire doté de capacités ignore $ORIGIN : libjli.so doit être trouvée par ld.so.
+          echo "$JAVA_HOME/lib" | sudo tee /etc/ld.so.conf.d/medimage-java.conf
+          sudo ldconfig
+          "$JAVA_HOME/bin/java" -version
+      - name: Dossier de base
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" "$MIT_BASE"
+      - name: Installation de WildFly (somme SHA-256 vérifiée) et configuration par les .cli
+        id: install
+        run: bash scripts/install-wildfly.sh dev
+      - name: Hibernate du POM aligné sur le module org.hibernate du WildFly installé
+        # Même contrôle que le job « Hibernate aligné sur WildFly » de la CI, sur l'installation réelle.
+        run: bash scripts/ci/check-hibernate-wildfly.sh "$MIT_BASE/wildfly"
+      - name: Déploiement et test de fumée
+        id: deploy
+        run: bash scripts/deploy.sh dev
+      - name: Mémoire du serveur avant la charge
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          "$MIT_BASE/wildfly/bin/jboss-cli.sh" --connect --controller=127.0.0.1:9990 \
+            --command='/core-service=platform-mbean/type=memory:read-attribute(name=heap-memory-usage)' \
+            | tee "$RUNNER_TEMP/heap-avant.txt"
+      - name: Banc de charge (p95 < 2 s, rafale de 200 requêtes)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: >-
+          mvn -B -o -f middleware/pom.xml -pl api -am test-compile exec:java@load-bench
+          -Dload.api=https://api.medimage.localhost
+          -Dload.truststore="$MIT_BASE/tls/truststore.p12"
+      - name: Mémoire du serveur après la charge
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          "$MIT_BASE/wildfly/bin/jboss-cli.sh" --connect --controller=127.0.0.1:9990 \
+            --command='/core-service=platform-mbean/type=memory:read-attribute(name=heap-memory-usage)' \
+            | tee "$RUNNER_TEMP/heap-apres.txt"
+          {
+            [[ -f middleware/api/target/bench/load.md ]] && cat middleware/api/target/bench/load.md
+            echo
+            echo '## Tas du serveur WildFly'
+            echo
+            echo 'Avant la charge :'
+            echo '```'
+            cat "$RUNNER_TEMP/heap-avant.txt"
+            echo '```'
+            echo 'Après la charge :'
+            echo '```'
+            cat "$RUNNER_TEMP/heap-apres.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: ZAP baseline sur api
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: https://api.medimage.localhost/api/health
+          rules_file_name: .zap/rules.tsv
+          # -I : les avertissements n'échouent pas ; seules les règles FAIL de .zap/rules.tsv bloquent.
+          cmd_options: -I
+          fail_action: true
+          allow_issue_writing: false
+          artifact_name: zap-api
+      - name: ZAP baseline sur www
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: https://www.medimage.localhost/
+          rules_file_name: .zap/rules.tsv
+          cmd_options: -I
+          fail_action: true
+          allow_issue_writing: false
+          artifact_name: zap-www
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: banc-charge
+          path: middleware/api/target/bench/
+          if-no-files-found: ignore
+      - name: Journaux WildFly en cas d'échec
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: journaux-wildfly
+          path: |
+            /opt/medimage/wildfly-*/standalone/log/
+            /opt/medimage/logs/
+          if-no-files-found: ignore
+
+  deploy-prod:
+    name: prod (SSH juste-à-temps, approbation manuelle)
+    needs: deploy-dev
+    # Jamais sans approbation : les relecteurs obligatoires de l'environnement « prod » valident chaque passage, et sa
+    # règle « Deployment branches : main » refuse toute autre branche. Après chaque deploy-dev réussi d'un push sur
+    # main, ce job attend l'approbation ; ou lancement manuel environment=prod depuis main.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    environment:
+      name: prod
+      url: ${{ steps.config.outputs.url }}
+    # Un seul déploiement de prod à la fois ; un nouveau job en attente remplace le précédent en attente.
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      # Jeton OIDC pour azure/login (identité fédérée limitée à l'environnement prod).
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      REMOTE_BASE: /opt/medimage
+      # Règle NSG temporaire : nom et priorité fixes (un seul job à la fois), voir docs/ci-cd.md.
+      NSG_RULE: github-runner-ssh-deploy
+      NSG_PRIORITY: '310'
+      MIT_DOMAIN: ${{ vars.MIT_DOMAIN }}
+      # Établissements proposés à la connexion (F-L8) : JSON [{"id":"<uuid>","libelle":"…"}], publié en
+      # /etablissements.json par deploy.sh. Absent : « prod non configurée », aucun déploiement.
+      MIT_ETABLISSEMENTS: ${{ vars.MIT_ETABLISSEMENTS }}
+    steps:
+      - name: Configuration de prod présente ?
+        id: config
+        env:
+          PROD_HOST: ${{ secrets.PROD_HOST }}
+          # Nom d'utilisateur : variable, pas secret (un secret « deploy » serait masqué partout, deploy.sh compris).
+          PROD_USER: ${{ vars.PROD_USER }}
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_NSG_NAME: ${{ vars.AZURE_NSG_NAME }}
+        run: |
+          missing=()
+          for name in PROD_HOST PROD_USER PROD_SSH_KEY PROD_KNOWN_HOSTS MIT_DOMAIN MIT_ETABLISSEMENTS AZURE_CLIENT_ID \
+            AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP AZURE_NSG_NAME; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::notice title=prod non configurée::valeurs absentes de l'environnement prod : ${missing[*]} (voir docs/mise-en-production.md)"
+            echo "## prod non configurée" >> "$GITHUB_STEP_SUMMARY"
+            echo "Valeurs absentes : ${missing[*]}. Aucun déploiement n'a été tenté." >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Ces valeurs entrent dans des commandes distantes : forme stricte exigée, sinon échec.
+          [[ "$MIT_DOMAIN" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
+            || { echo "::error::MIT_DOMAIN n'est pas un nom de domaine valide"; exit 1; }
+          [[ "$PROD_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "::error::PROD_USER invalide"; exit 1; }
+          [[ "$PROD_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "::error::PROD_HOST invalide"; exit 1; }
+          grep -Eq '^[^ ]+ ssh-ed25519 [A-Za-z0-9+/=]+' <<<"$PROD_KNOWN_HOSTS" \
+            || { echo "::error::PROD_KNOWN_HOSTS ne contient pas de ligne « <hôte> ssh-ed25519 <clé> »"; exit 1; }
+          [[ "$AZURE_RESOURCE_GROUP" =~ ^[A-Za-z0-9._()-]+$ && "$AZURE_NSG_NAME" =~ ^[A-Za-z0-9._-]+$ ]] \
+            || { echo "::error::AZURE_RESOURCE_GROUP ou AZURE_NSG_NAME invalide"; exit 1; }
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "url=https://${MIT_DOMAIN}/" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.config.outputs.configured == 'true'
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+      - name: WAR testés par deploy-dev
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: wars
+          path: middleware
+      - name: Sommes SHA-256 des WAR
+        if: steps.config.outputs.configured == 'true'
+        run: sha256sum --check --strict middleware/wars.sha256
+      - name: PWA testée par deploy-dev
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: .
+      - name: Sommes SHA-256 de la PWA et liste des établissements de prod
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          # Chemins relatifs à frontend/ (dist/…), comme sur le serveur.
+          (cd frontend && sha256sum --check --strict ../frontend-dist.sha256)
+          # Valeur de l'environnement prod, validée avec les règles de deploy.sh (scripts/lib/common.sh).
+          printf '%s\n' "$MIT_ETABLISSEMENTS" > frontend/etablissements.json
+          # shellcheck source=/dev/null
+          source scripts/lib/common.sh
+          reason="$(validate_etablissements frontend/etablissements.json)" \
+            || { echo "::error::MIT_ETABLISSEMENTS invalide : ${reason}"; exit 1; }
+      - name: Connexion à Azure (OIDC ; rôle limité aux règles du NSG de prod)
+        id: azure
+        if: steps.config.outputs.configured == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Ouverture SSH juste-à-temps (adresse du runner seulement)
+        id: nsg
+        if: steps.config.outputs.configured == 'true'
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_NSG_NAME: ${{ vars.AZURE_NSG_NAME }}
+        run: |
+          # Une adresse fausse ne fait qu'empêcher la connexion (échec fermé).
+          ip="$(curl -fsS --max-time 10 --retry 3 https://api.ipify.org)"
+          [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "::error::adresse publique du runner illisible"; exit 1; }
+          # Reste d'un job interrompu : supprimé avant de recréer la règle (aucune erreur si elle n'existe pas).
+          az network nsg rule delete -g "$AZURE_RESOURCE_GROUP" --nsg-name "$AZURE_NSG_NAME" -n "$NSG_RULE" --only-show-errors
+          az network nsg rule create -g "$AZURE_RESOURCE_GROUP" --nsg-name "$AZURE_NSG_NAME" -n "$NSG_RULE" \
+            --priority "$NSG_PRIORITY" --direction Inbound --access Allow --protocol Tcp \
+            --source-address-prefixes "${ip}/32" --source-port-ranges '*' --destination-port-ranges 22 \
+            --description "deploy-prod, run ${GITHUB_RUN_ID}" --only-show-errors --output none
+          echo "SSH ouvert pour ${ip}/32 (règle ${NSG_RULE}, priorité ${NSG_PRIORITY})"
+      - name: Clé SSH et hôtes connus (vérification stricte de l'hôte)
+        if: steps.config.outputs.configured == 'true'
+        env:
+          PROD_HOST: ${{ secrets.PROD_HOST }}
+          PROD_USER: ${{ vars.PROD_USER }}
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$PROD_SSH_KEY" > ~/.ssh/medimage_prod
+          chmod 600 ~/.ssh/medimage_prod
+          printf '%s\n' "$PROD_KNOWN_HOSTS" > ~/.ssh/known_hosts_prod
+          {
+            echo "Host prod"
+            echo "  HostName ${PROD_HOST}"
+            echo "  User ${PROD_USER}"
+            echo "  IdentityFile ~/.ssh/medimage_prod"
+            echo "  IdentitiesOnly yes"
+            echo "  UserKnownHostsFile ~/.ssh/known_hosts_prod"
+            echo "  StrictHostKeyChecking yes"
+            echo "  BatchMode yes"
+            echo "  ConnectTimeout 10"
+          } > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+          # La règle NSG peut mettre quelques secondes à s'appliquer.
+          for attempt in $(seq 1 12); do
+            if ssh prod true; then echo "SSH joignable (essai ${attempt})"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::SSH injoignable après ouverture du NSG (clé d'hôte, règle NSG ou fail2ban ?)"
+          exit 1
+      - name: Livraison dans /opt/medimage/releases/<sha> (WAR, outils d'iam, outil de migration, migrations)
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          d="${REMOTE_BASE}/releases/${RELEASE_SHA}"
+          # Migrations et configuration Flyway du même commit que les WAR, vérifiées sur le serveur comme eux.
+          sha256sum middleware/db/flyway.conf middleware/db/roles.conf middleware/api/db/migration/*.sql \
+            middleware/iam/db/migration/*.sql > middleware/migrations.sha256
+          # Les variables des commandes distantes sont développées ici, côté runner, volontairement (valeurs vérifiées).
+          # shellcheck disable=SC2029
+          {
+            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target/cli-lib' '$d/middleware/db/target/lib' '$d/middleware/api/db/migration' '$d/middleware/iam/db/migration' '$d/frontend/security'"
+            scp -q -r scripts "prod:$d/"
+            scp -q middleware/api/target/api-1.0.war "prod:$d/middleware/api/target/"
+            scp -q middleware/iam/target/iam-1.0.war "prod:$d/middleware/iam/target/"
+            scp -q middleware/iam/target/cli-lib/*.jar "prod:$d/middleware/iam/target/cli-lib/"
+            scp -q middleware/db/target/db-migrate.jar "prod:$d/middleware/db/target/"
+            scp -q middleware/db/target/lib/*.jar "prod:$d/middleware/db/target/lib/"
+            scp -q middleware/db/flyway.conf middleware/db/roles.conf "prod:$d/middleware/db/"
+            scp -q middleware/api/db/migration/*.sql "prod:$d/middleware/api/db/migration/"
+            scp -q middleware/iam/db/migration/*.sql "prod:$d/middleware/iam/db/migration/"
+            scp -q middleware/wars.sha256 middleware/migrations.sha256 "prod:$d/middleware/"
+            # PWA (build testé en dev), en-têtes de www (gabarit @MIT_DOMAIN@) et liste des établissements de prod.
+            scp -q -r frontend/dist "prod:$d/frontend/"
+            scp -q frontend/security/www-headers.prod.cli "prod:$d/frontend/security/"
+            scp -q frontend/etablissements.json frontend-dist.sha256 "prod:$d/frontend/"
+            ssh prod "cd '$d' && sha256sum --check --strict middleware/wars.sha256 && sha256sum --check --strict middleware/migrations.sha256 && cd frontend && sha256sum --check --strict frontend-dist.sha256"
+          }
+      - name: Migrations, clés d'iam, bascule et deploy.sh prod (test de fumée sur le serveur)
+        id: deploy
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          # shellcheck disable=SC2029
+          ssh prod "MIT_DOMAIN='${MIT_DOMAIN}' bash '${REMOTE_BASE}/releases/${RELEASE_SHA}/scripts/prod/activate.sh' '${RELEASE_SHA}'"
+      - name: Test de fumée public (depuis le runner, par internet)
+        id: smoke
+        if: steps.config.outputs.configured == 'true'
+        run: bash scripts/prod/smoke-public.sh "$MIT_DOMAIN" "$RUNNER_TEMP/smoke.md"
+      - name: Retour arrière automatique (version précédente)
+        id: rollback
+        if: failure() && steps.config.outputs.configured == 'true' && (steps.deploy.outcome == 'failure' || steps.smoke.outcome == 'failure')
+        run: |
+          # Le job reste en échec : le déploiement raté reste visible, même si le retour arrière réussit.
+          # shellcheck disable=SC2029
+          out="$(ssh prod "MIT_DOMAIN='${MIT_DOMAIN}' bash '${REMOTE_BASE}/releases/${RELEASE_SHA}/scripts/prod/rollback.sh' '${RELEASE_SHA}'")"
+          active="$(tail -n 1 <<<"$out")"
+          echo "active=${active}" >> "$GITHUB_OUTPUT"
+          echo "version active après retour arrière : ${active}"
+      - name: Test de fumée public après retour arrière
+        id: smoke_rollback
+        if: failure() && steps.rollback.outcome == 'success'
+        run: bash scripts/prod/smoke-public.sh "$MIT_DOMAIN" "$RUNNER_TEMP/smoke-rollback.md"
+      - name: Fermeture SSH (suppression de la règle NSG, même en cas d'échec)
+        id: nsg_close
+        if: always() && steps.azure.outcome == 'success'
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_NSG_NAME: ${{ vars.AZURE_NSG_NAME }}
+        run: |
+          az network nsg rule delete -g "$AZURE_RESOURCE_GROUP" --nsg-name "$AZURE_NSG_NAME" -n "$NSG_RULE" --only-show-errors
+          if az network nsg rule show -g "$AZURE_RESOURCE_GROUP" --nsg-name "$AZURE_NSG_NAME" -n "$NSG_RULE" --only-show-errors >/dev/null 2>&1; then
+            echo "::error::la règle ${NSG_RULE} est toujours présente : la supprimer à la main (docs/ci-cd.md)"
+            exit 1
+          fi
+          echo "règle ${NSG_RULE} supprimée : SSH refermé"
+          az logout || true
+      - name: Suppression de la clé SSH
+        if: always()
+        run: rm -f ~/.ssh/medimage_prod ~/.ssh/config ~/.ssh/known_hosts_prod
+      - name: Résumé du déploiement
+        if: always() && steps.config.outputs.configured == 'true'
+        env:
+          DEPLOY: ${{ steps.deploy.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          ROLLBACK: ${{ steps.rollback.outcome }}
+          ACTIVE: ${{ steps.rollback.outputs.active }}
+          SMOKE_ROLLBACK: ${{ steps.smoke_rollback.outcome }}
+          NSG_CLOSE: ${{ steps.nsg_close.outcome }}
+        run: |
+          {
+            echo "## Déploiement de prod"
+            echo
+            echo "| Élément | Valeur |"
+            echo "|---|---|"
+            echo "| Version livrée | \`${RELEASE_SHA}\` |"
+            echo "| URL | https://${MIT_DOMAIN}/ (api : https://api.${MIT_DOMAIN}/api/health) |"
+            echo "| Bascule et deploy.sh prod (test de fumée sur le serveur) | ${DEPLOY:-non lancé} |"
+            echo "| Test de fumée public (runner) | ${SMOKE:-non lancé} |"
+            if [[ -n "$ROLLBACK" && "$ROLLBACK" != "skipped" ]]; then
+              echo "| **Retour arrière** | ${ROLLBACK} ; version active : \`${ACTIVE:-inconnue}\` |"
+              echo "| Test de fumée public après retour arrière | ${SMOKE_ROLLBACK:-non lancé} |"
+            fi
+            echo "| Fermeture SSH (règle NSG supprimée) | ${NSG_CLOSE:-non lancé} |"
+            if [[ -f "$RUNNER_TEMP/smoke.md" ]]; then
+              echo
+              echo "### Test de fumée public de \`${RELEASE_SHA}\`"
+              echo
+              cat "$RUNNER_TEMP/smoke.md"
+            fi
+            if [[ -f "$RUNNER_TEMP/smoke-rollback.md" ]]; then
+              echo
+              echo "### Test de fumée public après retour arrière"
+              echo
+              cat "$RUNNER_TEMP/smoke-rollback.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

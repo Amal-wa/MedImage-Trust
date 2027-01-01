@@ -1,0 +1,63 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe B, figure B5 (diagramme 5), page 64.
+' Cas d'abus et cas d'utilisation de sécurité : intégrité diagnostique,
+' identifiants incrustés et ressources.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-b5-integrite-diagnostique
+left to right direction
+skinparam shadowing false
+skinparam usecase {
+  BackgroundColor #F1F1F1
+  BackgroundColor<<abus>> #333333
+  FontColor<<abus>> #FFFFFF
+  StereotypeFontColor<<abus>> #FFFFFF
+  BackgroundColor<<sécurité>> #E2F0D9
+  BorderColor<<sécurité>> #6A9955
+}
+
+title Diagramme 5 — Intégrité diagnostique, identifiants incrustés et ressources
+
+actor "Clinicien" as CLI
+actor "Utilisateur malveillant" as UM <<malveillant>>
+actor "Attaquant externe" as AE <<malveillant>>
+
+rectangle "Système MedImage Trust" {
+  usecase "CU16 - Valider la RONI proposée" as CU16
+  usecase "CU04 - Préparer un export\nde recherche" as CU04
+  usecase "CU02 - Importer et archiver\nune image DICOM" as CU02
+
+  usecase "CUS16 - Ne marquer qu'une RONI\nvalidée et prouvée sûre" as CUS16 <<sécurité>>
+  usecase "CUS17 - Bloquer l'export d'une image\naux identifiants incrustés" as CUS17 <<sécurité>>
+  usecase "CUS18 - Borner les ressources\nconsommées par fichier" as CUS18 <<sécurité>>
+
+  usecase "CA17 - RONI mal délimitée : le marquage\naltère une zone diagnostique" as CA17 <<abus>>
+  usecase "CA18 - Identifiants incrustés dans les pixels,\noverlays ou balises privées" as CA18 <<abus>>
+  usecase "CA19 - Fichier aux dimensions extrêmes\n(épuisement mémoire / CPU)" as CA19 <<abus>>
+}
+
+CLI -- CU04
+CLI -- CU02
+
+CU02 ..> CU16 : <<include>>
+CU16 ..> CUS16 : <<include>>
+CU04 ..> CUS17 : <<include>>
+CU02 ..> CUS18 : <<include>>
+
+CUS16 ..> CA17 : <<mitigates>>
+CUS17 ..> CA18 : <<mitigates>>
+CUS18 ..> CA19 : <<mitigates>>
+
+CA17 ..> CU16 : <<threatens>>
+CA18 ..> CU04 : <<threatens>>
+CA19 ..> CU02 : <<threatens>>
+
+CA17 -- UM
+CA18 -- UM
+CA19 -- AE
+
+legend right
+  Gris clair : cas d'utilisation
+  Noir : cas d'abus (« threatens »)
+  Vert : cas d'utilisation de sécurité (« mitigates », inclus par « include »)
+endlegend
+@enduml

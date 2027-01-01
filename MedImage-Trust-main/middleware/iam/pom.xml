@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>tn.medimage</groupId>
+    <artifactId>medimage-middleware</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
+  </parent>
+
+  <artifactId>medimage-iam</artifactId>
+  <packaging>war</packaging>
+  <name>MedImage-Trust :: iam (fournisseur d'identité : OAuth 2.1 + PKCE, Argon2id, TOTP, PASETO v4.public)</name>
+
+  <properties>
+    <!-- Nom du WAR attendu par le script add-api.cli : ${api.name}-${api.version}.war -->
+    <api.name>iam</api.name>
+    <api.version>1.0</api.version>
+    <!-- Tests des dépôts sur PostgreSQL (Testcontainers) : exclus par défaut, lancés par le job « iam (PostgreSQL) ». -->
+    <iam.excludedGroups>postgres</iam.excludedGroups>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-core</artifactId>
+      <!-- compile : embarqué dans WEB-INF/lib -->
+    </dependency>
+    <dependency>
+      <groupId>jakarta.platform</groupId>
+      <artifactId>jakarta.jakartaee-api</artifactId>
+    </dependency>
+    <!-- Dépôts Jakarta Data : StatelessSession d'Hibernate (méthode d'accès à la ressource). Fourni par WildFly. -->
+    <dependency>
+      <groupId>org.hibernate.orm</groupId>
+      <artifactId>hibernate-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.jboss.resteasy</groupId>
+      <artifactId>resteasy-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.parsson</groupId>
+      <artifactId>parsson</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Contrat OpenAPI de la PWA (frontend/openapi/medimage.yaml), comparé aux ressources des comptes. -->
+    <dependency>
+      <groupId>org.yaml</groupId>
+      <artifactId>snakeyaml</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit-junit5</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!--
+      Schéma des tests PostgreSQL : migrations Flyway (middleware/*/db/migration), configuration middleware/db/flyway.conf
+      lue par l'outil de migration (module db, DbMigrate.configuration), le même que le déploiement et la CI.
+    -->
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>${api.name}-${api.version}</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-war-plugin</artifactId>
+        <configuration>
+          <failOnMissingWebXml>false</failOnMissingWebXml>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludedGroups>${iam.excludedGroups}</excludedGroups>
+        </configuration>
+      </plugin>
+      <!--
+        Outil CLI de création de compte (scripts/iam/create-account.sh), lancé hors de WildFly : il lui faut Hibernate et
+        les API Jakarta, « provided » donc absents du WAR. Copiés dans target/cli-lib à l'empaquetage, aux versions du
+        POM (celles de WildFly 42). Le pilote PostgreSQL reste fourni par l'appelant (PG_JDBC_JAR).
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>cli-lib</id>
+            <phase>package</phase>
+            <goals>
+              <goal>copy-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeScope>provided</includeScope>
+              <outputDirectory>${project.build.directory}/cli-lib</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <!-- Avec -Dgroups=postgres, le groupe demandé n'est plus exclu (même mécanisme que le pom d'api). -->
+    <profile>
+      <id>groupes-explicites</id>
+      <activation>
+        <property>
+          <name>groups</name>
+        </property>
+      </activation>
+      <properties>
+        <iam.excludedGroups>aucun-groupe-exclu</iam.excludedGroups>
+      </properties>
+    </profile>
+  </profiles>
+</project>

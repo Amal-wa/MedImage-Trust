@@ -1,0 +1,35 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe E, figure E.3, page 71.
+' Séquence : extraction du lien patient (CU05).
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-e3-sequence-extraction
+skinparam shadowing false
+
+title Séquence — extraction du lien patient (CU05)
+
+actor "Clinicien habilité" as CLI
+participant "web (REST)" as WEB
+participant "authz" as AUTHZ
+participant "embedding" as EMB
+participant "crypto" as CRY
+participant "audit" as AUD
+
+CLI -> WEB : POST /extractions (copie + justification)
+WEB -> AUTHZ : établissement émetteur == établissement du clinicien ?\nautorisation au cas par cas ?
+
+alt refus
+  AUTHZ --> WEB : refus
+  WEB -> AUD : événement « extraction refusée » + alerte si répété
+  WEB --> CLI : erreur générique
+else accord
+  WEB -> EMB : lire partition S
+  WEB -> CRY : AES-GCM déchiffrer (K_tok du kid, AAD)
+  alt étiquette GCM invalide
+    WEB -> AUD : événement « jeton illisible »
+    WEB --> CLI : aucune donnée
+  else valide
+    WEB -> AUD : événement « extraction » (sans la référence)
+    WEB --> CLI : référence de dossier (périmètre de l'établissement)
+  end
+end
+@enduml

@@ -1,0 +1,95 @@
+# Exigence de sécurité (dossier v2.6, annexe F ; §10 : une exigence = une issue, liée à l'abuse-story, au risque,
+# à la fonctionnalité et au test). Exemples synthétiques uniquement : aucune donnée réelle, aucun secret (SEC-P02).
+name: Security requirement
+description: Exigence de sécurité — proposition, modification de valeur chiffrée ou retrait, avec son test.
+title: "[SEC??] "
+labels: ["security-requirement", "security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Identifiants stables, jamais réutilisés : une exigence supprimée reste listée avec le statut « retirée » et son motif.
+        Toute modification passe par une pull request qui met à jour le recueil et `tests/traceability.csv`.
+        Le contrôle `scripts/ci/traceability.py check` échoue si un identifiant cité dans le code est absent du CSV.
+  - type: input
+    id: requirement_id
+    attributes:
+      label: Identifiant
+      description: "Identifiant existant dans tests/traceability.csv, ou « nouveau » : le numéro est attribué à la relecture."
+      placeholder: "SEC-D02"
+    validations:
+      required: true
+  - type: dropdown
+    id: change
+    attributes:
+      label: Nature de la demande
+      options:
+        - Nouvelle exigence
+        - Modification de valeur chiffrée
+        - Reformulation sans changement de portée
+        - Retrait (motif obligatoire)
+    validations:
+      required: true
+  - type: textarea
+    id: statement
+    attributes:
+      label: Exigence
+      description: "Énoncé vérifiable : le système doit…"
+    validations:
+      required: true
+  - type: textarea
+    id: criterion
+    attributes:
+      label: Critère de vérification
+      description: "Colonne « critere » de tests/traceability.csv. Une valeur chiffrée est justifiée par une mesure (corpus, simulation, banc)."
+    validations:
+      required: true
+  - type: input
+    id: links
+    attributes:
+      label: Liens
+      description: "Récit d'abus (AS..), cas d'abus (CA..), risque (R..), fonctionnalité (F.. ou CU..)."
+      placeholder: "AS03, CA02, CU02"
+    validations:
+      required: true
+  - type: input
+    id: test
+    attributes:
+      label: Test
+      description: "Colonne « test » : java:paquet.Classe#methode, ts:…, ou job de CI."
+      placeholder: "java:api.rest.AccessMatrixTest#..."
+    validations:
+      required: true
+  - type: dropdown
+    id: state
+    attributes:
+      label: État
+      description: "Colonne « etat » de tests/traceability.csv."
+      options:
+        - prouvé
+        - à prouver
+        - partiel
+        - absent
+        - contredit
+    validations:
+      required: true
+  - type: dropdown
+    id: lot
+    attributes:
+      label: Lot
+      options: ["1", "2", "3", "4", "5", "6", "7", "8", "Sans lot"]
+    validations:
+      required: true
+  - type: textarea
+    id: gap
+    attributes:
+      label: Écart avec le dossier
+      description: "Si le choix diffère du dossier v2.6 : ligne à ajouter dans docs/ecarts-specification.md, avec la raison."
+  - type: checkboxes
+    id: done
+    attributes:
+      label: Fait
+      options:
+        - label: Test écrit et passant en CI
+        - label: tests/traceability.csv à jour
+        - label: docs/ecarts-specification.md à jour si le choix diffère du dossier

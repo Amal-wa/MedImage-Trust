@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>tn.medimage</groupId>
+    <artifactId>medimage-middleware</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
+  </parent>
+
+  <artifactId>medimage-api</artifactId>
+  <packaging>war</packaging>
+  <name>MedImage-Trust :: api (crypto, embedding, dicom, stego, fingerprint, watermark, audit, REST)</name>
+
+  <properties>
+    <!-- Nom du WAR attendu par le script add-api.cli : ${api.name}-${api.version}.war -->
+    <api.name>api</api.name>
+    <api.version>1.0</api.version>
+    <!--
+      Exclus de mvn -B test par défaut : le budget mémoire (36 Mpx, tag « memory ») et les tests sur le corpus réel
+      (tag « corpus », fichiers hors du dépôt, dossier MEDIMAGE_CORPUS_DIR), et la mesure du coût du vérificateur
+      (tag « perf », fantôme de 36 Mpx ; -Dgroups=perf). « postgres » : dépôts sur PostgreSQL (Testcontainers).
+    -->
+    <api.excludedGroups>memory,corpus,perf,postgres,objectifs</api.excludedGroups>
+  </properties>
+
+  <!--
+    Dépendances fusionnées des six anciens modules (crypto, embedding, fingerprint, watermark, audit, web).
+    Les dépendances internes (fingerprint → crypto, etc.) n'existent plus : c'est le même module ; les frontières
+    entre packages sont gardées par ArchitectureTest (ArchUnit).
+  -->
+  <dependencies>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-core</artifactId>
+      <!-- compile : embarqué dans WEB-INF/lib -->
+    </dependency>
+    <dependency>
+      <groupId>jakarta.platform</groupId>
+      <artifactId>jakarta.jakartaee-api</artifactId>
+    </dependency>
+    <!-- Dépôts Jakarta Data : StatelessSession d'Hibernate. Fourni par WildFly. -->
+    <dependency>
+      <groupId>org.hibernate.orm</groupId>
+      <artifactId>hibernate-core</artifactId>
+    </dependency>
+    <!-- Magasin d'identifiants des KEK. Fourni par WildFly (module public org.wildfly.security.elytron). -->
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-credential-store</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-password-impl</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.wildfly.security</groupId>
+      <artifactId>wildfly-elytron-encryption</artifactId>
+    </dependency>
+    <!-- Lecture et écriture DICOM : réservées au package dicom (règle ArchUnit). -->
+    <dependency>
+      <groupId>org.dcm4che</groupId>
+      <artifactId>dcm4che-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.jboss.resteasy</groupId>
+      <artifactId>resteasy-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.parsson</groupId>
+      <artifactId>parsson</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Contrat OpenAPI de la PWA (frontend/openapi/medimage.yaml), comparé à la matrice des droits. -->
+    <dependency>
+      <groupId>org.yaml</groupId>
+      <artifactId>snakeyaml</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Dépôts et outils sur PostgreSQL (Testcontainers), groupe « postgres », schéma des migrations Flyway. -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>tn.medimage</groupId>
+      <artifactId>medimage-db-migrate</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit-junit5</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>${api.name}-${api.version}</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-war-plugin</artifactId>
+        <configuration>
+          <failOnMissingWebXml>false</failOnMissingWebXml>
+          <archive>
+            <manifestEntries>
+              <!-- API publique d'Elytron (credential store des KEK), demandée explicitement. -->
+              <Dependencies>org.wildfly.security.elytron</Dependencies>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludedGroups>${api.excludedGroups}</excludedGroups>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <!-- Simulation de collusions (SEC-D04) : outil de CI dans les sources de test, absent du WAR. -->
+        <configuration>
+          <!-- Le parent saute exec:java dans tout le réacteur ; api, seul module à lancer un programme, le réactive. -->
+          <skip>false</skip>
+          <mainClass>tn.medimagetrust.fingerprint.SimulationMain</mainClass>
+          <classpathScope>test</classpathScope>
+        </configuration>
+        <!--
+          Bancs de la CI/CD, dans les sources de test, absents du WAR. Exécutions nommées : la configuration
+          ci-dessus fixe mainClass, que -Dexec.mainClass ne remplace pas. Lancement dans le réacteur, sans installation
+          (core est pris dans core/target/classes) :
+            mvn -B -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench
+            mvn -B -f middleware/pom.xml -pl api -am test-compile exec:java@load-bench
+        -->
+        <executions>
+          <execution>
+            <id>attack-bench</id>
+            <configuration>
+              <mainClass>tn.medimagetrust.bench.AttackBench</mainClass>
+              <arguments>
+                <argument>${project.build.directory}/bench</argument>
+                <!-- Manifeste du corpus réel (section « Corpus réel », lue si MEDIMAGE_CORPUS_DIR est défini). -->
+                <argument>${project.basedir}/../../docs/CORPUS.md</argument>
+              </arguments>
+            </configuration>
+          </execution>
+          <execution>
+            <id>load-bench</id>
+            <configuration>
+              <mainClass>tn.medimagetrust.bench.LoadBench</mainClass>
+              <arguments>
+                <argument>${project.build.directory}/bench</argument>
+              </arguments>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <!--
+      Avec -Dgroups=… (par exemple -Dgroups=memory -DargLine=-Xmx300m), l'exclusion par défaut est levée :
+      seuls les tags demandés s'exécutent.
+    -->
+    <profile>
+      <id>groupes-explicites</id>
+      <activation>
+        <property>
+          <name>groups</name>
+        </property>
+      </activation>
+      <properties>
+        <api.excludedGroups>aucun-groupe-exclu</api.excludedGroups>
+      </properties>
+    </profile>
+  </profiles>
+</project>

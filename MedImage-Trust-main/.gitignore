@@ -1,0 +1,25 @@
+target/
+node_modules/
+dist/
+.env
+*.pem
+*.p12
+*.jks
+*.key
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*.war
+*.jar
+
+# Magasins de clés et secrets de développement (scripts/dev/iam-keys.*) : jamais versionnés
+.dev/
+*.pfx
+*.jceks
+*.bcfks
+*.cs
+keystore.env
+
+# journaux temporaires
+*.log

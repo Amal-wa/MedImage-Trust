@@ -1,0 +1,91 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe D, figure D.2, page 69.
+' Diagramme d'activité B : émission d'une copie vers un destinataire.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-d2-activite-emission
+skinparam shadowing false
+
+title Diagramme d'activité B — Émission d'une copie vers un destinataire
+
+|Utilisateur|
+start
+:Choisir l'image, le destinataire
+et le flux (clinique ou recherche);
+
+|Système|
+if (Utilisateur et destinataire autorisés\npour ce flux ?) then (non)
+  :Refuser et journaliser;
+  stop
+endif
+
+:Relire l'original archivé et recalculer son SHA-256;
+if (Condensat conforme à la référence ?) then (non)
+  :Bloquer l'émission et alerter (SEC05);
+  stop
+endif
+
+:Régénérer la copie à partir de l'original
+(nouveau SOP Instance UID, préambule à zéro);
+note right
+  Rien d'autre que les marques du système
+  ne peut sortir caché (SEC-D07).
+end note
+
+if (Image marquable ?) then (oui)
+  if (Flux ?) then (clinique)
+    :Préparer le jeton S
+    (AES-256-GCM, référence patient opaque);
+  else (recherche)
+    :Nettoyer l'en-tête (profil inspiré PS3.15);
+    if (Identifiant direct résiduel\nou incrusté détecté ?) then (oui)
+      :Bloquer l'export et alerter;
+      stop
+    endif
+    if (Le protocole autorise le jeton ?) then (oui)
+      :Préparer le jeton S chiffré;
+    else (non)
+      :Remplir S de bits aléatoires;
+    endif
+  endif
+  :Générer le code du destinataire (Tardos)
+  et son engagement HMAC lié à l'émission;
+  :Couche robuste : insérer F par QIM
+  sur 8 coefficients DCT des blocs F tirés;
+  :Calculer les condensats de la ROI, du masque et de S;
+  :Signer la charge utile W (Ed25519, clé de l'établissement);
+  :Scellement fragile : écrire S et W
+  en LSB dans leurs blocs;
+  :Contrôler la copie : ROI identique à l'original,
+  écarts bornés (1 / 12), PSNR ≥ 40 dB, marques relues;
+  if (Contrôle réussi ?) then (non)
+    :Annuler l'émission (échec fermé);
+    :Journaliser l'échec;
+    stop
+  endif
+  :Enregistrer le lien copie - destinataire - date
+  (registre des émissions);
+else (non)
+  if (Flux ?) then (recherche)
+    :Refuser l'émission
+    (copie de recherche non marquable);
+    :Journaliser;
+    stop
+  else (clinique)
+    :Avertir l'émetteur : copie sans preuve
+    d'intégrité ni traçabilité par destinataire;
+    :Journaliser l'émission dégradée
+    et alerter le responsable sécurité;
+    note right
+      Mode dégradé : la disponibilité pour le patient prime.
+      Aucun pixel n'est modifié. Compteur par utilisateur (SEC-D08).
+    end note
+  endif
+endif
+
+:Transmettre la copie;
+:Journaliser l'émission;
+
+|Destinataire|
+:Recevoir la copie;
+stop
+@enduml

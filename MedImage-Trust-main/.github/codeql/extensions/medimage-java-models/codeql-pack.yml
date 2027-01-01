@@ -1,0 +1,10 @@
+# Pack de modèles CodeQL du dépôt (Java). Placé dans .github/codeql/extensions : détecté et utilisé par l'analyse
+# CodeQL de GitHub, configuration par défaut comme configuration avancée (job codeql de .github/workflows/ci.yml).
+# Barrières « models-as-data » (barrierModel), disponibles depuis CodeQL 2.25.2.
+name: medimage/java-models
+version: 0.0.1
+library: true
+extensionTargets:
+  codeql/java-all: "*"
+dataExtensions:
+  - models/**/*.yml

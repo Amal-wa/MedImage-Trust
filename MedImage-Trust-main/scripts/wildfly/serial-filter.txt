@@ -1,0 +1,22 @@
+# Filtre de désérialisation Java de la JVM de WildFly (jdk.serialFilter), un motif par ligne, posé par tune_serial_filter
+# (scripts/lib/common.sh) en dev, en CI et en prod. Il remplace la liste de refus fournie par WildFly (bin/jdk.serialFilter),
+# qui laisse passer toute classe qu'elle ne nomme pas.
+#
+# Mesuré avec l'enregistreur de la JVM (événement jdk.Deserialization), WildFly 42.0.0.Final :
+#   - démarrage, rechargements et banc de bout en bout (dev) : aucune classe ;
+#   - configuration de prod (mise à jour de WildFly) : les trois classes ci-dessous, et elles seules, quand Elytron ouvre le magasin
+#     d'identifiants medimage-db (KeyStoreCredentialStore, format JCEKS). Sans elles, WildFly ne lit plus les mots de passe
+#     de la base. Le JDK lui-même limite déjà ce format à ces classes (jceks.key.serialFilter).
+# Plus grandes valeurs vues : profondeur 2, 6 références, 255 octets, tableau de 200 octets. Limites : de deux à seize fois plus.
+#
+# Un besoin nouveau se mesure et s'ajoute ici, classe par classe, avant la dernière ligne ; jamais un paquet entier.
+# Méthode : scripts/README.md, « Filtre de désérialisation ».
+maxdepth=4
+maxrefs=32
+maxbytes=4096
+maxarray=2048
+java.base/com.sun.crypto.provider.SealedObjectForKeyProtector
+java.base/javax.crypto.SealedObject
+java.base/javax.crypto.spec.SecretKeySpec
+# Tout le reste est refusé.
+!*

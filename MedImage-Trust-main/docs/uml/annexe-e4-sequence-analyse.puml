@@ -1,0 +1,27 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe E, figure E.4, page 71.
+' Séquence : analyse d'une copie suspecte (CU08).
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-e4-sequence-analyse
+skinparam shadowing false
+
+title Séquence — analyse d'une copie suspecte (CU08)
+
+actor "Responsable sécurité" as RS
+participant "web (REST)" as WEB
+participant "embedding" as EMB
+participant "fingerprint" as FP
+participant "registre émissions\n(PG)" as REG
+participant "audit" as AUD
+
+RS -> WEB : POST /analyses (copie suspecte)
+WEB -> EMB : RONI, lecture partitions W et F (symboles incertains marqués)
+WEB -> REG : émissions de l'image (via W si lisible, sinon essais par image)
+loop pour chaque destinataire enregistré
+  WEB -> FP : score d'accusation (Tardos symétrique) du mot de code
+end
+WEB -> FP : seuil Z calibré pour une fausse accusation <= epsilon
+FP --> WEB : accusés = destinataires dont le score >= Z (peut être vide)
+WEB -> AUD : événement « analyse » + rapport
+WEB --> RS : rapport : attribution + niveau de confiance,\nou « attribution impossible ou incertaine »
+@enduml

@@ -1,0 +1,84 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe D, figure D.1, page 68.
+' Diagramme d'activité A : import d'une image DICOM.
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-d1-activite-import
+skinparam shadowing false
+
+title Diagramme d'activité A — Import d'une image DICOM
+
+|Utilisateur|
+start
+:Saisir ses identifiants et son second facteur;
+
+|Système|
+if (Authentification réussie ?) then (non)
+  :Refuser l'accès (message générique);
+  :Journaliser l'échec;
+  if (Échecs répétés ?) then (oui)
+    :Ralentir progressivement les essais
+    et alerter le responsable sécurité;
+  endif
+  stop
+endif
+
+|Utilisateur|
+:Résoudre le défi ALTCHA, puis sélectionner
+et soumettre le fichier DICOM
+(avec son SHA-256 calculé côté client);
+
+|Système|
+if (Droit d'import pour ce rôle\net cet établissement ?) then (non)
+  :Refuser et journaliser;
+  stop
+endif
+
+:Contrôler taille, préambule, structure,
+Rows et Columns avant allocation (SEC-D02, SEC-F);
+
+if (Fichier conforme ?) then (non)
+  :Rejeter (erreur générique + identifiant de corrélation);
+  :Journaliser le rejet;
+  if (Fichier suspect ?) then (oui)
+    :Alerter le responsable sécurité;
+  endif
+  stop
+endif
+
+:Archiver l'original chiffré
+et enregistrer son SHA-256 de référence;
+:Calculer la proposition de RONI
+(profil v2 : blocs 8 × 8, garde de 4 niveaux);
+note right
+  La ROI est le complément de la RONI.
+  Aucun axe ne la modifie (RM03).
+end note
+
+|Utilisateur|
+:Examiner l'aperçu non diagnostique
+avec la RONI proposée;
+
+if (Accepter la RONI ?) then (non : motif obligatoire)
+  |Système|
+  :Marquer l'image « non marquable » (RM05);
+  :Journaliser le refus et son motif;
+  stop
+endif
+
+|Système|
+if (RONI ≥ 290 blocs et garde respectée ?) then (non)
+  :Marquer l'image « non marquable » (RM05);
+  note right
+    Émission limitée (diagramme B) :
+    - flux clinique : mode dégradé
+    - flux recherche : refusée
+  end note
+  :Journaliser;
+  stop
+endif
+
+:Enregistrer le profil RONI validé,
+l'utilisateur validant et l'horodatage;
+:Journaliser l'import;
+stop
+@enduml

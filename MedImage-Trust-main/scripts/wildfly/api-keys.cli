@@ -1,0 +1,27 @@
+# KEK d'api dans Elytron et répertoire de données : magasin d'identifiants (credential store, dossier v2.4, §8.2 et
+# §8.6 ; alias mit-kek-<kid>, une KEK de 256 bits par kid) et propriétés système lues par
+# tn.medimagetrust.api.keys.KekStore et api.storage.EncryptedFileStore.
+#
+# Fichier et mot de passe distincts de ceux d'iam et de la base. Le magasin est créé vide par prepare_api ; la première
+# KEK est créée après les migrations par scripts/prod/api-admin.sh key-new. D'ici là, toute opération qui a besoin d'une
+# KEK est refusée (échec fermé). modifiable=false : jboss-cli lit ce magasin, il ne l'écrit pas ; il écraserait sinon
+# les KEK ajoutées par l'outil. Après key-new, « :reload » de la ressource rafraîchit seulement la vue de jboss-cli.
+#
+# Mot de passe : forme masquée de WildFly (MASK-<valeur>;<sel>;<tours>), la seule qui existe. Le masquage n'est PAS une
+# protection : il est réversible par quiconque le lit (middleware/api/docs/stockage.md).
+#
+# Propriétés : api.credential-store.path et medimage.data.path (<env>.properties), api.credential-store.mask (fichier
+# temporaire créé à partir de <magasin>.mask).
+set apiStorePath=`:resolve-expression(expression="${api.credential-store.path}")`
+set apiStoreMask=`:resolve-expression(expression="${api.credential-store.mask}")`
+set dataPath=`:resolve-expression(expression="${medimage.data.path}")`
+if (outcome != success) of /subsystem=elytron/credential-store=medimage-api-keks:read-resource
+    echo ">>> api : magasin d'identifiants des KEK medimage-api-keks"
+    batch
+    /subsystem=elytron/credential-store=medimage-api-keks:add(location=$apiStorePath,create=false,modifiable=false,implementation-properties={keyStoreType=PKCS12},credential-reference={clear-text=$apiStoreMask})
+    /system-property=medimage.api.credential-store.path:add(value=$apiStorePath)
+    /system-property=medimage.data.path:add(value=$dataPath)
+    run-batch
+else
+    echo ">>> api : magasin medimage-api-keks déjà présent"
+end-if

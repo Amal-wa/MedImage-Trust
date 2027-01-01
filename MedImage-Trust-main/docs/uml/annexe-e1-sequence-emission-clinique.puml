@@ -1,0 +1,36 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe E, figure E.1, page 70.
+' Séquence : émission d'une copie en flux clinique (CU03 / CU11).
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-e1-sequence-emission-clinique
+skinparam shadowing false
+
+title Séquence — émission d'une copie en flux clinique (CU03 / CU11)
+
+actor "Clinicien" as CLI
+participant "PWA" as PWA
+participant "web (REST)" as WEB
+participant "authz" as AUTHZ
+participant "archive\n(volume chiffré)" as ARC
+participant "embedding" as EMB
+participant "crypto" as CRY
+participant "audit/PG" as AUD
+
+CLI -> PWA : choisir image + destinataire
+PWA -> WEB : POST /emissions (cookie + CSRF)
+WEB -> AUTHZ : droit(rôle, établissement, image, destinataire)
+AUTHZ --> WEB : ok / refus (404 uniforme)
+WEB -> ARC : lire l'original chiffré
+WEB -> CRY : déchiffrer (AES-256-GCM, clé = HKDF(K_store, fileId))
+WEB -> CRY : SHA-256(original) == référence ?
+WEB -> EMB : RONI(profil validé) ; capacité >= 290 blocs ?
+WEB -> CRY : jeton S = AES-GCM(K_tok, réf. patient opaque, AAD = émission)
+WEB -> CRY : code F = Tardos(PRF(K_F, image, destinataire)) ; engagement
+WEB -> CRY : condensats ROI, masque, S ; W = Ed25519(SK_I, charge utile)
+WEB -> EMB : écrire F (DCT/QIM, blocs F), puis S et W (LSB)
+WEB -> EMB : contrôle : ROI identique, marques relues,\nécarts bornés (1 / 12), PSNR >= 40 dB
+WEB -> CRY : chiffrer la copie (AES-256-GCM, K_store)
+WEB -> ARC : écrire la copie chiffrée
+WEB -> AUD : événement « émission » + ligne registre (chaîne de hachage)
+WEB --> PWA : 201 + identifiant d'émission
+@enduml

@@ -1,0 +1,31 @@
+# CORS des hôtes api et iam pour la PWA (F-M2). Les filtres et filter-ref sont créés par default-host.cli et
+# add-api.cli (copies des scripts fournis) ; ce script ne fait que remplacer leurs valeurs, sans toucher à ces scripts,
+# comme hsts.cli. Idempotent (write-attribute seulement) : appliqué par install-wildfly.sh après add-api.cli, et par
+# deploy.sh à chaque déploiement, pour qu'un serveur déjà installé reçoive aussi ces valeurs.
+#  - Access-Control-Allow-Headers : repr-digest en plus (empreinte SHA-256 de l'upload DICOM, RFC 9530).
+#  - Access-Control-Expose-Headers : retry-after, x-correlation-id et www-authenticate en plus (délai, corrélation,
+#    ré-authentification exigée).
+#  - Origine acceptée sur api et iam : https://www.<domaine> seulement, par égalité exacte (comme
+#    medimage.iam.allowed-origins pour la PWA), au lieu du motif de domaine des scripts fournis (tout sous-domaine,
+#    points non échappés : voir MODIFICATIONS.md, constat 1). Une autre origine ne reçoit aucun en-tête CORS.
+# Les hôtes www et admin gardent le motif des scripts fournis (requêtes de même origine).
+set apiOrigin=`:resolve-expression(expression="equals(%{i,Origin},'https://www.${api.domains}')")`
+set apiPredicate=\"$apiOrigin\"
+set iamOrigin=`:resolve-expression(expression="equals(%{i,Origin},'https://www.${iam.api.domains}')")`
+set iamPredicate=\"$iamOrigin\"
+/subsystem=undertow/configuration=filter/response-header="Access-Control-Allow-Headers":write-attribute(name=header-value,value="accept, authorization, content-type, x-requested-with, if-match, if-none-match, repr-digest")
+/subsystem=undertow/configuration=filter/response-header="Access-Control-Expose-Headers":write-attribute(name=header-value,value="strict-transport-security, content-security-policy, content-type, content-encoding, date, location, last-modified, etag, link, retry-after, x-correlation-id, www-authenticate")
+/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Access-Control-Allow-Origin":write-attribute(name=predicate,value=$apiPredicate)
+/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Vary-Origin":write-attribute(name=predicate,value=$apiPredicate)
+/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Access-Control-Allow-Methods":write-attribute(name=predicate,value=$apiPredicate)
+/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Access-Control-Allow-Headers":write-attribute(name=predicate,value=$apiPredicate)
+/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Access-Control-Expose-Headers":write-attribute(name=predicate,value=$apiPredicate)
+/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Access-Control-Allow-Credentials":write-attribute(name=predicate,value=$apiPredicate)
+/subsystem=undertow/server=default-server/host=${api.name}-host/filter-ref="Access-Control-Max-Age":write-attribute(name=predicate,value=$apiPredicate)
+/subsystem=undertow/server=default-server/host=${iam.api.name}-host/filter-ref="Access-Control-Allow-Origin":write-attribute(name=predicate,value=$iamPredicate)
+/subsystem=undertow/server=default-server/host=${iam.api.name}-host/filter-ref="Vary-Origin":write-attribute(name=predicate,value=$iamPredicate)
+/subsystem=undertow/server=default-server/host=${iam.api.name}-host/filter-ref="Access-Control-Allow-Methods":write-attribute(name=predicate,value=$iamPredicate)
+/subsystem=undertow/server=default-server/host=${iam.api.name}-host/filter-ref="Access-Control-Allow-Headers":write-attribute(name=predicate,value=$iamPredicate)
+/subsystem=undertow/server=default-server/host=${iam.api.name}-host/filter-ref="Access-Control-Expose-Headers":write-attribute(name=predicate,value=$iamPredicate)
+/subsystem=undertow/server=default-server/host=${iam.api.name}-host/filter-ref="Access-Control-Allow-Credentials":write-attribute(name=predicate,value=$iamPredicate)
+/subsystem=undertow/server=default-server/host=${iam.api.name}-host/filter-ref="Access-Control-Max-Age":write-attribute(name=predicate,value=$iamPredicate)

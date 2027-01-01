@@ -1,0 +1,34 @@
+' Source : dossier de spécification v2.6 (docs/MedImage-Trust_v2.6_complet.pdf),
+'          Partie D, annexe E, figure E.2, page 70.
+' Séquence : vérification de la ROI et de la provenance (CU06).
+' Retranscription de la figure ; écarts avec le code : docs/uml/README.md.
+@startuml annexe-e2-sequence-verification
+skinparam shadowing false
+
+title Séquence — vérification de la ROI et de la provenance (CU06)
+
+actor "Spécialiste" as SPE
+participant "PWA" as PWA
+participant "web (REST)" as WEB
+participant "dicom" as DCM
+participant "embedding" as EMB
+participant "crypto" as CRY
+participant "registre clés\n(PG)" as REG
+participant "audit" as AUD
+
+SPE -> PWA : soumettre l'image reçue
+PWA -> WEB : POST /verifications
+WEB -> DCM : contrôle d'entrée (mêmes limites que l'import)
+WEB -> EMB : recalculer RONI (bits de poids fort), lire partition W
+WEB -> CRY : décoder la charge utile W (kid, émetteur, digests)
+WEB -> REG : PK_I valide à la date d'émission ?
+REG --> WEB : clé, statut
+WEB -> CRY : vérifier la signature Ed25519
+WEB -> CRY : recalculer digest ROI, masque RONI, digest S
+WEB -> AUD : événement « vérification » (résultat, motif non sensible)
+WEB --> PWA : conforme / non conforme + motif (liste fermée)
+note right
+  Motifs possibles : signature invalide, clé inconnue ou révoquée,
+  ROI modifiée, masque modifié, partition S modifiée, preuve absente.
+end note
+@enduml
