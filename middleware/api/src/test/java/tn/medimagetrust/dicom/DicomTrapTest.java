@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -167,13 +168,16 @@ class DicomTrapTest {
         return t.stream();
     }
 
-    private static byte[] build(Trap trap) {
+    static byte[] build(Trap trap) {
         DicomFixture f = DicomFixture.ct(ROWS, COLS);
         f.str(0x00080080, "LO", "HOPITAL DE TEST");
         trap.setup().accept(f);
         return f.bytes();
     }
 
+    @Tag("O1")
+    @Tag("SEC-D02")
+    @Tag("SEC-F01")
     @ParameterizedTest(name = "{0}")
     @MethodSource("traps")
     void trapIsRejectedWithItsReasonAndAFixedMessage(Trap trap) {
@@ -232,6 +236,7 @@ class DicomTrapTest {
                                 true)))));
     }
 
+    @Tag("SEC-D02")
     @ParameterizedTest(name = "{0}")
     @MethodSource("neutralizedTexts")
     void markupIsAcceptedAndReportedWithoutTheValue(Neutralized n) throws DicomRejectedException {

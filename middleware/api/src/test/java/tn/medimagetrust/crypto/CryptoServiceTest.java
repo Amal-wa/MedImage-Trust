@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.util.Arrays;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class CryptoServiceTest {
@@ -82,6 +83,7 @@ class CryptoServiceTest {
         assertTrue(Ed25519.verify(crypto.publicKey(KID_V1), chargeW, sig));
     }
 
+    @Tag("SEC-D05")
     @Test
     void seulLeKidActifPeutSignerApresRotation() {
         keyProvider.registerNewKek(KID_V2);

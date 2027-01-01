@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class WatermarkMessagesTest {
@@ -28,6 +29,7 @@ class WatermarkMessagesTest {
                 WatermarkFormatException.Code.TYPE_DE_FLUX_INCONNU);
     }
 
+    @Tag("SEC-K03")
     @Test
     void longueurInvalide() {
         verifierSansValeur(assertThrows(WatermarkFormatException.class, () -> WatermarkPayload.fromBytes(new byte[100])),
@@ -38,6 +40,7 @@ class WatermarkMessagesTest {
                 WatermarkFormatException.Code.LONGUEUR_INVALIDE);
     }
 
+    @Tag("SEC-K03")
     @Test
     void versionNonSupportee() {
         byte[] brut = new byte[WatermarkPayload.TOTAL_SIZE];

@@ -23,6 +23,7 @@ class EmbeddingLimitsTest {
                 .reason();
     }
 
+    @Tag("AC01")
     @Test
     @DisplayName("Image géante 20 000 × 20 000 × 16 bits : IMAGE_TOO_LARGE en moins de 2 s, sans allocation")
     void decompressionBombRejectedFast() {

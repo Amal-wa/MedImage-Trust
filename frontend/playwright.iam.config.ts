@@ -14,7 +14,14 @@ export default defineConfig({
   workers: 1,
   // Pas de nouvel essai : les codes TOTP et de secours sont à usage unique, un second passage fausserait les scénarios.
   retries: 0,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never', outputFolder: 'playwright-report-iam' }]] : 'list',
+  // JUnit : jamais publié tel quel ; réduit aux noms et aux résultats (scripts/ci/traceability.py collect).
+  reporter: process.env.CI
+    ? [
+        ['list'],
+        ['html', { open: 'never', outputFolder: 'playwright-report-iam' }],
+        ['junit', { outputFile: 'test-results-junit/playwright-iam.xml' }],
+      ]
+    : 'list',
   timeout: 60_000,
   use: {
     ...devices['Desktop Chrome'],

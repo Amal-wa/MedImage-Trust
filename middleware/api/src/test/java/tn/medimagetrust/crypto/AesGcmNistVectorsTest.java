@@ -10,6 +10,7 @@ import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -59,6 +60,7 @@ class AesGcmNistVectorsTest {
         return out;
     }
 
+    @Tag("SEC-K06")
     @ParameterizedTest(name = "{0}")
     @MethodSource("vecteurs")
     @DisplayName("Chiffrement : chiffré et étiquette identiques au vecteur")

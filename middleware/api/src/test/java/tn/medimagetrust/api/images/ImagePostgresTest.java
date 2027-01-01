@@ -101,6 +101,9 @@ class ImagePostgresTest {
         return PixelImage.fromInts(64, 64, 12, Photometric.MONOCHROME2, new int[64 * 64], false, false);
     }
 
+    @Tag("SEC-M02")
+    @Tag("SEC-P01")
+    @Tag("BF02")
     @Test
     @DisplayName("CU02, CU16 : import, liste, aperçu, masque, validation par le spécialiste, journal, fichier chiffré")
     void importThenValidate() throws Exception {
@@ -148,6 +151,7 @@ class ImagePostgresTest {
                 "ROI_VALIDATED RONI_VALIDATED:" + id + " SUCCESS"), platform.trail(clinician.tid()));
     }
 
+    @Tag("SEC03")
     @Test
     @DisplayName("SEC03 : image d'un autre établissement → 404 partout, identique à une image inexistante, sans effet")
     void otherTenant() throws Exception {
@@ -165,6 +169,8 @@ class ImagePostgresTest {
         assertEquals(List.of(), platform.trail(stranger.tid()));
     }
 
+    @Tag("SEC-M02")
+    @Tag("BF12")
     @Test
     @DisplayName("SEC-M02 : refus motivé → non marquable, compté au journal ; le masque reste consultable")
     void refusal() throws Exception {
@@ -178,6 +184,7 @@ class ImagePostgresTest {
                 + "|| '|' || decided_by FROM roni_decision WHERE image_id = ?", UUID.fromString(id)));
     }
 
+    @Tag("SEC-M04")
     @Test
     @DisplayName("SEC-M04 : annotation, overlay, capacité insuffisante → non marquable ; aperçu interdit si annotation")
     void notMarkable() throws Exception {
@@ -198,6 +205,7 @@ class ImagePostgresTest {
         }
     }
 
+    @Tag("SEC07")
     @Test
     @DisplayName("SEC-D02 : fichiers refusés → 422, un seul événement chacun, alerte A2 au troisième, rien d'enregistré")
     void rejected() throws Exception {

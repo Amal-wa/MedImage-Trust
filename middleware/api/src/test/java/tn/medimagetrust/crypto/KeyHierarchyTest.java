@@ -14,6 +14,7 @@ import java.util.UUID;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /** Un seul secret par établissement : la KEK ; tout le reste en est dérivé (v2.4 §8.2). Kid sur 16 bits. */
@@ -72,6 +73,7 @@ class KeyHierarchyTest {
         assertArrayEquals(Hkdf.derive(kek, new byte[32], expected, 32), KeyDerivation.kF(keys, 0x0203));
     }
 
+    @Tag("SEC-D05")
     @Test
     @DisplayName("Six clés distinctes par établissement (K_tok, K_F, K_store, K_uid, graine SK, graine K_log)")
     void sixClesDistinctes() {

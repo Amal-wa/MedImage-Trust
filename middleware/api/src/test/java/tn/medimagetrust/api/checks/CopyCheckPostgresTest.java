@@ -159,6 +159,7 @@ class CopyCheckPostgresTest {
 
     // ---------------------------------------------------------------------------------------------- vérification
 
+    @Tag("BF06")
     @Test
     @DisplayName("CU06 : copie reçue conforme, pour le destinataire et pour un responsable sécurité ; résultat au demandeur seul")
     void conformant() throws Exception {
@@ -175,6 +176,7 @@ class CopyCheckPostgresTest {
                 "le fichier vérifié n'est pas gardé");
     }
 
+    @Tag("SEC-D03")
     @Test
     @DisplayName("Copie altérée : motif de la zone touchée ; original et copie inconnue : non conforme, sans autre détail")
     void altered() throws Exception {
@@ -210,6 +212,7 @@ class CopyCheckPostgresTest {
         verdict(specialist, forged, "preuve_absente");
     }
 
+    @Tag("SEC-K05")
     @Test
     @DisplayName("Clé révoquée : conforme pour une copie inscrite avant, « clé révoquée » si la révocation est antérieure")
     void revokedKey() throws Exception {
@@ -261,6 +264,8 @@ class CopyCheckPostgresTest {
 
     // ---------------------------------------------------------------------------------------------- extraction du lien
 
+    @Tag("SEC-D01")
+    @Tag("BF05")
     @Test
     @DisplayName("CU05 : clinicien habilité de l'établissement émetteur → référence de dossier de l'image, inscrite au journal")
     void link() throws Exception {
@@ -278,6 +283,7 @@ class CopyCheckPostgresTest {
         assertTrue(trail.stream().noneMatch(e -> e.contains(link.getString("reference"))));
     }
 
+    @Tag("SEC07")
     @Test
     @DisplayName("CUS05 : sans habilitation, sans clé, copie altérée ou sans lien → même 404 ; alerte A3 au troisième refus")
     void noLink() throws Exception {
@@ -305,6 +311,7 @@ class CopyCheckPostgresTest {
         assertEquals(422, http.postFile("/extractions-lien", new byte[] {1, 2, 3}).getStatus());
     }
 
+    @Tag("RM02")
     @Test
     @DisplayName("P5 : copie de recherche, lien extrait seulement si le protocole autorisait le jeton (RM02)")
     void researchLink() throws Exception {
@@ -352,6 +359,8 @@ class CopyCheckPostgresTest {
         assertEquals("incertain".equals(outcome), analysis.containsKey("seuil"));
     }
 
+    @Tag("SEC-D04")
+    @Tag("BF08")
     @Test
     @DisplayName("CU08 : copie d'un destinataire parmi trois, même altérée ou après rotation de la clé → lui seul")
     void leak() throws Exception {
@@ -376,6 +385,7 @@ class CopyCheckPostgresTest {
                 .getStatus(), "rapport lisible par son demandeur seulement");
     }
 
+    @Tag("RM09")
     @Test
     @DisplayName("RM09 : original, ou partition F greffée d'une autre copie → personne ; image jamais émise → impossible")
     void nobodyAccused() throws Exception {

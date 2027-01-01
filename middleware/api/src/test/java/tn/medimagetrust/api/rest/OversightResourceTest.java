@@ -7,6 +7,7 @@ import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -126,6 +127,7 @@ class OversightResourceTest {
                         Requests.LATEST)), reached);
     }
 
+    @Tag("SEC-A08")
     @ParameterizedTest
     @ValueSource(strings = {"", " ", "0", "-1", "+8", "08", "8 ", "1e3", "0x10", "8 OR 1=1", "8;DROP TABLE audit_log",
             "9999999999999999999999", "99999999999999999", "\u0661", "8\n", "null"})
@@ -136,6 +138,7 @@ class OversightResourceTest {
         assertEquals(List.of(), reached);
     }
 
+    @Tag("SEC-A08")
     @ParameterizedTest
     @ValueSource(strings = {"", "x", "a1", "A8", "ALERT_RAISED' OR '1'='1", "2026-12-01", "+10000-01-01T00:00:00Z",
             "1969-12-31T23:59:59Z", "2026-13-01T00:00:00Z", "%", "corr 1", "corr'1"})

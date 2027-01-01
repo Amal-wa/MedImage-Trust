@@ -163,6 +163,7 @@ class UsageLimitsPostgresTest {
         assertEquals(List.of("LIMIT_EXCEEDED:" + account + ".controle=44"), alerts());
     }
 
+    @Tag("SEC-A05")
     @Test
     @DisplayName("Quotas du compte et de l'établissement, en nombre et en volume ; minuit UTC remet à zéro")
     void importQuotas() throws Exception {
@@ -187,6 +188,7 @@ class UsageLimitsPostgresTest {
         assertTrue(at(next).takeImport(tenant, account, 30 * MIB).isEmpty(), "exactement le quota");
     }
 
+    @Tag("SEC-A05")
     @Test
     @DisplayName("Deux imports simultanés pour la dernière place : un seul passe, en nombre comme en volume")
     void simultaneousImports() throws Exception {

@@ -151,6 +151,7 @@ class SignInAlertsPostgresTest {
                 + "ON a.tenant_id = l.tenant_id AND a.seq = l.seq WHERE l.tenant_id = ? AND l.type = 'ALERT_RAISED' ORDER BY l.seq", chain);
     }
 
+    @Tag("SEC07")
     @Test
     @DisplayName("Essais répétés sur un compte : A1 au cinquième, A1B au vingtième, une alerte chacune, compteur à jour")
     void repeatedOnOneAccount() throws Exception {
@@ -352,6 +353,8 @@ class SignInAlertsPostgresTest {
         assertEquals(AlertPolicy.REFUSALS_PER_CHAIN, Long.parseLong(rows(count).getFirst()) - before);
     }
 
+    @Tag("SEC07")
+    @Tag("SEC10")
     @Test
     @DisplayName("Changements de compte : A5 avec l'événement, par iam comme par les outils ; création ordinaire sans alerte")
     void accountChanges() throws Exception {

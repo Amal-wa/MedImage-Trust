@@ -34,6 +34,7 @@ class PartitionsTest {
         assertEquals(all.length, k);
     }
 
+    @Tag("RM03")
     @Test
     @DisplayName("Aucun chevauchement entre W, S et F ; leur union est exactement la RONI")
     void disjointAndComplete() {

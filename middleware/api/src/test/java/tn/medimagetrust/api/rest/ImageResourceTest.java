@@ -2,6 +2,7 @@ package tn.medimagetrust.api.rest;
 
 import org.jboss.resteasy.mock.MockHttpResponse;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -66,6 +67,7 @@ class ImageResourceTest {
     };
     private final ImageCalls http = new ImageCalls(service, new ProcessingQueue(Runnable::run), e -> { }).as(WHO);
 
+    @Tag("SEC-F02")
     @Test
     @DisplayName("Import : empreinte absente ou mal formée 400, taille absente, fausse ou nulle 400, trop grande 413, type 415")
     void importHeaders() {
@@ -95,6 +97,7 @@ class ImageResourceTest {
         assertTrue(reached.isEmpty(), reached.toString());
     }
 
+    @Tag("SEC-F03")
     @Test
     @DisplayName("SEC-F03 : empreinte différente du contenu → 422 générique, inscrite au journal, fichier non lu")
     void digestMismatch() throws Exception {
@@ -125,6 +128,7 @@ class ImageResourceTest {
         assertTrue(reached.isEmpty(), reached.toString());
     }
 
+    @Tag("SEC08")
     @Test
     @DisplayName("SEC08 : trois envois en cours → 503 avec Retry-After, corps jeté sans être gardé")
     void uploadsAreBounded() {

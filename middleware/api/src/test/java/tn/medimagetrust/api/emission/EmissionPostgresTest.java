@@ -155,6 +155,8 @@ class EmissionPostgresTest {
 
     // ---------------------------------------------------------------------------------------------- copie marquée
 
+    @Tag("SEC-F05")
+    @Tag("BF03")
     @Test
     @DisplayName("CU03, CU15 : copie marquée, re-chiffrée pour le destinataire, vérifiable par lui, jamais l'original")
     void markedCopy() throws Exception {
@@ -219,6 +221,7 @@ class EmissionPostgresTest {
                 "COPY_VIEWED COPY_PREVIEW:" + id + " SUCCESS"), platform.trail(specialist.tid()));
     }
 
+    @Tag("BF11")
     @Test
     @DisplayName("SEC03 : un autre compte, même du même établissement, voit le 404 d'une copie ou d'une émission inexistante")
     void otherAccounts() throws Exception {
@@ -261,6 +264,7 @@ class EmissionPostgresTest {
         assertEquals(404, http.emit(demand(image, recipient, false)).getStatus());
     }
 
+    @Tag("SEC-M02")
     @Test
     @DisplayName("Demande mal formée : 400 ; RONI pas encore validée : 409 ; rien n'est créé")
     void badDemands() throws Exception {
@@ -302,6 +306,7 @@ class EmissionPostgresTest {
 
     // ---------------------------------------------------------------------------------------------- mode dégradé
 
+    @Tag("SEC-D08")
     @Test
     @DisplayName("SEC-D08 : copie non marquée seulement avec accord explicite et politique active ; alerte, et A4 à la quatrième")
     void degraded() throws Exception {
@@ -339,6 +344,8 @@ class EmissionPostgresTest {
         assertEquals("ALERT_RAISED A4:" + clinician.sub() + " SUCCESS", platform.trail(clinician.tid()).getLast());
     }
 
+    @Tag("SEC07")
+    @Tag("SEC-D08")
     @Test
     @DisplayName("A4 : trois copies non marquées, redémarrage d'api, la quatrième en 24 h lève l'alerte ; la suivante la compte")
     void degradedAlertSurvivesRestart() throws Exception {
@@ -568,6 +575,7 @@ class EmissionPostgresTest {
                 platform.trail(specialist.tid()), "la fermeture, et rien sur la copie");
     }
 
+    @Tag("SEC05")
     @Test
     @DisplayName("SEC05 : original altéré → émission annulée, alerte A6")
     void alteredOriginal() throws Exception {

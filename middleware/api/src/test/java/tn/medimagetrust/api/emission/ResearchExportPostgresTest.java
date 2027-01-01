@@ -123,6 +123,8 @@ class ResearchExportPostgresTest {
         return r.getOutput();
     }
 
+    @org.junit.jupiter.api.Tag("SEC-D06")
+    @org.junit.jupiter.api.Tag("BF04")
     @Test
     @DisplayName("CU04, P2 : copie marquée « recherche », sans identifiant, jeton S selon le protocole, attestation au registre")
     void export() throws Exception {
@@ -201,6 +203,8 @@ class ResearchExportPostgresTest {
         assertEquals(404, export(demand(image, laboratory, protocol)).getStatus());
     }
 
+    @org.junit.jupiter.api.Tag("SEC-D08")
+    @org.junit.jupiter.api.Tag("SEC-M05")
     @Test
     @DisplayName("SEC-M05 : sans attestation, 422 ; demande mal formée, 400 ; image non marquable, 409 même en mode dégradé")
     void attestationAndState() throws Exception {

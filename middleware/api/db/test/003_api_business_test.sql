@@ -1,3 +1,4 @@
+-- Exigence SEC06 : registre des émissions en ajout seul (tests/traceability.csv).
 -- Tests de V7__api_core.sql et V8__api_emission_exchange.sql, après V1 à V6. Base JETABLE, superutilisateur ; lancé par
 -- db/test/run.sh. Aucune donnée réelle : UUID et empreintes calculés ici.
 \set ON_ERROR_STOP on

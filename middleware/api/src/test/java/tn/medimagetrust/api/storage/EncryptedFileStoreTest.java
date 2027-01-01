@@ -3,6 +3,7 @@ package tn.medimagetrust.api.storage;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tn.medimagetrust.crypto.CryptoService;
@@ -71,6 +72,7 @@ class EncryptedFileStoreTest {
         }
     }
 
+    @Tag("SEC04")
     @Test
     @DisplayName("Écrit, relu à l'identique par une autre instance ; ni contenu, ni nom d'origine sur le disque")
     void roundTrip() throws IOException {

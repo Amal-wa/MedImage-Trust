@@ -171,6 +171,7 @@ class OversightPostgresTest {
                 search(JournalSearch.START, 100, EventType.ACCESS_DENIED, null, null)).rows());
     }
 
+    @Tag("BF10")
     @Test
     @DisplayName("Alertes : règle avec précision, acteur de l'événement déclencheur de la même requête")
     void alerts() {
@@ -193,6 +194,7 @@ class OversightPostgresTest {
 
     // ------------------------------------------------------------------------------------------- vérification, ancrage
 
+    @Tag("SEC09")
     @Test
     @DisplayName("Contrôle quotidien : chaîne vérifiée puis ancrée sur deux volumes, une seule fois par jour")
     void dailyAnchor() throws Exception {
@@ -224,6 +226,8 @@ class OversightPostgresTest {
         assertTrue(journal.verify(tenant, "u-1").ok());
     }
 
+    @Tag("SEC07")
+    @Tag("SEC09")
     @Test
     @DisplayName("Entrée modifiée en base : anomalie, alerte A7, et la chaîne falsifiée n'est jamais ancrée")
     void tamperedChain() throws Exception {
@@ -240,6 +244,7 @@ class OversightPostgresTest {
         assertTrue(journal.verify(stranger.tid(), "u-2").ok(), "les autres chaînes ne sont pas touchées");
     }
 
+    @Tag("SEC09")
     @Test
     @DisplayName("Fin du journal effacée en base, ou ancrages effacés des deux volumes : révélés")
     void truncatedChainOrErasedAnchors() throws Exception {
@@ -438,6 +443,8 @@ class OversightPostgresTest {
 
     // ------------------------------------------------------------------------------------------- originaux
 
+    @Tag("SEC05")
+    @Tag("SEC07")
     @Test
     @DisplayName("Originaux relus chaque jour ; fichier altéré ou perdu : inscrit au journal, alerte A6")
     void originals() throws Exception {
@@ -470,6 +477,7 @@ class OversightPostgresTest {
 
     // ------------------------------------------------------------------------------------------- réglages
 
+    @Tag("BF09")
     @Test
     @DisplayName("Réglage changé : relu en base, inscrit avec l'alerte A5 ; même valeur : rien ; autre établissement intact")
     void policy() {
@@ -492,6 +500,7 @@ class OversightPostgresTest {
 
     // ------------------------------------------------------------------------------------------- clés
 
+    @Tag("SEC-D05")
     @Test
     @DisplayName("Rotation : nouveau kid actif, clés publiques justes, ancien kid gardé ; ancien ancrage toujours valide")
     void rotation() {
@@ -516,6 +525,7 @@ class OversightPostgresTest {
         assertEquals(2, at(Duration.ofDays(1)).verify(officer.tid(), "u-1").anchorsChecked());
     }
 
+    @Tag("SEC-K05")
     @Test
     @DisplayName("Révocation : import refusé jusqu'à une nouvelle clé ; kid d'un autre établissement inconnu ; limite par jour")
     void revocation() throws Exception {

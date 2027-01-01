@@ -20,6 +20,8 @@ class InvariantPropertyTest {
     private static final long TEST_SEED_PROPERTY = 0x50524F50L;
     private static final int IMAGES = 200;
 
+    @Tag("RM03")
+    @Tag("F05")
     @Test
     @DisplayName("ROI intacte, écart F ≤ 12, écart S/W ≤ 1, blocs F non utilisés intacts, PSNR ≥ 40 dB, masque stable")
     void invariantsHoldOnRandomImages() {

@@ -12,6 +12,7 @@ flowchart LR
         cache --> bases["iam (PostgreSQL)<br/>journal d'audit"]
         cache --> bench["bout en bout<br/>mise à jour de WildFly<br/>mots de passe de la base"]
         build --> marques["robustesse<br/>corpus réel<br/>SBOM"]
+        marques --> objectifs["objectifs O1 à O6<br/>images réelles"] --> trace["traçabilité"]
         autres["PWA, CodeQL, gitleaks<br/>dépendances, ShellCheck, actionlint<br/>migrations, Hibernate, scripts fournis<br/>liens internes"]
     end
     pr -- "branche du dépôt seulement" --> dev
@@ -42,6 +43,8 @@ flowchart LR
 | Hibernate ORM du build (`hibernate-core` « provided », `hibernate-processor`) égal à celui que WildFly charge à l'exécution (module `org.hibernate`) ; Dependabot ignore `org.hibernate.orm` | `hibernate-wildfly` (« Hibernate aligné sur WildFly ») : `scripts/ci/check-hibernate-wildfly.sh` sur l'archive épinglée (cache, somme SHA-256 vérifiée) ; `deploy-dev` : le même script sur l'installation réelle, après `install-wildfly.sh dev` | oui |
 | Banc de robustesse (SEC-D04) : JPEG Q75 en 8 et 12 bits, redimensionnement 75 %, attribution, PSNR, faux positifs | `attack-bench` (`AttackBench`, artefact `banc-attaques`, rapport dans le résumé) | oui : vrai destinataire accusé dans toutes les copies de chaque scénario, faux positifs ≤ 1 %, PSNR ≥ 40 dB ; bits F < 95 % : avertissement seulement |
 | Corpus réel (docs/CORPUS.md) : lecture sûre, marquage, copie relue, aucun `.dcm` dans le dépôt | `corpus` : `scripts/corpus/fetch-corpus.sh` (API publique TCIA, SHA-256 vérifiées à chaque passage, cache compris ; testé sans réseau par `scripts/ci/fetch-corpus-test.sh`), puis tests `-Dgroups=corpus` ; banc « Corpus réel » en fin de job, artefact `corpus-reel` | oui : téléchargement, tests, critères 1 à 6 du banc |
+| Objectifs O1 à O6 du dossier, effectifs exacts ; parcours des 26 images réelles par les ressources d'api | `objectifs` : groupe `objectifs`, [banc des objectifs](#banc-des-objectifs), chiffres dans le résumé | oui |
+| Traçabilité (O7) : chaque exigence du dossier a un test qui a tourné et réussi, un écart documenté ou un lot prévu | `tracabilite` : `scripts/ci/traceability.py`, [traçabilité](#traçabilité) | oui |
 | Schéma PostgreSQL du journal d'audit (SEC09) : ajout seul, garde-fou `DELETE`, droits, vecteurs de hash communs avec `AuditChain.java` | `audit-schema` : service `postgres:18`, `middleware/api/db/test/run.sh` | oui (le job échoue) |
 | Fournisseur d'identité iam (SEC01, SEC02) : schéma (droits de iam_app, iam_admin et revocation_reader, CHECK, purge, unicité du login), puis dépôts Jakarta Data réels (compteurs de ralentissement partagés, anti-rejeu TOTP, usage unique des codes et jetons de rafraîchissement par la liste de révocation, révocation des familles, purge, interchangeabilité de deux instances d'iam, liste de révocation de core, audit chaîné) | `iam-postgres` (« iam (PostgreSQL) ») : service `postgres:18` et `middleware/iam/db/test/run.sh` (schéma appliqué par l'outil de migration `db-migrate.jar`), puis l'outil sur une base vide (`scripts/ci/flyway-empty-db.sh` : `validate`, `migrate`, second `migrate` sans effet, `info`, `clean` refusé), la fenêtre de migration (`scripts/ci/db-window-test.sh` : propriétaire sans connexion ni appartenance au repos, fenêtre refermée après une migration en échec ou interrompue), puis `mvn -pl api,iam -am test -Dgroups=postgres` (iam ; api : `ApiPostgresTest`, `ApiAdminPostgresTest` ; Testcontainers, conteneur `postgres:18`, schéma appliqué par l'API Flyway avec le propriétaire des migrations ; droits des comptes : aucun DDL, RLS non désactivable, aucun `BYPASSRLS`) ; un test sauté fait échouer le job | oui |
 | Connexion de bout en bout PWA ↔ vrai iam : contrat de `POST /oauth/authorize` (champs, formats, compte en attente), première connexion par TOTP (`totp_confirmed` passe à vrai), TOTP rejoué refusé, code de secours refusé sur un compte en attente puis à usage unique, même message pour mot de passe faux, TOTP faux, tenant faux et identifiant inconnu, déconnexion (famille révoquée : l'ancien cookie remis ne rétablit pas la session) | `e2e-iam` (« iam de bout en bout (WildFly, PostgreSQL, Playwright) ») : `scripts/ci/e2e-iam/run.sh all` (Docker compose : `postgres:18`, `quay.io/wildfly/wildfly:42.0.0.Final-jdk25` et `ubuntu:24.04` épinglés par empreinte ; WildFly configuré par `scripts/lib/common.sh` en dev ; migrations par `db-migrate.jar` ; comptes créés par `CreateAccount` ; KEK créée, exportée et restaurée par `ApiAdmin`, tas et répertoire de données d'api contrôlés ; secrets dans `$RUNNER_TEMP`, jamais en artefact), projet Playwright `frontend/playwright.iam.config.ts` ; le contrat lui-même (`frontend/contract/iam-authorize.json`) est joué contre iam dans `build` (`IamAuthorizeContractTest`) et contre le mock dans `frontend` (`iam-contract.test.ts`) | oui |
@@ -101,6 +104,8 @@ Le ruleset `protection-main` bloque la fusion tant que ces contrôles ne sont pa
 | `migrations immuables` | `migrations-immuables` |
 | `actionlint` | `actionlint` |
 | `schéma du journal d'audit (PostgreSQL 18)` | `audit-schema` |
+| `objectifs (O1 à O6, images réelles)` | `objectifs` |
+| `traçabilité` | `tracabilite` |
 
 ## Liens de la documentation
 
@@ -239,6 +244,63 @@ Le job `corpus` refait ce banc sur les [images publiques](CORPUS.md), avec 5 cop
 6. au moins une série marquable en scanner et en IRM.
 
 La mammographie du corpus n'est pas marquable : elle utilise vraiment ses 16 bits ([embedding](../middleware/api/docs/embedding.md)).
+
+## Banc des objectifs
+
+Groupe de tests `objectifs`, graines et clés de test fixes. Le résumé du job donne chaque taux avec son intervalle exact à 95 %.
+
+| Objectif | Ce qui est joué | Test |
+|---|---|---|
+| O1 | 47 fichiers piégés, 26 images valides, 200 mutations | `ObjectiveFilesTest` |
+| O2 | 100 émissions de la même image, sur PostgreSQL | `ObjectiveOriginalTest` |
+| O3 | 200 copies : écarts de W, de S et de F mesurés à part, PSNR | `ObjectiveMarksTest.gapsByPartition` |
+| O4 | 20 copies d'images réelles, avec la clé, sans elle, avec une autre | `ObjectiveMarksTest.patientLink` |
+| O5 | 50 copies valides, 200 falsifications de 8 types | `ObjectiveMarksTest.signedProof` |
+| O6 | 3 000 collusions simulées par stratégie, 100 collusions de vraies copies | `ObjectiveMarksTest.collusions` |
+
+O3 est contredit : la marque F change plus d'une valeur ([écart](ecarts-specification.md#marques)). Le banc publie l'écart réel et bloque si la
+ROI change, si W ou S dépasse 1, ou si F dépasse sa borne.
+
+`CorpusJourneyTest` fait passer les 26 images du [corpus](CORPUS.md) par l'application : import, aperçu, RONI, émission, réception, vérification, puis un
+pixel modifié. Le tableau du résumé compare chaque image au statut du manifeste. Les ressources REST, PostgreSQL et le chiffrement sont réels ; WildFly et
+le réseau n'y sont pas. Ni pixel, ni aperçu, ni en-tête ne sort du job.
+
+Une image absente ou différente de sa somme SHA-256 fait échouer le banc.
+
+```bash
+MEDIMAGE_CORPUS_DIR=~/medimage-corpus mvn -B -f middleware/pom.xml -pl api -am test "-Dgroups=objectifs" \
+  "-Dsurefire.failIfNoSpecifiedTests=false" "-DforkCount=3"
+```
+
+## Traçabilité
+
+[`tests/traceability.csv`](../tests/traceability.csv) a une ligne par exigence du dossier : critère, tests, état, écart, lot prévu. Les lignes `NF` sont les
+contraintes non fonctionnelles du §9.
+
+| État | Sens |
+|---|---|
+| prouvé | un test cité tourne en CI et réussit |
+| à prouver | la fonction existe, la mesure demandée manque |
+| partiel, absent | une partie ou tout manque |
+| contredit | le code fait autre chose que le dossier |
+
+Le job échoue si :
+
+- une exigence du dossier n'a plus de ligne, ou n'a ni test, ni écart documenté, ni lot prévu ;
+- une exigence qui n'est pas prouvée n'a ni écart dans [Écarts](ecarts-specification.md), ni lot ;
+- un test cité n'existe pas, est désactivé, ou ne porte pas l'identifiant de l'exigence (`@Tag`, titre du test ou du groupe) ;
+- un test cité n'a pas tourné, a été sauté ou a échoué dans ce passage ;
+- le code cite une exigence inconnue.
+
+Un état contredit ou partiel est affiché tel quel dans le résumé. Il ne fait pas échouer le job si son écart est documenté ou son lot prévu.
+
+Chaque job de tests publie seulement le nom et le résultat de ses tests. `scripts/ci/traceability-test.py` éprouve d'abord le contrôle : test supprimé,
+renommé, mis en commentaire, désactivé, sauté.
+
+```bash
+python3 scripts/ci/traceability.py check      # sources seulement
+python3 scripts/ci/traceability-test.py
+```
 
 ## ZAP baseline : règles ignorées
 

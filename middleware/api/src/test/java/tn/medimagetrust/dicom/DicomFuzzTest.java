@@ -11,6 +11,7 @@ import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.embedding.Photometric;
 import tn.medimagetrust.embedding.PixelImage;
@@ -24,7 +25,7 @@ class DicomFuzzTest {
     private static final long TEST_SEED_FUZZ = 0x46555A5AL;
     private static final int MUTATIONS = 200;
 
-    private static byte[] base() {
+    static byte[] base() {
         int[] v = new int[64 * 64];
         for (int i = 0; i < v.length; i++) v[i] = (i * 31) % 4096;
         PixelImage img = PixelImage.fromInts(64, 64, 12, Photometric.MONOCHROME2, v, false, false);
@@ -85,6 +86,7 @@ class DicomFuzzTest {
         return new DicomReader(DicomAuditSink.NONE);
     }
 
+    @Tag("SEC-F04")
     @Test
     void seededMutationsNeverCrashNorOverrun() {
         byte[] base = base();

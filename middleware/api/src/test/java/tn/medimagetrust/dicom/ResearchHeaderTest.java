@@ -137,6 +137,7 @@ class ResearchHeaderTest {
         }
     }
 
+    @org.junit.jupiter.api.Tag("SEC-D06")
     @ParameterizedTest(name = "export {0}")
     @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19})
     @DisplayName("20 exports : tous les attributs parcourus, aucun identifiant, date, texte libre ni attribut privé")
@@ -263,6 +264,7 @@ class ResearchHeaderTest {
         }
     }
 
+    @org.junit.jupiter.api.Tag("SEC-D06")
     @Test
     @DisplayName("Piège : tous les attributs du dictionnaire DICOM remplis d'un nom, d'une date ou d'une séquence, rien ne sort")
     void everyAttributeTrapped() throws Exception {

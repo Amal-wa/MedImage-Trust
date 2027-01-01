@@ -1,3 +1,4 @@
+-- Exigence SEC09 : journal en ajout seul, chaîne recalculée (tests/traceability.csv).
 -- Tests du schéma V1__audit_log.sql. À lancer sur une base JETABLE, en superutilisateur, par
 --   db/test/run.sh   (qui se place dans db/ : le fichier de vecteurs est lu par un chemin relatif)
 -- Chaque cas négatif prouve qu'une attaque est refusée (« test du test ») ; le script

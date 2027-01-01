@@ -87,6 +87,7 @@ class DatabaseRolesTest {
         assertEquals(INSUFFICIENT_PRIVILEGE, e.getSQLState(), sql + " : " + e.getMessage());
     }
 
+    @Tag("SEC-A08")
     @ParameterizedTest(name = "compte {0}")
     @ValueSource(strings = {"iam", "api", "admin"})
     @DisplayName("1. Aucun DDL : CREATE, ALTER, DROP refusés")

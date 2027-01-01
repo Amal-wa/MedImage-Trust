@@ -13,6 +13,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.embedding.Photometric;
 import tn.medimagetrust.embedding.PixelImage;
@@ -173,6 +174,7 @@ class DicomReaderTest {
         assertEquals(Markability.MARKABLE, read(no.bytes()).markability());
     }
 
+    @Tag("SEC-F04")
     @Test
     void blockedStreamTimesOut() {
         byte[] head = DicomFixture.ct(64, 64).bytes();

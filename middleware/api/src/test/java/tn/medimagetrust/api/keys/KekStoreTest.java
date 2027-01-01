@@ -1,6 +1,7 @@
 package tn.medimagetrust.api.keys;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tn.medimagetrust.crypto.AesGcm;
@@ -78,6 +79,7 @@ class KekStoreTest {
         assertTrue(store.kek(8).isEmpty());
     }
 
+    @Tag("SEC-K04")
     @Test
     @DisplayName("Magasin absent, illisible, mot de passe faux ou absent, chemin absent : refus sans détail")
     void failsClosed() throws IOException {

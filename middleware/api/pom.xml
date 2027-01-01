@@ -24,7 +24,7 @@
       (tag « corpus », fichiers hors du dépôt, dossier MEDIMAGE_CORPUS_DIR), et la mesure du coût du vérificateur
       (tag « perf », fantôme de 36 Mpx ; -Dgroups=perf). « postgres » : dépôts sur PostgreSQL (Testcontainers).
     -->
-    <api.excludedGroups>memory,corpus,perf,postgres</api.excludedGroups>
+    <api.excludedGroups>memory,corpus,perf,postgres,objectifs</api.excludedGroups>
   </properties>
 
   <!--
