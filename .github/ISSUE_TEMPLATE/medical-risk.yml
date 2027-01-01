@@ -1,0 +1,84 @@
+# Risque médical (dossier v2.6, annexe F ; règles métier RM01 à RM09, §3.2).
+# Exemples synthétiques uniquement : aucune donnée réelle de patient, aucune image clinique réelle, aucun secret (SEC-P02).
+name: Medical risk
+description: Risque médical — effet possible d'une copie marquée ou d'un traitement sur le diagnostic ou le patient.
+title: "[RM??] "
+labels: ["medical-risk", "security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Décrire le risque sans joindre d'image ni de donnée réelle de patient. Utiliser les images synthétiques
+        ou le corpus public du dépôt (docs/CORPUS.md).
+  - type: textarea
+    id: hazard
+    attributes:
+      label: Situation dangereuse
+      description: "Ce qui peut arriver au diagnostic ou au patient, et dans quel flux (clinique, recherche, vérification)."
+      placeholder: "Le marquage modifie un pixel d'une zone diagnostique non détectée par la proposition de RONI."
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Règle métier
+      description: "RM01 à RM09 (dossier §3.2), ou « aucune » si le risque n'est couvert par aucune règle."
+      placeholder: "RM03"
+    validations:
+      required: true
+  - type: input
+    id: ca
+    attributes:
+      label: Cas d'abus lié
+      description: "CA01 à CA23, si le risque peut être provoqué volontairement."
+      placeholder: "CA17"
+  - type: dropdown
+    id: modality
+    attributes:
+      label: Modalités concernées
+      multiple: true
+      options:
+        - CT
+        - MR
+        - CR
+        - DX
+        - MG
+        - Toutes
+    validations:
+      required: true
+  - type: input
+    id: risk
+    attributes:
+      label: Risque
+      description: "V × I = score (V et I de 1 à 5 ; dossier §5.5)."
+      placeholder: "2 × 5 = 10 (élevé)"
+    validations:
+      required: true
+  - type: textarea
+    id: control
+    attributes:
+      label: Mesure de maîtrise
+      description: "Ce qui empêche ou détecte la situation (refus, contrôle final, statut « non marquable »…)."
+    validations:
+      required: true
+  - type: input
+    id: sec
+    attributes:
+      label: Exigences liées
+      description: "Identifiants présents dans tests/traceability.csv."
+      placeholder: "SEC-M01, O3"
+  - type: textarea
+    id: test
+    attributes:
+      label: Preuve
+      description: "Test ou banc qui montre que la mesure fonctionne (classe#méthode, job de CI, critère du banc)."
+    validations:
+      required: true
+  - type: checkboxes
+    id: done
+    attributes:
+      label: Fait
+      options:
+        - label: Aucune donnée réelle de patient dans l'issue ni dans le test
+        - label: Test ou banc passant en CI
+        - label: tests/traceability.csv à jour

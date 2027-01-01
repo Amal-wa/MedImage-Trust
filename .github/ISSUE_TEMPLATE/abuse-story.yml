@@ -1,0 +1,102 @@
+# Récit d'abus (dossier v2.6, annexe F, pages 71 et 72 ; §5.7).
+# Exemples synthétiques uniquement : aucune donnée réelle de patient, aucun secret (SEC-P02).
+name: Abuse story
+description: Récit d'abus — ce qu'un acteur malveillant veut faire, et le test qui prouve que l'abus échoue.
+title: "[AS??] "
+labels: ["abuse-story", "security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Un récit d'abus par issue. Aucune donnée réelle de patient, aucun secret, aucun extrait de journal de production :
+        exemples synthétiques uniquement.
+  - type: textarea
+    id: story
+    attributes:
+      label: Récit d'abus
+      description: "En tant que <malveillant>, je veux <abus> afin de <but>."
+      placeholder: "En tant qu'utilisateur malveillant, je veux changer l'UUID d'une image dans une requête afin de lire l'image d'un autre établissement."
+    validations:
+      required: true
+  - type: input
+    id: ca
+    attributes:
+      label: Cas d'abus
+      description: "Identifiant CA01 à CA23 (dossier §5.3, annexe B)."
+      placeholder: "CA02"
+    validations:
+      required: true
+  - type: input
+    id: assets
+    attributes:
+      label: Actifs visés
+      description: "A01 à A07 (dossier §2.2)."
+      placeholder: "A01, A02"
+    validations:
+      required: true
+  - type: dropdown
+    id: wasc
+    attributes:
+      label: Classe WASC v2.0
+      description: "Rattachement du dossier §5.4. La classification sert de liste de contrôle de couverture."
+      multiple: true
+      options:
+        - Abuse of Functionality
+        - Application Misconfiguration
+        - Brute Force
+        - Content Spoofing
+        - Cross-Site Scripting
+        - Denial of Service
+        - Improper Filesystem Permissions
+        - Improper Input Handling
+        - Improper Output Handling
+        - Information Leakage
+        - Insufficient Anti-automation
+        - Insufficient Authorization
+        - Insufficient Process Validation
+        - Predictable Resource Location
+        - Autre classe WASC (préciser dans le récit)
+        - Sans équivalent direct
+    validations:
+      required: true
+  - type: input
+    id: risk
+    attributes:
+      label: Risque
+      description: "V × I = score (V et I de 1 à 5 ; dossier §5.5)."
+      placeholder: "3 × 4 = 12 (élevé)"
+    validations:
+      required: true
+  - type: input
+    id: cus
+    attributes:
+      label: CUS qui mitige
+      description: "Cas d'utilisation de sécurité CUS01 à CUS22 (annexe C)."
+      placeholder: "CUS02"
+    validations:
+      required: true
+  - type: input
+    id: sec
+    attributes:
+      label: Exigences liées
+      description: "Identifiants présents dans tests/traceability.csv (SEC, SEC-D, SEC-M, SEC-F, SEC-W, SEC-P, SEC-K, SEC-C, SEC-R, SEC-A)."
+      placeholder: "SEC03"
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: Test T-SEC
+      description: "Comment on prouve que l'abus échoue : test (classe#méthode), données synthétiques, résultat attendu."
+      placeholder: "T-SEC03 : AccessMatrixTest joue chaque rôle sur chaque opération ; une ressource d'un autre établissement rend 404."
+    validations:
+      required: true
+  - type: checkboxes
+    id: done
+    attributes:
+      label: Fait
+      options:
+        - label: Test écrit
+        - label: Test passant en CI
+        - label: Recueil d'exigences à jour
+        - label: tests/traceability.csv à jour
