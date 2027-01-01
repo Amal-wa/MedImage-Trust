@@ -67,6 +67,7 @@ class ExceptionMappersTest {
         }
     }
 
+    @Tag("SEC-A07")
     @Test
     @DisplayName("Throwable portant du SQL : 500 « Erreur interne », corps sans ce texte, cause journalisée avec la corrélation")
     void throwableWithSql() {

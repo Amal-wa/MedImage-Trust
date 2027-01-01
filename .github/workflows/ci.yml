@@ -82,6 +82,15 @@ jobs:
           name: rapports-tests
           path: middleware/*/target/surefire-reports/
           retention-days: 14
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/build.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-build
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
 
   fournis:
     name: scripts de base fournis intacts
@@ -141,7 +150,7 @@ jobs:
       - name: Types
         run: npm run typecheck
       - name: Tests unitaires
-        run: npm test
+        run: npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results-junit/vitest.xml
       - name: Build de production
         run: npm run build
       - name: Build mock (Playwright)
@@ -152,6 +161,17 @@ jobs:
         env:
           CI: 'true'
         run: npx playwright test
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: |
+          python3 ../scripts/ci/traceability.py collect --kind vitest --out "$RUNNER_TEMP/tracabilite/vitest.tsv" test-results-junit/vitest.xml
+          python3 ../scripts/ci/traceability.py collect --kind playwright --out "$RUNNER_TEMP/tracabilite/playwright.tsv" test-results-junit/playwright.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-frontend
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
       - name: Aucun établissement synthétique dans le build de production
         run: |
           if grep -rl -e 'synthétique' -e 'a1111111-1111-4111-8111-11111111111a' dist; then
@@ -462,6 +482,15 @@ jobs:
           print(f'tests PostgreSQL : {runs}, sautés : {skipped}')
           sys.exit(0 if runs > 0 and skipped == 0 else 1)
           EOF
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/postgres.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-postgres
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
 
   e2e-iam:
     # Connexion de bout en bout PWA ↔ vrai iam (scripts/ci/e2e-iam) : PostgreSQL 18, WildFly 42 configuré par les
@@ -505,6 +534,15 @@ jobs:
         env:
           CI: 'true'
         run: bash scripts/ci/e2e-iam/run.sh all
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind playwright --out "$RUNNER_TEMP/tracabilite/iam.tsv" frontend/test-results-junit/playwright-iam.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-iam
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
 
   update-wildfly:
     # scripts/update-wildfly.sh prod, sans réseau, avec le vrai WildFly du banc (image épinglée) : aucun réglage propre au
@@ -637,6 +675,15 @@ jobs:
           key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Tests du corpus (tag corpus)
         run: mvn -B -o -f middleware/pom.xml -pl api -am verify -Dgroups=corpus
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/corpus.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-corpus
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
       - name: Banc, section « Corpus réel » (critères 1 à 6 bloquants)
         # Échec si un des six critères n'est pas tenu, le sixième (une série marquable en CT et en MR) compris : une ligne
         # ::error:: nomme le critère (« Corpus réel, critère N (…) »). Mammographie non marquable : ::warning:: seulement.
@@ -672,3 +719,78 @@ jobs:
             middleware/api/target/corpus/
             middleware/api/target/bench/
           if-no-files-found: warn
+
+  objectifs:
+    # Banc des objectifs O1 à O6 du dossier (effectifs exacts, graines fixes, incertitude à 95 %) et parcours des images
+    # réelles du corpus par les ressources d'api, avec PostgreSQL (Testcontainers) et les fichiers chiffrés. Bloquant. O3 est
+    # contredit : ses écarts réels sont publiés, et ses bornes documentées bloquent. O7 : job tracabilite.
+    # Après corpus : son cache est complet, TCIA n'est interrogé que s'il a été effacé.
+    name: objectifs (O1 à O6, images réelles)
+    needs: corpus
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          show-download-progress: true
+      - uses: ./.github/actions/maven-cache
+      - name: Dossier du corpus, hors du dépôt
+        run: echo "MEDIMAGE_CORPUS_DIR=$RUNNER_TEMP/medimage-corpus" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/medimage-corpus
+          key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            corpus-${{ hashFiles('docs/CORPUS.md') }}
+            corpus-
+      - name: Vérification des SHA-256 du corpus
+        run: bash scripts/corpus/fetch-corpus.sh
+      - name: Banc des objectifs (groupe objectifs, trois processus)
+        run: mvn -B -o -f middleware/pom.xml -pl api -am test -Dgroups=objectifs -Dsurefire.failIfNoSpecifiedTests=false -DforkCount=3
+      - name: Chiffres et incertitude dans le résumé
+        if: always()
+        # Des nombres et des noms du manifeste ; les fichiers et les copies restent dans des dossiers temporaires.
+        run: |
+          {
+            echo '## Objectifs du dossier'
+            echo
+            echo 'Entre crochets : intervalle exact (Clopper et Pearson) à 95 %.'
+            echo
+            cat middleware/api/target/objectifs/*.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
+        if: always()
+        run: python3 scripts/ci/traceability.py collect --kind java --out "$RUNNER_TEMP/tracabilite/objectifs.tsv" 'middleware/*/target/surefire-reports/TEST-*.xml'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tracabilite-objectifs
+          path: ${{ runner.temp }}/tracabilite/
+          retention-days: 7
+
+  tracabilite:
+    # tests/traceability.csv : chaque exigence a un test qui existe, porte son identifiant, a tourné et réussi dans ce passage,
+    # ou un écart documenté, ou un lot prévu. Le contrôle est lui-même éprouvé d'abord (test supprimé, renommé, ignoré).
+    # Tourne aussi quand un autre job échoue : la liste des exigences sans preuve est alors dans le résumé.
+    name: traçabilité
+    if: ${{ !cancelled() }}
+    needs: [build, frontend, iam-postgres, e2e-iam, corpus, attack-bench, objectifs, audit-schema, gitleaks, codeql, dependency-review, sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Essai du contrôle (test cité supprimé, renommé ou ignoré)
+        run: python3 scripts/ci/traceability-test.py
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tracabilite-*
+          path: ${{ runner.temp }}/tracabilite
+      - name: Exigences, tests, résultats de ce passage
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/traceability.py check --results "$RUNNER_TEMP/tracabilite"

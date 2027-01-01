@@ -16,6 +16,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -87,6 +88,7 @@ class TokenSTest {
         assertRefused(() -> crypto.openTokenS(KID, 0x102, emission, ISSUER, sealed));
     }
 
+    @Tag("SEC-K06")
     @Test
     @DisplayName("Refus si un octet du nonce, du chiffré ou de l'étiquette est modifié")
     void refusSiOctetModifie() {
@@ -162,6 +164,7 @@ class TokenSTest {
                 AesGcm.decrypt(kS, sealed, CryptoService.tokenAad(KID, VERSION, emission, ISSUER)));
     }
 
+    @Tag("SEC-K02")
     @Test
     @DisplayName("Critère d'acceptation : 100 000 chiffrements, 0 nonce en double")
     void centMilleNoncesSansDoublon() {

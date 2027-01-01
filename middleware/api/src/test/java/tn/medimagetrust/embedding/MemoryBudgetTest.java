@@ -56,6 +56,7 @@ class MemoryBudgetTest {
                 step, live / MIB, peak / MIB, nanos / 1e6));
     }
 
+    @Tag("SEC-F02")
     @Test
     @DisplayName("6 000 × 6 000, 16 bits, fond bruité : open, F (128 blocs), S, W, finish, sans OutOfMemoryError")
     void fullSessionOn36Megapixels() {

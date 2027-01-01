@@ -48,6 +48,7 @@ class FailClosedTest {
         return (p.blockTop(block) + dr) * p.cols() + p.blockLeft(block) + dc;
     }
 
+    @Tag("F05")
     @Test
     @DisplayName("Mutation : un pixel de la ROI écrit par erreur → FINAL_CHECK_FAILED / ROI_MODIFIED")
     void roiWriteIsDetected() {

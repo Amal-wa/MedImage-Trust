@@ -10,7 +10,10 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  // JUnit : réduit ensuite aux noms et aux résultats pour le contrôle de traçabilité (scripts/ci/traceability.py).
+  reporter: process.env.CI
+    ? [['list'], ['html', { open: 'never' }], ['junit', { outputFile: 'test-results-junit/playwright.xml' }]]
+    : 'list',
   timeout: 60_000,
   // PW_CHANNEL (facultatif) : navigateur installé sur le poste (chrome, msedge) au lieu du Chromium de Playwright.
   use: {

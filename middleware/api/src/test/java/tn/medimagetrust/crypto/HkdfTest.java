@@ -6,11 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.util.Arrays;
 import java.util.HexFormat;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class HkdfTest {
 
     // Vecteur officiel RFC 5869 - Appendix A.1 (Test Case 1)
+    @Tag("SEC-K01")
+    @Tag("SEC-K06")
     @Test
     void vecteurOfficielRfc5869Cas1() {
         HexFormat hex = HexFormat.of();

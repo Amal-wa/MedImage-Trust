@@ -223,6 +223,7 @@ class ApiAdminPostgresTest {
         assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> other.kek(-1)).getMessage());
     }
 
+    @Tag("SEC-R03")
     @Test
     @DisplayName("Restauration : serveur perdu, magasin neuf, KEK rendues par l'export, ancien fichier de nouveau lisible")
     void exportAndRestore() throws Exception {

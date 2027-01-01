@@ -101,6 +101,7 @@ class DicomWriterTest {
     }
 
     /** SEC-M06 : image dérivée, source désignée par sa classe et son identifiant ; ce que la source disait d'elle-même est gardé. */
+    @org.junit.jupiter.api.Tag("SEC-M06")
     @Test
     void clinicalCopyNamesItsSource() throws Exception {
         DicomFixture f = DicomFixture.of(phantom(12, 200, 40, 2000, 200), 16, 0);
@@ -175,6 +176,7 @@ class DicomWriterTest {
 
     // ---------------------------------------------------------------------------------------------- SEC-D07
 
+    @org.junit.jupiter.api.Tag("SEC-D07")
     @Test
     void copyIsRebuiltWithoutPrivateElementsNorTrailingBytes() throws Exception {
         PixelImage img = phantom(12, 200, 40, 2000, 200);

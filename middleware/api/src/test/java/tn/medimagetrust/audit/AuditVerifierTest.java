@@ -11,6 +11,7 @@ import static tn.medimagetrust.audit.TestSupport.fill;
 import java.time.Duration;
 import java.time.LocalDate;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.audit.TestSupport.TamperableStore;
 import tn.medimagetrust.audit.TestSupport.TestClock;
@@ -283,6 +284,7 @@ class AuditVerifierTest {
         assertEquals(1, sink.alerts(AlertRule.VERIFICATION_STALE).size());
     }
 
+    @Tag("SEC-R04")
     @Test
     void pasDAlerteDansLes26HEtAlerteAuDela() {
         fill(log, 3);

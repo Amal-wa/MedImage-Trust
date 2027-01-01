@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { dicom, login, logout, nav } from './fixtures'
 
 /** P1 : transmission clinique (CU01, CU02, CU16, CU03, CU11, CU15, CU06). */
-test('P1 transmission clinique : import, RONI, émission, consultation, téléchargement, vérification', async ({ page }) => {
+test('P1 transmission clinique : import, RONI, émission, consultation, téléchargement, vérification', { tag: '@NF03' }, async ({ page }) => {
   await login(page, 'clinicien')
   await nav(page, 'Import')
   await page.getByLabel('Fichier DICOM à importer').setInputFiles(dicom())

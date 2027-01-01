@@ -1,5 +1,6 @@
 package tn.medimagetrust.fingerprint;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -31,6 +32,7 @@ class ColluderAnalyzerTest {
         assertEquals("recipient-17", report.accused().get(0).recipientId());
     }
 
+    @Tag("RM09")
     @Test
     void unrelatedImageAccusesNobody() {
         InMemoryFBlockChannel noise = new InMemoryFBlockChannel(CLASS, 123); // jamais marquée

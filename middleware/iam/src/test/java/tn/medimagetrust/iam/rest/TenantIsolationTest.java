@@ -271,6 +271,7 @@ class TenantIsolationTest {
         assertNotEquals(a.sub(), b.sub());
     }
 
+    @Tag("SEC03")
     @Test
     @DisplayName("Jeton du tenant A sur une ressource du tenant B : 404 uniforme ; sur A : accès")
     void crossTenantResource404() {

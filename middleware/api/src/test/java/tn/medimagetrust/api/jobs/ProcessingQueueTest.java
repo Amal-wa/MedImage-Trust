@@ -2,6 +2,7 @@ package tn.medimagetrust.api.jobs;
 
 import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.ArrayBlockingQueue;
@@ -55,6 +56,7 @@ class ProcessingQueueTest {
         assertBusy(assertThrows(ServiceUnavailableException.class, () -> new ProcessingQueue(pool).submit(() -> { })));
     }
 
+    @Tag("SEC08")
     @Test
     @DisplayName("Émissions : deux calculs à la fois ; copies envoyées : deux à la fois, la troisième est refusée")
     void computationsAndDownloads() throws Exception {

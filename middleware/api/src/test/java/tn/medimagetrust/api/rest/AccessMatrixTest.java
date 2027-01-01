@@ -148,6 +148,7 @@ class AccessMatrixTest {
         assertEquals(contract, matrix);
     }
 
+    @Tag("SEC10")
     @Test
     @DisplayName("Chaque rôle sur chaque opération : admis → 2xx ; sinon 404 uniforme et ACCESS_DENIED")
     void everyRoleOnEveryOperation() throws IOException {

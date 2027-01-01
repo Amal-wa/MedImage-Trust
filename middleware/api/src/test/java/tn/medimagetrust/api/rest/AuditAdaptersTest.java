@@ -146,6 +146,7 @@ class AuditAdaptersTest {
             EventType.ACCESS_DENIED, EnumSet.of(AuditEventType.ACCESS_DENIED, AuditEventType.AUTH_TOKEN_REJECTED,
                     AuditEventType.REAUTH_REQUIRED));
 
+    @Tag("SEC01")
     @Test
     @DisplayName("Chaque type commun a son image attendue : TOKEN_REVOKED → LOGOUT, DOWNLOAD → COPY_DOWNLOADED, etc.")
     void everyTypeMapsToItsExpectedChainType() {

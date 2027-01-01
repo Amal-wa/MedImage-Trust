@@ -6,6 +6,7 @@
 |---|---|
 | Que fait le projet ? | [README](../README.md) |
 | Qu'est-ce qui est fait, partiel, absent ? | [État d'avancement](etat-avancement.md) |
+| Quel test prouve quelle exigence ? | [Traçabilité](ci-cd.md#traçabilité) |
 | Qu'est-ce qui diffère de la spécification, et pourquoi ? | [Écarts avec la spécification](ecarts-specification.md) |
 | Que demandait la spécification ? | [Dossier v2.6 (PDF)](MedImage-Trust_v2.6_complet.pdf) |
 

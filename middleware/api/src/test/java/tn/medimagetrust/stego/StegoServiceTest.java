@@ -16,6 +16,7 @@ import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.crypto.InMemoryKeyProvider;
@@ -143,6 +144,7 @@ class StegoServiceTest {
                 StegoService.TOKEN_S_VERSION));
     }
 
+    @Tag("SEC-D01")
     @Test
     void tokenTransplantedOnAnotherImageFails() {
         Emission a = emit(TEST_SEED_STEGO + 200, stego, null);
@@ -171,6 +173,7 @@ class StegoServiceTest {
         }
     }
 
+    @Tag("SEC-D01")
     @Test
     void referenceNeverAppearsInClear() throws StegoException {
         PrintStream out = System.out;

@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.crypto.Ed25519;
@@ -35,6 +36,7 @@ class WatermarkSignedMessageTest {
         return msg;
     }
 
+    @Tag("SEC-K03")
     @Test
     @DisplayName("La signature de W se vérifie par Ed25519 sur exactement \"MIT-W-v1\" ‖ 0x00 ‖ en-tête(144)")
     void signatureCoversDomainLabelOnceThenHeader() {

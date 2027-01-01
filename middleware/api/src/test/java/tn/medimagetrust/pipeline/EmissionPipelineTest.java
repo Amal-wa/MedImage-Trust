@@ -341,6 +341,7 @@ class EmissionPipelineTest {
     }
 
     /** Deux destinataires de la même image : chaque copie est attribuée à son destinataire, jamais à l'autre. */
+    @Tag("BF07")
     @Test
     void deuxDestinatairesDeLaMemeImageSansConfusion() throws Exception {
         EmissionChain chaine = chaine();

@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.Arrays;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -53,6 +54,7 @@ class AnchorTest {
         assertThrows(IllegalArgumentException.class, () -> Anchor.decode(null));
     }
 
+    @Tag("SEC-K03")
     @Test
     void versionInconnueEtEtiquetteCroiseeRejetees() {
         byte[] raw = sample().encode();

@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.api.data.ImageRow;
 import tn.medimagetrust.api.storage.EncryptedFileStore;
@@ -130,6 +131,7 @@ class CopyMakerTest {
         assertThrows(CopyMaker.ControlException.class, this::marked);
     }
 
+    @Tag("SEC-M03")
     @Test
     @DisplayName("SEC-M03 : preuve invalide à la relecture (clé révoquée ou inconnue au registre) → aucune copie")
     void proofRefused() {

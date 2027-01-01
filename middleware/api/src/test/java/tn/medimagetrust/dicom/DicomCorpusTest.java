@@ -78,6 +78,8 @@ class DicomCorpusTest {
         }
     }
 
+    @org.junit.jupiter.api.Tag("SEC-D02")
+    @org.junit.jupiter.api.Tag("SEC-D07")
     @TestFactory
     Stream<DynamicTest> corpus() throws IOException {
         Path dir = corpusDir();

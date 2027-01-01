@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.crypto.InMemoryKeyProvider;
@@ -173,6 +174,7 @@ class WatermarkServiceTest {
         assertTrue(verifier(verifieur, w).valid());
     }
 
+    @Tag("SEC-K05")
     @Test
     void kidInconnuEstRefuse() {
         byte[] w = makeW(Instant.parse("2026-11-24T10:00:00Z"));
@@ -310,6 +312,7 @@ class WatermarkServiceTest {
     @Test
     void champFCommit() { corrompreUnOctet(128, VerificationReason.SIGNATURE_INVALIDE); }
 
+    @Tag("SEC-K06")
     @Test
     void champSignature() { corrompreUnOctet(144, VerificationReason.SIGNATURE_INVALIDE); }
 

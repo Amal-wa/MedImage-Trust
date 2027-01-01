@@ -31,6 +31,7 @@ Certains groupes de tests ne tournent pas par défaut :
 | `postgres` | `mvn -B -f middleware/pom.xml -pl api,iam -am test "-Dgroups=postgres" "-Dsurefire.failIfNoSpecifiedTests=false"` | Docker |
 | `memory` | `mvn -B -f middleware/pom.xml -pl api -am test "-Dgroups=memory" "-DargLine=-Xmx300m" "-Dsurefire.failIfNoSpecifiedTests=false"` | — |
 | `corpus` | `mvn -B -f middleware/pom.xml -pl api -am verify "-Dgroups=corpus"` | le [corpus](../docs/CORPUS.md) et `MEDIMAGE_CORPUS_DIR` |
+| `objectifs` | `mvn -B -f middleware/pom.xml -pl api -am test "-Dgroups=objectifs" "-Dsurefire.failIfNoSpecifiedTests=false"` | Docker, le [corpus](../docs/CORPUS.md) et `MEDIMAGE_CORPUS_DIR` |
 
 Les versions des bibliothèques et des plugins sont dans [`pom.xml`](pom.xml), et nulle part ailleurs. Hibernate et Elytron suivent
 WildFly : la CI le contrôle.

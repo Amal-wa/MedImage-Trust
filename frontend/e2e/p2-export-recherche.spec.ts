@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { login, logout, nav } from './fixtures'
 
 /** P2 : export de recherche (CU04, CU14, CU11, CU15). SEC-M05 : attestation obligatoire. */
-test('P2 export de recherche : attestation obligatoire, export, réception par le chercheur', async ({ page }) => {
+test('P2 export de recherche : attestation obligatoire, export, réception par le chercheur', { tag: '@NF03' }, async ({ page }) => {
   await login(page, 'clinicien')
   await nav(page, 'Export de recherche')
   const radio = page.getByLabel('Image').locator('option', { hasText: /^DX 2048 × 2048, importée le / })
