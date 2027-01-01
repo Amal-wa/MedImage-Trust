@@ -310,7 +310,8 @@ class AlertQualificationPostgresTest {
         // Ligne pour un autre établissement que celui de la session : refusée par la sécurité au niveau des lignes.
         assertEquals("42501", state(assertThrows(RuntimeException.class, () -> platform.api.inTransaction(officer.tid(),
                 s -> s.createNativeMutationQuery("INSERT INTO alerte_qualification (tid, alerte_seq, statut, auteur) "
-                        + "VALUES ('" + stranger.tid() + "', 1, 'examinee', 'u')").executeUpdate()))));
+                        + "VALUES (CAST(:t AS uuid), 1, 'examinee', 'u')")
+                        .setParameter("t", stranger.tid().toString()).executeUpdate()))));
         // Le refus vient des droits de api_app, et pas seulement du déclencheur.
         assertEquals("t f f f", platform.value("SELECT concat_ws(' ', has_table_privilege('api_app', t, 'SELECT'), "
                 + "has_any_column_privilege('api_app', t, 'UPDATE'), has_table_privilege('api_app', t, 'DELETE'), "

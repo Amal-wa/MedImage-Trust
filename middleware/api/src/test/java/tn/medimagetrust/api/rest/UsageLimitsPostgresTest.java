@@ -324,10 +324,10 @@ class UsageLimitsPostgresTest {
     @DisplayName("Refus de connexion comptés par iam : l'alerte est visible par GET /api/alertes, avec son compteur")
     void signInAlertsAreShown() throws Exception {
         for (int i = 0; i < 7; i++) {
-            platform.sql("DO $do$ BEGIN PERFORM login_refused('" + tenant + "', sha256('compte'), sha256('origine'), '" + account
-                    + "', 'origine.0011223344556677', true, " + AlertPolicy.ACCOUNT_FAILURES + ", interval '5 minutes', "
-                    + AlertPolicy.ACCOUNT_FAILURES_SLOW + ", interval '1 hour', " + AlertPolicy.ORIGIN_ACCOUNTS
-                    + ", 10, 30, 300, interval '15 minutes', 'corr-1', now()); END $do$");
+            platform.value("SELECT login_refused(?, sha256('compte'), sha256('origine'), ?, 'origine.0011223344556677', true, "
+                    + "?, interval '5 minutes', ?, interval '1 hour', ?, 10, 30, 300, interval '15 minutes', 'corr-1', now())",
+                    tenant, account.toString(), AlertPolicy.ACCOUNT_FAILURES, AlertPolicy.ACCOUNT_FAILURES_SLOW,
+                    AlertPolicy.ORIGIN_ACCOUNTS);
         }
         JsonObject alert = shownAlerts().getFirst();
         assertEquals("A1", alert.getString("regle"));
