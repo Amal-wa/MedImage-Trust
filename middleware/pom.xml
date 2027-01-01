@@ -39,7 +39,7 @@
     <!-- BLAKE2b de l'identifiant de clé PASERK k4.pid (core) : dernière version stable résolue par Maven le 30/11/2026. -->
     <bouncycastle.version>1.87</bouncycastle.version>
     <!-- Tests sans serveur de core : RuntimeDelegate (Response, NewCookie) et JSON-P. Fournis par WildFly à l'exécution. -->
-    <resteasy.version>7.0.6.Final</resteasy.version>
+    <resteasy.version>7.0.7.Final</resteasy.version>
     <parsson.version>1.1.9</parsson.version>
     <!--
       Tests d'intégration JDBC d'iam (groupe « postgres », job « iam (PostgreSQL) ») : Testcontainers et pilote
@@ -52,7 +52,7 @@
     <!-- Magasin d'identifiants des KEK (api). Fourni par WildFly : version de son module, contrôlée comme Hibernate. -->
     <elytron.version>2.9.4.Final</elytron.version>
     <!-- Lecture du contrat OpenAPI de la PWA par AccessMatrixTest (api), portée test. -->
-    <snakeyaml.version>2.4</snakeyaml.version>
+    <snakeyaml.version>2.7</snakeyaml.version>
     <!--
       Jakarta Data (dépôts) et Jakarta Persistence (entités) : fournisseur de WildFly 42.0.0.Final, Hibernate ORM
       7.4.13.Final (propriété version.org.hibernate.orm du BOM org.wildfly.bom:wildfly-ee:42.0.0.Final ; Jakarta Data
@@ -67,7 +67,7 @@
       (même configuration middleware/db/flyway.conf, lue par l'outil). Une seule version pour tous ces usages.
       Dernière version publiée sur Maven Central au 06/12/2026 (maven-metadata.xml : release 13.13.0, 19/11/2026).
     -->
-    <flyway.version>13.13.0</flyway.version>
+    <flyway.version>13.15.0</flyway.version>
   </properties>
 
   <!--
@@ -296,7 +296,7 @@
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
-          <version>3.6.1</version>
+          <version>3.7.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
