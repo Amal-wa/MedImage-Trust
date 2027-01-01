@@ -1,6 +1,27 @@
 import { defineConfig, devices } from '@playwright/test'
 
 /**
+ * NF02 matrice navigateurs × appareils, seulement avec PW_MATRIX=1 : sans cette variable, la CI lancerait des navigateurs
+ * qu'elle n'installe pas (npx playwright install firefox webkit). Build mock, matrice-navigateurs.spec.ts seul.
+ * channel: undefined : PW_CHANNEL (chrome, msedge) ne vaut que pour Chromium.
+ */
+const MATRICE = /matrice-navigateurs/
+function projetMatrice(name: string, device: string) {
+  const d = devices[device]
+  // Un nom inconnu donnerait le navigateur par défaut (Chromium) sans le dire.
+  if (!d) throw new Error(`Appareil Playwright inconnu : ${device}`)
+  return { name, testMatch: MATRICE, use: { ...d, baseURL: 'http://localhost:4174', channel: undefined } }
+}
+const matrice = process.env.PW_MATRIX === '1'
+  ? [
+      projetMatrice('firefox', 'Desktop Firefox'),
+      projetMatrice('webkit', 'Desktop Safari'),
+      // Moteur WebKit : équivalent de Safari sur iPad.
+      projetMatrice('tablette', 'iPad (gen 7)'),
+    ]
+  : []
+
+/**
  * e2e contre les mocks (build `--mode mock` servi par `vite preview --mode mock`, port 4174 : API simulée par MSW,
  * iam par le serveur Vite) ; le test du service worker vise le build de production (port 4173, sans mocks).
  * Les deux builds sont produits avant (npm run test:e2e).
@@ -26,6 +47,7 @@ export default defineConfig({
     { name: 'mock', testIgnore: /service-worker/, use: { baseURL: 'http://localhost:4174' } },
     // Build de production : service worker, Trusted Types, établissements (sans mocks).
     { name: 'production', testMatch: /service-worker/, use: { baseURL: 'http://localhost:4173' } },
+    ...matrice,
   ],
   webServer: [
     { command: 'npx vite preview --mode mock', url: 'http://localhost:4174', reuseExistingServer: !process.env.CI },
