@@ -7,8 +7,13 @@ import jakarta.data.repository.Query;
 import jakarta.data.repository.Repository;
 import org.hibernate.StatelessSession;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
 
 /** Journal d'audit chaîné du tenant de la session ({@link AuditLogRow}) : lecture et ajout seulement. */
@@ -55,6 +60,58 @@ public interface AuditRepository {
     /** Alertes de cette règle depuis {@code since} (millisecondes depuis 1970). */
     @Query("select count(this) from AuditLog where type = 'ALERT_RAISED' and resource = :rule and tsMs >= :since")
     long alertsSince(String rule, long since);
+
+    /** Compteur d'une alerte : nombre de fois où le cas s'est présenté dans sa fenêtre, et la dernière. */
+    record Repeats(int occurrences, Instant last) {
+    }
+
+    /** Compteurs de ces alertes, par numéro d'entrée ({@code security_alert}, V16). */
+    default Map<Long, Repeats> repeats(UUID tenant, List<Long> entries) {
+        Map<Long, Repeats> out = new HashMap<>();
+        if (!entries.isEmpty()) {
+            for (Object[] row : session().createNativeQuery("SELECT seq, occurrences, last_at FROM security_alert "
+                            + "WHERE tenant_id = :tenant AND seq IN (:entries)", Object[].class)
+                    .addScalar("seq", Long.class).addScalar("occurrences", Integer.class).addScalar("last_at", Instant.class)
+                    .setParameter("tenant", tenant).setParameterList("entries", entries).getResultList()) {
+                out.put((Long) row[0], new Repeats((Integer) row[1], (Instant) row[2]));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Règle à seuil, comptée dans la chaîne : événements de ces types écrits par {@code actor}. Sous le verrou de la chaîne :
+     * deux événements simultanés, sur une instance ou sur deux, lèvent une seule alerte et son compteur reste exact. Il couvre la
+     * fenêtre qui précède l'alerte et tout ce qui la suit pendant une fenêtre.
+     *
+     * @return nombre d'événements si l'alerte vient d'être inscrite, vide sinon
+     */
+    default OptionalInt activityAlert(UUID tenant, String rule, List<String> types, String actor, int threshold,
+                                      Duration window, String corr, Instant now) {
+        lockChain(tenant);
+        Object[] open = session().createNativeQuery("SELECT raised_at, occurrences FROM security_alert WHERE tenant_id = :tenant "
+                        + "AND rule = :rule AND case_hash = sha256(convert_to(:actor, 'UTF8')) AND raised_at > :since "
+                        + "ORDER BY raised_at DESC LIMIT 1", Object[].class)
+                .addScalar("raised_at", Instant.class).addScalar("occurrences", Integer.class)
+                .setParameter("tenant", tenant).setParameter("rule", rule).setParameter("actor", actor)
+                .setParameter("since", now.minus(window)).getResultStream().findFirst().orElse(null);
+        Instant since = (open == null ? now : (Instant) open[0]).minus(window);
+        int total = Math.toIntExact(session().createSelectionQuery("select count(a) from AuditLog a where a.type in :types "
+                        + "and a.actor = :actor and a.tsMs > :since", Long.class)
+                .setParameterList("types", types).setParameter("actor", actor).setParameter("since", since.toEpochMilli())
+                .getSingleResult());
+        if (open == null ? total < threshold : total <= (Integer) open[1]) {
+            return OptionalInt.empty();
+        }
+        // Jamais regroupée avec d'autres comptes. Précision : l'acteur ; une ressource du journal a 64 caractères au plus.
+        session().createNativeQuery("SELECT 1 FROM (SELECT security_alert(:rule, :actor, :detail, :total, "
+                        + "make_interval(secs => :window), CAST(NULL AS integer), :corr, :now)) AS alerte", Integer.class)
+                .setParameter("rule", rule).setParameter("actor", actor)
+                .setParameter("detail", actor.substring(0, Math.min(actor.length(), 60))).setParameter("total", total)
+                .setParameter("window", (double) window.toSeconds()).setParameter("corr", corr).setParameter("now", now)
+                .getSingleResult();
+        return open == null ? OptionalInt.of(total) : OptionalInt.empty();
+    }
 
     /** Entrées de ce type pour cette ressource. */
     @Query("select count(this) from AuditLog where type = :type and resource = :resource")

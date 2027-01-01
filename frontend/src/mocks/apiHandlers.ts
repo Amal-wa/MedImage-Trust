@@ -188,6 +188,7 @@ function freshDb(): Db {
       { cle: 'deuxieme_personne', valeur: 'non', description: 'Exiger que la RONI soit validée par une autre personne que celle qui a importé l’image' },
       { cle: 'texte_incruste', valeur: 'non', description: 'Autoriser, avec un motif, une copie non marquée d’une image à texte incrusté' },
       { cle: 'refus_copies_non_marquees', valeur: 'non', description: 'Refuser les copies non marquées envoyées à l’établissement' },
+      { cle: 'import_fichiers_compte', valeur: '200', description: 'Fichiers importés par jour et par compte, au plus', minimum: 1, maximum: 2000 },
     ],
     cles: [
       ...mockKey(1001, '2026-01-01T00:00:00Z', { statut: 'revoquee', valideAu: '2026-06-01T00:00:00Z', revoqueeLe: '2026-06-01T00:00:00Z', motif: 'perte_de_controle' }),
@@ -259,7 +260,7 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
 
 const ALERTES: Alerte[] = [
   { id: '41', regle: 'DEGRADED_EMISSION', horodatage: '2026-12-03T08:00:00Z', gravite: 'moyenne', acteur: 'psd-clin-h1', correlationId: 'corr-j1' },
-  { id: '39', regle: 'A1', horodatage: '2026-12-03T07:59:00Z', gravite: 'moyenne', acteur: 'psd-inconnu', correlationId: 'corr-j2' },
+  { id: '39', regle: 'A1', horodatage: '2026-12-03T07:59:00Z', gravite: 'moyenne', acteur: 'psd-inconnu', occurrences: 7, derniereFois: '2026-12-03T08:03:00Z', correlationId: 'corr-j2' },
 ]
 
 const JOURNAL: EvenementAudit[] = [
@@ -669,10 +670,13 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       const g = guard(request, ADMIN, opts, true)
       if ('response' in g) return g.response
       const b = (await request.json()) as { valeur?: string }
-      if (b.valeur !== 'oui' && b.valeur !== 'non') return problem(400)
       const p = db.parametres.find((x) => x.cle === params.cle)
       if (!p) return notFound()
-      p.valeur = b.valeur
+      const v = b.valeur ?? ''
+      const accepte = p.minimum === undefined ? v === 'oui' || v === 'non'
+        : /^[1-9][0-9]{0,6}$/.test(v) && Number(v) >= p.minimum && Number(v) <= (p.maximum ?? 0)
+      if (!accepte) return problem(400)
+      p.valeur = v
       return ok(p)
     }),
 

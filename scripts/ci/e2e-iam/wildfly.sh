@@ -9,8 +9,9 @@
 #   keys    : clés symétrique et HMAC du magasin d'iam (migrate_iam_keys, base déjà migrée) ;
 #   start   : démarrage, puis toute la configuration jboss-cli (configure_wildfly dev) ;
 #   check-load : après les scénarios (envois de taille maximale) : pic du tas sous 75 % du maximum, mémoire de
-#             WildFly, aucune mémoire épuisée ; ancrages quotidiens du journal présents sur les deux volumes ;
-#   check-api : KEK vues par Elytron, tas explicite, répertoire de données (après tools.sh keys) ;
+#             WildFly, aucune mémoire épuisée ; objet hors liste refusé dans la JVM de WildFly ; ancrages quotidiens du
+#             journal présents sur les deux volumes ;
+#   check-api : KEK vues par Elytron, tas explicite, répertoire de données, filtre de désérialisation (après tools.sh keys) ;
 #   publish : WAR d'api et d'iam, PWA (frontend/dist), liste des établissements (entrée standard), réglages web,
 #             rechargement.
 set -euo pipefail
@@ -70,7 +71,9 @@ case "${1:-}" in
         ! jboss_cli "$HOME_WF" --command="/subsystem=microprofile-openapi-smallrye:read-resource" > /dev/null 2>&1 \
             || die "sous-système OpenAPI présent dans la configuration du projet"
         [[ "$(tune_api_conf "$HOME_WF")" == "inchangé" ]] || die "bloc d'api de standalone.conf non idempotent"
-        log "OK : KEK, tas et répertoire de données d'api"
+        [[ "$(tune_serial_filter "$HOME_WF")" == "inchangé" ]] || die "bloc du filtre de désérialisation non idempotent"
+        serial_filter_active "$HOME_WF" || die "filtre de désérialisation absent de la JVM de WildFly"
+        log "OK : KEK, tas, répertoire de données d'api et filtre de désérialisation"
         ;;
     publish)
         # Banc seulement : WildFly déduit le document OpenAPI des classes déployées ; la suite le compare au contrat de la PWA.
@@ -119,6 +122,10 @@ case "${1:-}" in
         # Un fichier chiffré par image enregistrée, aucun fichier temporaire restant.
         [[ -z "$(find "$MIT_DATA_DIR" -type f -name '*.part' -print -quit)" ]] || die "fichier temporaire restant"
         log "OK : charge d'images sans mémoire épuisée"
+        # Filtre éprouvé dans la JVM qui vient de servir tous les scénarios, puis aucun refus relevé pendant ceux-ci.
+        ! grep -aqE 'filter status: REJECTED' "${MIT_BASE}/logs/console.log" || die "le filtre a refusé une classe dont WildFly a eu besoin"
+        java /repo/scripts/ci/SerialFilterProbe.java "$(wildfly_pids "$HOME_WF")" || die "filtre de désérialisation sans effet dans WildFly"
+        log "OK : objet hors liste refusé dans la JVM de WildFly"
         # Ancrages du journal écrits par la tâche de WildFly : un par chaîne, celle de la plateforme et celle de l'établissement
         # sans clé comprises, identiques sur les deux volumes.
         anchors="$(find "${MIT_DATA_DIR}/anchors" -type f -name 'anchor-*.bin' -printf '%h\n' | sort -u | wc -l)"

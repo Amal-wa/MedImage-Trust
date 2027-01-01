@@ -5,6 +5,7 @@ import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditOutcome;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.mfa.RecoveryCodes;
 import tn.medimagetrust.iam.mfa.Totp;
@@ -49,8 +50,9 @@ import java.util.regex.Pattern;
  * compte.</p>
  *
  * <p><b>Sans état.</b> Tous les compteurs sont en base ({@link ThrottleStore} pour les adresses et les identifiants
- * inconnus, ligne du compte pour un compte existant), mis à jour atomiquement : deux instances voient les mêmes. Le
- * dernier pas TOTP accepté est une donnée du compte, en base.</p>
+ * inconnus, ligne du compte pour un compte existant), mis à jour atomiquement : deux instances voient les mêmes. L'essai est
+ * compté <b>avant</b> la vérification, et la réussite l'efface : 5 essais au plus passent ensemble. Le dernier pas TOTP
+ * accepté est une donnée du compte, en base.</p>
  *
  * <p><b>Décision à refus par défaut.</b> {@code decide} part d'un refus. Le compte est toujours cherché (un
  * identifiant absent ou mal formé cherche une valeur qu'aucun compte ne peut porter), Argon2id est toujours calculé
@@ -244,9 +246,11 @@ public final class LoginService {
                           RefusalReason tenantRefusal) {
         // Un compte d'un autre tenant ne peut pas être rendu par le magasin ; contrôle redondant, à refus.
         Account account = found.filter(a -> a.tenant().equals(tenant)).orElse(null);
+        // L'essai est pris avant toute vérification, compte connu ou non : des essais simultanés ne dépassent pas la limite.
+        boolean waiting = admissible && !(account != null ? store.takeAttempt(tenant, account.id(), now)
+                : throttle.takeAttempt(ThrottleStore.Scope.LOGIN, loginKey(login), now));
         // Un seul Argon2id : PHC du compte, ou PHC nul (compte inconnu) qui calcule l'entrée factice au même coût.
         PasswordHasher.Verification v = hasher.verify(input, account == null ? null : account.passwordPhc());
-        boolean waiting = account != null && ThrottlePolicy.waitRemaining(account.throttle(), now).isPresent();
         boolean passwordOk = account != null && v.matches();
         boolean disabled = account != null && account.disabled();
         boolean eligible = admissible && passwordOk && !waiting && !disabled;
@@ -266,7 +270,8 @@ public final class LoginService {
             throttle.success(ThrottleStore.Scope.IP, clientIp);
             boolean written = record(tenant, AuditEventType.LOGIN_SUCCESS, account.id().toString(), AuditOutcome.SUCCESS,
                     "amr_" + String.join("_", amr));
-            decision = written ? new Result.Success(account, now, amr) : new Result.Unavailable();
+            decision = written && watched(tenant, account, clientIp, now) ? new Result.Success(account, now, amr)
+                    : new Result.Unavailable();
         } else {
             throttle.failure(ThrottleStore.Scope.IP, clientIp, now);
             String actor = account == null ? null : account.id().toString();
@@ -274,28 +279,33 @@ public final class LoginService {
             if (!admissible) {
                 reason = RefusalReason.BAD_REQUEST;
             } else if (account == null) {
-                String key = loginKey(login);
-                if (throttle.waitRemaining(ThrottleStore.Scope.LOGIN, key, now).isEmpty()) {
-                    throttle.failure(ThrottleStore.Scope.LOGIN, key, now);
-                }
                 reason = tenantRefusal != null ? tenantRefusal : RefusalReason.UNKNOWN_LOGIN;
             } else if (disabled) {
                 reason = RefusalReason.ACCOUNT_DISABLED;
             } else if (waiting) {
                 reason = RefusalReason.LOCKED;
             } else if (!passwordOk) {
-                store.recordFailure(tenant, account.id(), now); // atomique : ligne du compte verrouillée
                 // Compte à activer (aucun mot de passe) : même calcul et même réponse, seule la raison écrite change.
                 reason = account.passwordPhc() == null ? RefusalReason.ACCOUNT_PENDING : RefusalReason.BAD_PASSWORD;
             } else {
-                store.recordFailure(tenant, account.id(), now);
                 reason = second.refusal();
             }
             UUID chain = account == null ? null : tenant;
             refusals.refused(attempt.endpoint(), reason, chain, attempt.declaredTenant(), attempt.login(), actor,
-                    clientIp);
+                    clientIp, account == null ? attempt.login() : account.login());
         }
         return decision;
+    }
+
+    /** Alerte due si cette réussite suit une série de refus. Impossible à écrire : la connexion n'est pas accordée. */
+    private boolean watched(UUID tenant, Account account, String clientIp, Instant now) {
+        try {
+            throttle.succeeded(tenant, account.login(), account.id().toString(), clientIp, now);
+            return true;
+        } catch (RuntimeException e) {
+            SafeLog.errorWithCause("Alertes sur les connexions indisponibles : connexion refusée", e);
+            return false;
+        }
     }
 
     /** Résultat du second facteur : {@code amr} si accepté, sinon la raison du refus. */

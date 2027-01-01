@@ -3,6 +3,7 @@ package tn.medimagetrust.iam.store.data;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.StatelessSession;
 import tn.medimagetrust.common.data.DataSessions;
+import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.account.Activation;
 import tn.medimagetrust.iam.store.Account;
@@ -27,7 +28,7 @@ import java.util.function.Supplier;
  * <p>Toute erreur (unité absente, base injoignable, contrainte SQL, droit refusé) devient {@link IamStoreException},
  * sans texte SQL ni valeur : l'appelant refuse l'opération (échec fermé). Les opérations anti-rejeu (pas TOTP, code de
  * secours) reposent sur un {@code update … where} conditionnel. Le compteur d'échecs d'un compte est mis à jour sous
- * verrou de ligne ({@link #recordFailure}).</p>
+ * verrou de ligne ({@link #takeAttempt}).</p>
  *
  * <p><b>Tenant.</b> Chaque transaction est ouverte dans le tenant de l'opération ({@link DataSessions#inTransaction}) :
  * Hibernate ajoute le tenant à chaque requête et le pose à chaque insertion ({@code @TenantId}), PostgreSQL ne montre
@@ -240,13 +241,17 @@ public final class RepositoryIamStore implements IamStore {
     }
 
     @Override
-    public Optional<ThrottlePolicy.State> recordFailure(UUID tenant, UUID id, Instant now) {
+    public boolean takeAttempt(UUID tenant, UUID id, Instant now) {
         return tx(tenant, r -> r.lockedAccount(id).map(e -> {
-            ThrottlePolicy.State next = ThrottlePolicy.onFailure(
-                    new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil), now);
+            ThrottlePolicy.State state =
+                    new ThrottlePolicy.State(e.failedCount, e.failureWindowStart, e.lockoutLevel, e.lockedUntil);
+            if (ThrottlePolicy.waitRemaining(state, now).isPresent()) {
+                return false;
+            }
+            ThrottlePolicy.State next = ThrottlePolicy.onFailure(state, now);
             r.saveThrottle(id, next.failedCount(), next.windowStart(), next.lockoutLevel(), next.lockedUntil());
-            return next;
-        }));
+            return true;
+        }).orElse(false));
     }
 
     /**
@@ -257,6 +262,24 @@ public final class RepositoryIamStore implements IamStore {
      */
     public long purgeExpired() {
         return tx(TenantIds.PLATFORM, IamRepository::purgeExpired);
+    }
+
+    /**
+     * Entretien des alertes, établissement par établissement, chacun dans sa transaction : deux chaînes d'audit ne sont jamais
+     * verrouillées ensemble. Un établissement en échec n'arrête pas les autres ; il est repris au passage suivant.
+     *
+     * @return nombre de compteurs retirés
+     */
+    public long sweepWatch(Instant now) {
+        long removed = 0;
+        for (UUID tenant : tx(TenantIds.PLATFORM, IamRepository::tenants)) {
+            try {
+                removed += tx(tenant, r -> r.sweepWatch(now));
+            } catch (IamStoreException e) {
+                SafeLog.warn("Entretien des alertes d''un établissement en échec ({0})", e.origin());
+            }
+        }
+        return removed;
     }
 
     @Override

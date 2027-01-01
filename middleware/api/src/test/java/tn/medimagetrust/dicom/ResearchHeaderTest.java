@@ -367,6 +367,33 @@ class ResearchHeaderTest {
     }
 
     @Test
+    @DisplayName("Aucune référence à la source : ni son identifiant, ni séquence, ni description, même si l'original en portait")
+    void noReferenceToTheSource() throws Exception {
+        String original = "2.25.31415926535897932384626433";
+        String older = "2.25.271828182845904523536028747";
+        DicomFixture f = identified(phantom(5, 12), 0);
+        f.str(Tag.SOPInstanceUID, "UI", original);
+        f.str(Tag.DerivationDescription, "ST", "Derive de " + original);
+        byte[] uid = older.getBytes(StandardCharsets.US_ASCII);
+        f.encoded(Tag.SourceImageSequence, f.sequence(Tag.SourceImageSequence,
+                DicomFixture.element(Tag.ReferencedSOPInstanceUID, "UI", uid, uid.length, true)));
+        byte[] file = export(f, 11, "p");
+        String raw = new String(file, StandardCharsets.ISO_8859_1);
+        assertFalse(raw.contains(original) || raw.contains(older) || raw.contains("MedImage-Trust : "));
+        for (int tag : new int[] {Tag.SourceImageSequence, Tag.DerivationDescription, Tag.ReferencedImageSequence}) {
+            assertFalse(parse(file).contains(tag));
+        }
+        assertEquals(EXPORTED, tags(parse(file)));
+
+        // Le contrôle bloque une référence qu'une erreur de code ajouterait.
+        Attributes ds = ResearchHeader.clean(DicomReaderTest.read(f.bytes()).dataset(), u -> pseudonym("p", u));
+        ds.setString(Tag.SOPInstanceUID, VR.UI, DicomWriter.newUid());
+        ResearchHeader.check(ds);
+        ds.newSequence(Tag.SourceImageSequence, 1).add(new Attributes());
+        assertThrows(ResearchHeader.ResidualIdentifierException.class, () -> ResearchHeader.check(ds));
+    }
+
+    @Test
     @DisplayName("Fichier piégé complet : préambule, méta-informations, balises privées, séquences imbriquées")
     void trappedFile() throws Exception {
         DicomFixture f = identified(phantom(3, 12), 0);

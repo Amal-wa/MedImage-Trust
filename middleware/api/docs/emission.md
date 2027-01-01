@@ -31,6 +31,7 @@ Clinicien, authentification de moins de 5 minutes. Corps strict : `imageId`, `de
 
 | Contrôle, dans l'ordre | Refus |
 |---|---|
+| Limite du compte (20 par minute) | 429, `rate-limited` ; alerte `EMISSION_LIMITED` dès le premier refus ([limites](limites.md)) |
 | Image de l'établissement ; destinataire joignable (annuaire actif, relation d'échange ouverte, deux établissements actifs) | 404 |
 | RONI validée, ou image non marquable avec accord explicite | 409 |
 | Copie non marquée : autorisée par l'établissement | 409, `degraded-mode-forbidden` |
@@ -80,7 +81,7 @@ Contrôle final des pixels en échec : l'image devient non marquable (SEC-M04).
 - Un accord donné pour une image marquable est sans effet : la copie est marquée.
 - La copie garde les pixels, mais c'est un fichier reconstruit, avec un nouvel identifiant : jamais l'original.
 - `COPY_ISSUED_DEGRADED` et l'alerte `DEGRADED_EMISSION` sont écrits **par la base, dans la transaction du dépôt** : pas de
-  copie non marquée sans alerte. La quatrième en 24 h (refus de RONI compris) lève A4.
+  copie non marquée sans alerte. La quatrième en 24 h (refus de RONI compris) lève A4, comptée en base : un redémarrage n'efface rien.
 - L'émetteur voit un avertissement avant et après ; le destinataire voit « copie non marquée ».
 
 ### Texte incrusté dans l'image

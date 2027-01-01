@@ -38,6 +38,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -73,9 +74,15 @@ public class JournalService {
     /**
      * Alerte et ce qui l'a déclenchée.
      *
-     * @param actor compte concerné ; vide si aucun événement de la même requête ne le donne
+     * @param actor   compte concerné ; vide si aucun événement de la même requête ne le donne
+     * @param repeats répétitions du même cas ; vide pour une règle qui n'en compte pas
      */
-    public record RaisedAlert(AuditLogRow row, AlertRule rule, Optional<String> actor) {
+    public record RaisedAlert(AuditLogRow row, AlertRule rule, Optional<String> actor,
+                              Optional<AuditRepository.Repeats> repeats) {
+        /** Alerte sans compteur. */
+        public RaisedAlert(AuditLogRow row, AlertRule rule, Optional<String> actor) {
+            this(row, rule, actor, Optional.empty());
+        }
     }
 
     /** Page d'alertes. */
@@ -118,7 +125,9 @@ public class JournalService {
     public Alerts alerts(UUID tenant, JournalSearch search) {
         return in(tenant, r -> {
             Entries page = page(r, search);
-            return new Alerts(page.rows().stream().map(row -> alert(r, row)).toList(), page.next());
+            Map<Long, AuditRepository.Repeats> repeats = r.repeats(tenant, page.rows().stream().map(row -> row.seq).toList());
+            return new Alerts(page.rows().stream().map(row -> alert(r, row)).map(a -> new RaisedAlert(a.row(), a.rule(),
+                    a.actor(), Optional.ofNullable(repeats.get(a.row().seq)))).toList(), page.next());
         });
     }
 

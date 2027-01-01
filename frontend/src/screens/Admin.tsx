@@ -389,10 +389,23 @@ function ParamEditor({ param, onSaved }: { param: Parametre; onSaved: () => void
   return (
     <form onSubmit={onSubmit} className="inline">
       <label htmlFor={`${id}-v`}>{param.description}</label>
-      <select id={`${id}-v`} value={valeur} onChange={(e) => setValeur(e.target.value as Parametre['valeur'])}>
-        <option value="oui">Oui</option>
-        <option value="non">Non</option>
-      </select>
+      {param.minimum !== undefined ? (
+        <input
+          id={`${id}-v`}
+          type="number"
+          required
+          min={param.minimum}
+          max={param.maximum}
+          step={1}
+          value={valeur}
+          onChange={(e) => setValeur(e.target.value)}
+        />
+      ) : (
+        <select id={`${id}-v`} value={valeur} onChange={(e) => setValeur(e.target.value)}>
+          <option value="oui">Oui</option>
+          <option value="non">Non</option>
+        </select>
+      )}
       <button type="submit" className="secondary">
         Enregistrer
       </button>

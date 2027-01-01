@@ -6,6 +6,7 @@ import tn.medimagetrust.common.audit.AuditChainFormat;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.data.DataSessions;
+import tn.medimagetrust.common.watch.RefusalBudget;
 
 import java.util.List;
 import java.util.Objects;
@@ -23,6 +24,10 @@ import java.util.function.Supplier;
  * de l'entrée par {@link AuditChainFormat} (mêmes octets que api et que le déclencheur ; première entrée chaînée à
  * {@link AuditChainFormat#genesis(UUID)}), insertion. Le déclencheur recalcule le hash, exige le tenant de la session
  * et refuse toute entrée qui diffère.</p>
+ *
+ * <p><b>Alertes.</b> Un changement de compte sensible ({@link AccountAlerts}) lève l'alerte A5 dans la même transaction : l'un
+ * n'existe jamais sans l'autre, que le changement vienne de la PWA ou d'un outil du serveur. Refus répétés : nombre d'entrées
+ * borné ({@link RefusalBudget}).</p>
  *
  * <p>Toute erreur lève {@link IllegalStateException} : {@code Audit.record} renvoie faux et l'opération auditée est
  * refusée (journal obligatoire, échec fermé).</p>
@@ -42,6 +47,9 @@ public final class RepositoryAuditSink implements AuditSink {
             UUID tenant = event.tenant();
             sessions.inTransaction(tenant, s -> {
                 AuditRepository repo = new AuditRepository_(s);
+                if (RefusalBudget.covers(event) && !RefusalBudget.take(s, event, event.timestamp())) {
+                    return null; // compté en base, résumé plus tard : la requête, elle, est refusée
+                }
                 repo.lockChain(tenant);
                 List<AuditLogEntry> head = repo.latest(Limit.of(1));
                 long seq = head.isEmpty() ? 1 : head.get(0).getSeq() + 1;
@@ -49,6 +57,8 @@ public final class RepositoryAuditSink implements AuditSink {
                 AuditChainFormat.Entry e = AuditChainFormat.entryFor(seq, event);
                 repo.insert(new AuditLogEntry(e.seq(), e.tsMillis(), e.type(), e.actor(), e.resource(), e.result(),
                         e.corr(), e.digest(), prev, AuditChainFormat.entryHash(prev, e)));
+                AccountAlerts.detail(event).ifPresent(detail -> repo.raisePrivilegeAlert(detail, event.correlationId(),
+                        event.timestamp()));
                 return null;
             });
         } catch (RuntimeException ex) {

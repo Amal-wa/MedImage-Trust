@@ -1,5 +1,7 @@
 package tn.medimagetrust.iam.store.data;
 
+import tn.medimagetrust.common.audit.AlertPolicy;
+
 import jakarta.data.repository.Find;
 import jakarta.data.repository.Insert;
 import jakarta.data.repository.Query;
@@ -77,7 +79,8 @@ public interface IamRepository {
     int setPendingTotp(UUID id, byte[] sealed);
 
     @Query("update Account set totpSecretEnc = :active, totpPendingEnc = null, totpConfirmed = true, "
-            + "totpLastStep = :step where id = :id and totpPendingEnc = :expected and totpSecretEnc is not null")
+            + "totpLastStep = :step where id = :id and totpPendingEnc = :expected and totpSecretEnc is not null "
+            + "and totpLastStep < :step")
     int activatePendingTotp(UUID id, byte[] expected, byte[] active, long step);
 
     @Query("update Account set disabled = :disabled where id = :id")
@@ -188,6 +191,50 @@ public interface IamRepository {
     @Query("update LoginThrottle set failedCount = :failedCount, windowStart = :windowStart, "
             + "lockoutLevel = :lockoutLevel, lockedUntil = :lockedUntil where keyHash = :keyHash")
     int saveThrottle(byte[] keyHash, int failedCount, Instant windowStart, int lockoutLevel, Instant lockedUntil);
+
+    // ----------------------------------------------------------------- alertes sur les connexions (V16)
+
+    /** {@code login_refused} : compteurs, alertes et place au journal, en une seule fonction de la base. */
+    default boolean loginRefused(UUID declared, byte[] account, byte[] origin, String subject, String originName,
+                                 boolean counted, String corr, Instant now) {
+        return session().createNativeQuery("SELECT login_refused(:declared, :account, :origin, :subject, :originName, :counted, "
+                        + ":failures, make_interval(secs => :failuresWindow), :many, make_interval(secs => :window), "
+                        + ":accounts, :cap, :author, :chain, make_interval(secs => :auditWindow), :corr, :now)", Boolean.class)
+                .setParameter("declared", declared).setParameter("account", account).setParameter("origin", origin)
+                .setParameter("subject", subject).setParameter("originName", originName).setParameter("counted", counted)
+                .setParameter("failures", AlertPolicy.ACCOUNT_FAILURES)
+                .setParameter("failuresWindow", (double) AlertPolicy.ACCOUNT_FAILURES_WINDOW.toSeconds())
+                .setParameter("many", AlertPolicy.ACCOUNT_FAILURES_SLOW)
+                .setParameter("window", (double) AlertPolicy.WATCH_WINDOW.toSeconds())
+                .setParameter("accounts", AlertPolicy.ORIGIN_ACCOUNTS).setParameter("cap", AlertPolicy.ALERTS_PER_RULE)
+                .setParameter("author", AlertPolicy.REFUSALS_PER_AUTHOR)
+                .setParameter("chain", AlertPolicy.REFUSALS_PER_CHAIN)
+                .setParameter("auditWindow", (double) AlertPolicy.REFUSALS_WINDOW.toSeconds())
+                .setParameter("corr", corr).setParameter("now", now).getSingleResult();
+    }
+
+    /** {@code login_succeeded}, dans le tenant de la session : alerte si la réussite suit une série de refus. */
+    default void loginSucceeded(byte[] account, byte[] origin, String subject, String corr, Instant now) {
+        session().createNativeQuery("SELECT 1 FROM (SELECT login_succeeded(:account, :origin, :subject, :failures, :accounts, "
+                        + "make_interval(secs => :window), :corr, :now)) AS alerte", Integer.class)
+                .setParameter("account", account).setParameter("origin", origin).setParameter("subject", subject)
+                .setParameter("failures", AlertPolicy.FAILURES_BEFORE_SUCCESS)
+                .setParameter("accounts", AlertPolicy.ORIGIN_ACCOUNTS)
+                .setParameter("window", (double) AlertPolicy.WATCH_WINDOW.toSeconds())
+                .setParameter("corr", corr).setParameter("now", now).getSingleResult();
+    }
+
+    /** Établissements et plateforme : chacun a ses compteurs et sa chaîne. */
+    default List<UUID> tenants() {
+        return session().createNativeQuery("SELECT id FROM tenant ORDER BY id", UUID.class).getResultList();
+    }
+
+    /** {@code security_watch_sweep}, dans le tenant de la session : refus non écrits résumés, compteurs inactifs retirés. */
+    default long sweepWatch(Instant now) {
+        return session().createNativeQuery("SELECT security_watch_sweep(make_interval(secs => :idle), :now)", Long.class)
+                .setParameter("idle", (double) AlertPolicy.WATCH_WINDOW.toSeconds()).setParameter("now", now)
+                .getSingleResult();
+    }
 
     // ----------------------------------------------------------------- purge
 

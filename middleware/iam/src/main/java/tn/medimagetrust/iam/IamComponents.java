@@ -4,6 +4,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceUnit;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.data.DataSessions;
+import tn.medimagetrust.common.limit.UsageLimits;
 import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.common.security.TokenRevocationList;
 import tn.medimagetrust.common.security.UsedTokenList;
@@ -69,6 +71,7 @@ public class IamComponents {
     private final RepositoryAuditSink auditSink = new RepositoryAuditSink(this::unit);
     private final RepositoryTokenRevocationList revocations = new RepositoryTokenRevocationList(this::unit);
     private final RepositoryIamStore store = new RepositoryIamStore(this::unit);
+    private final UsageLimits limits = new UsageLimits(new DataSessions(this::unit), Clock.systemUTC());
 
     /** Bean CDI. */
     public IamComponents() {
@@ -163,7 +166,7 @@ public class IamComponents {
         TokenIssuer issuer = new TokenIssuer(d.settings(), d.keys(), d.clock(), d.random());
         OAuthService oauth = new OAuthService(d.settings(), d.store(), login, issuer, d.grants(), d.keys(),
                 d.revocations(), d.used(), d.audit(), d.clock());
-        MfaService mfa = new MfaService(d.store(), cipher, d.hasher(), d.audit(), d.clock(), d.random(),
+        MfaService mfa = new MfaService(d.store(), cipher, d.hasher(), d.throttle(), d.audit(), d.clock(), d.random(),
                 d.settings().totpIssuer());
         AccountService accounts = new AccountService(d.store(), d.hasher(), d.throttle(), d.audit(), d.clock(),
                 d.random());
@@ -180,6 +183,16 @@ public class IamComponents {
      */
     public long purgeExpired() {
         return store.purgeExpired();
+    }
+
+    /** Refus non écrits au journal résumés, compteurs d'alerte inactifs retirés ; même minuterie. */
+    public long sweepWatch() {
+        return store.sweepWatch(Clock.systemUTC().instant());
+    }
+
+    /** Limites par compte, dans l'unité d'iam. */
+    public UsageLimits limits() {
+        return limits;
     }
 
     /** Unité de persistance injectée ; absente (hors serveur) : exception, donc opération refusée. */

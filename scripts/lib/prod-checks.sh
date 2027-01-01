@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Contrôles de prod du certificat et du DNS, communs à deploy.sh prod (sur le serveur) et à
-# scripts/prod/smoke-public.sh (depuis le runner, par internet).
+# scripts/prod/smoke-public.sh (depuis le runner, par internet) ; contrôles du serveur communs à deploy.sh dev et prod. Tests :
+# scripts/ci/checks-test.sh.
 # Ce fichier est chargé par « source » : il ne s'exécute pas seul.
 # Chaque fonction écrit une ligne de détail sur la sortie standard et renvoie 0 (réussite) ou 1 (échec).
 # Ils remplacent le contrôle d'agrafage OCSP : Let's Encrypt a arrêté son service OCSP en 2025 (docs/ci-cd.md).
@@ -115,6 +116,32 @@ pc_check_dnssec() {
             || { echo "${name} : réponse non validée par DNSSEC (pas de drapeau ad chez ${PC_RESOLVER})"; return 1; }
     done
     echo "DNSSEC validé par ${PC_RESOLVER} : $*"
+}
+
+# api refuse une requête sans jeton : GET $1/api/whoami répond 401 en application/problem+json, sans trace d'appel. Tout autre
+# code est un échec, 404 compris. Arguments suivants : options de curl.
+pc_check_whoami() {
+    local url="$1/api/whoami" body_file result code type trace=1
+    shift
+    body_file="$(mktemp)"
+    result="$(curl -sS --max-time 10 "$@" -o "$body_file" -w '%{http_code} %{content_type}' "$url" 2>/dev/null)" || result="000 "
+    grep -Eq 'Exception|	at |\.java:[0-9]+' "$body_file" || trace=0
+    rm -f "$body_file"
+    code="${result%% *}"
+    type="${result#* }"
+    if [[ "$code" != "401" ]]; then
+        echo "${url} sans jeton répond ${code} au lieu de 401"
+        return 1
+    fi
+    if [[ "$type" != application/problem+json* ]]; then
+        echo "${url} : type « ${type} » au lieu de application/problem+json"
+        return 1
+    fi
+    if (( trace )); then
+        echo "${url} : la réponse contient une trace d'appel"
+        return 1
+    fi
+    echo "${url} sans jeton → 401 application/problem+json, sans trace"
 }
 
 # UUID aléatoire de version 4, forme canonique en minuscules.

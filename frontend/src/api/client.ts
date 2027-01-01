@@ -1,6 +1,6 @@
 import { getConfig } from '../config'
 import { getAccessToken } from '../auth/tokenStore'
-import { ApiError, kindForProblem, parseRetryAfter, readProblem } from './errors'
+import { ApiError, kindForProblem, readProblem, retryAfterOf } from './errors'
 
 /** Type du problème renvoyé par core (Problems.REAUTHENTICATION_REQUIRED) pour une authentification trop ancienne. */
 export const REAUTH_PROBLEM = 'urn:medimage:problem:reauthentication-required'
@@ -88,7 +88,7 @@ export async function apiFetch(path: string, req: ApiRequest = {}): Promise<Resp
   throw new ApiError(kind, {
     status: res.status,
     correlationId: problem.correlationId ?? null,
-    retryAfter: kind === 'busy' ? parseRetryAfter(res.headers.get('Retry-After')) : undefined,
+    retryAfter: retryAfterOf(kind, res.headers.get('Retry-After')),
   })
 }
 
@@ -102,7 +102,10 @@ export async function apiBlob(path: string, accept: string): Promise<Blob> {
   return res.blob()
 }
 
-/** Suivi d'un traitement asynchrone (SEC-R02) : GET répété tant que `pending` est vrai. */
+/**
+ * Suivi d'un traitement asynchrone (SEC-R02) : GET répété tant que `pending` est vrai. Lecture refusée un moment (limite du
+ * compte, serveur occupé) : le traitement continue sur le serveur, donc le suivi attend le délai demandé puis reprend.
+ */
 export async function poll<T>(
   path: string,
   pending: (v: T) => boolean,
@@ -111,9 +114,16 @@ export async function poll<T>(
   const interval = opts.intervalMs ?? 1000
   const max = opts.maxAttempts ?? 120
   for (let i = 0; i < max; i++) {
-    const v = await apiJson<T>(path)
-    if (!pending(v)) return v
-    await new Promise((r) => setTimeout(r, interval))
+    let wait = interval
+    try {
+      const v = await apiJson<T>(path)
+      if (!pending(v)) return v
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.retryAfter === undefined) throw e
+      wait = e.retryAfter * 1000
+      i += Math.floor(wait / interval) // la durée totale du suivi ne change pas
+    }
+    await new Promise((r) => setTimeout(r, wait))
   }
   throw new ApiError('timeout')
 }

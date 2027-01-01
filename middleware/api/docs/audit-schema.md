@@ -10,7 +10,7 @@ Le journal est une **table en ajout seul**. La protection est faite en couches, 
 | Couche | Ce qu'elle empêche | Contre qui |
 |---|---|---|
 | Droits : `app_role` = `INSERT`, `SELECT` seulement | modifier ou effacer une ligne | l'application compromise (injection SQL) |
-| Triggers `UPDATE` et `TRUNCATE` : refus pour tout rôle | modifier ou vider la table | toute session, superutilisateur compris, **par erreur** ; pas un superutilisateur malveillant (voir « Limites ») |
+| Triggers `UPDATE` et `TRUNCATE` : refus pour tout rôle | modifier ou vider la table | toute session, superutilisateur compris, **par erreur** |
 | Trigger `DELETE` : accepté seulement si le drapeau de transaction `medimage.audit_purge` est posé **et** si `current_user` est le propriétaire de `audit_purge_through()` (`audit_owner`, `NOLOGIN`), c'est-à-dire depuis cette fonction | effacer une ligne hors purge | toute session qui pose le drapeau par `SET LOCAL` (contournement corrigé, voir ci-dessous) ; la purge ne supprime qu'un **préfixe** et **jamais la tête** |
 | Trigger `INSERT` : `seq = tête + 1`, `prev_hash = hash de la tête`, `entry_hash` **recalculé** par la base | insérer une ligne hors chaîne ou avec un faux hash | l'application compromise |
 | Ancrage quotidien signé Ed25519 (`AnchorService`, hors base) | réécrire toute la chaîne | quelqu'un qui contrôle la base **mais pas** K_log ni les volumes d'ancrage |
@@ -53,7 +53,7 @@ pour Java et SQL).
 | Rôle | Droits | Utilisé par |
 |---|---|---|
 | `app_role` | `SELECT`, `INSERT` sur `audit_log` | WAR `api` (`AuditStore`) |
-| `audit_maint_role` | `SELECT` + `EXECUTE audit_purge_through` (aucun `DELETE`) | service d'audit mensuel (`AuditPurgeStore`) |
+| `audit_maint_role` | `SELECT` + `EXECUTE audit_purge_through` (aucun `DELETE`) | personne : la purge n'est pas activée, et ce rôle n'a aucun compte de connexion |
 | `audit_owner` (`NOLOGIN`) | propriétaire de `audit_log` et des fonctions ; `current_user` dans `audit_purge_through()` (`SECURITY DEFINER`) | personne ne s'y connecte |
 
 Les rôles sont créés `NOLOGIN` sans mot de passe. Les comptes de connexion et leurs groupes sont listés dans
@@ -72,7 +72,7 @@ peut détecter. Voir la [revue de cohérence](../../../docs/revue-coherence.md),
   ou tête déjà avancée : relire la tête et réessayer). SQLState 23514 (hash ou valeur refusée) → `AuditException`
   (c'est un bogue ou une attaque, pas un conflit).
 * `head()` = `ORDER BY seq DESC LIMIT 1`, `first()` = `ORDER BY seq ASC LIMIT 1`, `range()` = `WHERE seq BETWEEN ? AND ?`.
-* La purge n'est appelée par aucune tâche : `audit_maint_role` n'a pas de compte de connexion.
+* **La purge ne tourne pas.** Aucune tâche ne l'appelle. La durée de conservation reste à décider ; d'ici là, rien n'est effacé.
 
 ## Tests
 
@@ -96,10 +96,6 @@ peut détecter. Voir la [revue de cohérence](../../../docs/revue-coherence.md),
 
 ## Limites assumées
 
-* **Les triggers ne protègent pas contre un superutilisateur.** Il peut prendre le rôle `audit_owner` (`SET ROLE`), poser
-  le drapeau et effacer ; désactiver ou supprimer les triggers (`ALTER TABLE ... DISABLE TRIGGER`, `DROP TRIGGER`) ;
-  réécrire la table. Les triggers arrêtent les erreurs et les rôles non privilégiés, pas un administrateur de la base
-  malveillant. Ce cas est couvert par l'ancrage quotidien signé Ed25519 hors base (`AnchorService`), qui détecte toute
-  réécriture de la chaîne déjà ancrée.
-* Suppression des dernières lignes après le dernier ancrage : fenêtre d'un jour (voir `audit.md`).
+* Les triggers arrêtent les erreurs et les rôles de l'application. Un administrateur de la base est couvert par l'ancrage quotidien signé
+  Ed25519 hors base (`AnchorService`), qui détecte toute réécriture de la chaîne ancrée.
 * PostgreSQL ≥ 14 (fonction `sha256()` native).

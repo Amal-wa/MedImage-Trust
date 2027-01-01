@@ -8,11 +8,13 @@ une règle sans endpoint fait échouer `AccessMatrixTest`.
 1. Sans jeton valide : **401**, sans événement d'audit (un client anonyme ne remplit pas la chaîne).
 2. Rôle interdit, ou opération absente de la matrice : **404**, événement `ACCESS_DENIED` (`role_denied` ou
    `not_in_matrix`) avec le nom de l'opération seulement.
-3. Opération sensible et authentification de plus de 5 minutes : **401** avec demande de ré-authentification.
-4. Ressource absente, d'un autre établissement ou d'un autre propriétaire : **404**, même corps que le cas 2.
+3. Limite du compte atteinte pour cette famille d'opérations : **429** avec `Retry-After` ([limites](limites.md)).
+4. Opération sensible et authentification de plus de 5 minutes : **401** avec demande de ré-authentification.
+5. Ressource absente, d'un autre établissement ou d'un autre propriétaire : **404**, même corps que le cas 2.
 
 Un 403 levé ailleurs dans le code (`WebApplicationExceptionMapper`) est aussi inscrit dans l'audit (`forbidden`).
-Audit impossible : la réponse devient 503, l'opération n'a pas lieu.
+Audit impossible : la réponse devient 503, l'opération n'a pas lieu. Des refus répétés sont écrits un par un jusqu'à 30 par compte et par
+quart d'heure, puis comptés et résumés ([audit](audit.md#refus-répétés)).
 
 ## Droits
 

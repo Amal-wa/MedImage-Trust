@@ -3,6 +3,7 @@ package tn.medimagetrust.iam.store.data;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.StatelessSession;
 import tn.medimagetrust.common.data.DataSessions;
+import tn.medimagetrust.common.log.Correlation;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.iam.keys.SigningKeyProvider;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
@@ -19,6 +20,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -94,11 +96,51 @@ public final class RepositoryThrottleStore implements ThrottleStore {
     }
 
     @Override
+    public boolean takeAttempt(Scope scope, String key, Instant now) {
+        byte[] hash = keyHash(scope, key);
+        return tx(r -> {
+            r.createThrottleIfAbsent(TenantIds.PLATFORM, hash, scope.name());
+            ThrottlePolicy.State state = state(r.lockedThrottle(hash).orElseThrow(IllegalStateException::new));
+            if (ThrottlePolicy.waitRemaining(state, now).isPresent()) {
+                return false;
+            }
+            ThrottlePolicy.State next = ThrottlePolicy.onFailure(state, now);
+            r.saveThrottle(hash, next.failedCount(), next.windowStart(), next.lockoutLevel(), next.lockedUntil());
+            return true;
+        });
+    }
+
+    @Override
     public void success(Scope scope, String key) {
         byte[] hash = keyHash(scope, key);
         ThrottlePolicy.State clear = ThrottlePolicy.State.CLEAR;
         tx(r -> r.saveThrottle(hash, clear.failedCount(), clear.windowStart(), clear.lockoutLevel(),
                 clear.lockedUntil()));
+    }
+
+    @Override
+    public boolean refused(Refusal refusal, Instant now) {
+        String account = refusal.tenant() + "/" + refusal.login();
+        byte[] accountKey = keyHash(Scope.ACCOUNT, account);
+        String subject = refusal.account() != null ? refusal.account()
+                : "inconnu." + HexFormat.of().formatHex(accountKey, 0, 8);
+        byte[] originKey = keyHash(Scope.IP, refusal.origin());
+        return tx(r -> r.loginRefused(TenantIds.parse(refusal.tenant()).orElse(TenantIds.PLATFORM), accountKey, originKey, subject,
+                "origine." + HexFormat.of().formatHex(originKey, 0, 8), refusal.counted(), Correlation.current(), now));
+    }
+
+    @Override
+    public void succeeded(UUID tenant, String login, String account, String origin, Instant now) {
+        byte[] accountKey = keyHash(Scope.ACCOUNT, tenant + "/" + login);
+        byte[] originKey = keyHash(Scope.IP, origin);
+        try {
+            sessions.inTransaction(tenant, (StatelessSession s) -> {
+                new IamRepository_(s).loginSucceeded(accountKey, originKey, account, Correlation.current(), now);
+                return null;
+            });
+        } catch (RuntimeException e) {
+            throw new RepositoryIamStore.IamStoreException(e);
+        }
     }
 
     private static ThrottlePolicy.State state(LoginThrottleEntity e) {

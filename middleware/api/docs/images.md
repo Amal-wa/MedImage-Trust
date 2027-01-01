@@ -8,10 +8,12 @@ Six opérations (`ImageResource`, `ImageService`), rôles clinicien et spéciali
 | Contrôle, dans l'ordre | Refus |
 |---|---|
 | Type `application/dicom` | 415 |
+| Limite du compte (20 par minute), avant toute lecture | 429, `rate-limited` ([limites](limites.md)) |
 | `Repr-Digest` (`sha-256=:…=:`) et `Content-Length` présents et bien formés | 400 |
 | 80 Mio au plus, selon la taille annoncée, avant toute lecture | 413 |
 | Établissement avec une KEK utilisable, avant toute lecture | 503, `service-not-configured`, audit et alerte |
 | Une place d'envoi libre sur trois | 503, `Retry-After: 15` ; corps lu et jeté, pour que la réponse arrive au client |
+| Quota d'import de la journée, compte et établissement, avant toute lecture | 429, `import-quota-exceeded` ([limites](limites.md)) |
 | Corps reçu en 120 s au plus | 408 |
 | Corps exactement de la taille annoncée | 400 |
 | SHA-256 calculé par le serveur égal à `Repr-Digest` | 422, audit |

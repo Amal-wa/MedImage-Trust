@@ -45,6 +45,33 @@ public final class DicomPipelineSupport {
         return out.toByteArray();
     }
 
+    /**
+     * La même copie telle que l'écrivait la version précédente : ni description de la dérivation, ni référence à la source, et
+     * le type d'image de l'original. Pixels et tout le reste inchangés.
+     */
+    public static byte[] formatPrecedent(byte[] copy, byte[] original) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(copy.length);
+        try (var in = new org.dcm4che3.io.DicomInputStream(new java.io.ByteArrayInputStream(copy));
+             var before = new org.dcm4che3.io.DicomInputStream(new java.io.ByteArrayInputStream(original))) {
+            var fmi = in.getFileMetaInformation();
+            var ds = in.readDataset();
+            var source = before.readDatasetUntilPixelData();
+            for (int tag : new int[] {org.dcm4che3.data.Tag.ImageType, org.dcm4che3.data.Tag.DerivationDescription,
+                    org.dcm4che3.data.Tag.SourceImageSequence}) {
+                ds.remove(tag);
+                if (source.contains(tag)) {
+                    ds.setValue(tag, source.getVR(tag), source.getValue(tag));
+                }
+            }
+            try (var dos = new org.dcm4che3.io.DicomOutputStream(out, org.dcm4che3.data.UID.ExplicitVRLittleEndian)) {
+                dos.writeDataset(fmi, ds);
+            }
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        return out.toByteArray();
+    }
+
     /** Annotation incrustée déclarée ({@code BurnedInAnnotation = YES}). */
     public static byte[] annotationIncrustee(PixelImage image) {
         return DicomFixture.of(image, 16, 0).str(0x00280301, "CS", "YES").bytes();

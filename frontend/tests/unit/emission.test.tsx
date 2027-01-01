@@ -149,6 +149,26 @@ describe('T-SEC-D08 émission clinique : mode dégradé avec avertissement expli
     expect(await screen.findByRole('heading', { name: 'Confirmez votre identité' })).toBeInTheDocument()
   })
 
+  it('T-SEC08 émission refusée par la limite du compte : dit que la copie n’est pas partie, garde la saisie, repart au second essai', async () => {
+    await loginAs('clinicien')
+    server.use(
+      http.post(`${cfg.apiOrigin}/api/emissions`, () =>
+        HttpResponse.json(
+          { type: 'urn:medimage:problem:rate-limited', title: 'x', status: 429, correlationId: 'corr-429' },
+          { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '9' } },
+        ), { once: true }),
+    )
+    renderAt(`/emission?image=${IDS.imgMarquable}`)
+    await chooseDest()
+    await userEvent.click(screen.getByRole('button', { name: 'Émettre la copie' }))
+    expect((await screen.findByTestId('emission-limitee')).textContent).toContain('La copie n’est pas partie')
+    expect(screen.getByTestId('retry-after').textContent).toBe('Réessayez dans 9 s.')
+    expect(screen.queryByTestId('emission-result')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Émettre la copie' }))
+    expect((await screen.findByTestId('emission-result')).textContent).toContain('Émise')
+    expect(screen.queryByTestId('emission-limitee')).toBeNull()
+  })
+
   it('T-SEC08 émission refusée pour saturation : délai Retry-After affiché', async () => {
     await loginAs('clinicien')
     server.use(

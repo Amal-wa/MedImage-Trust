@@ -59,6 +59,15 @@ describe('CU10 journal et alertes : pagination par curseur, filtres', () => {
     await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(3))
     expect(seen.map((s) => new URL(s.url).search)).toContain('?correlation=corr-j2')
   })
+  it('alertes : répétitions du même cas et dernière date ; tiret pour une règle qui ne les compte pas', async () => {
+    await loginAs('securite')
+    renderAt('/alertes')
+    const comptee = (await screen.findByRole('cell', { name: /^A1 — / })).closest('tr')!
+    expect(comptee.textContent).toMatch(/7, la dernière le 03\/12\/2026/)
+    const autre = screen.getByRole('cell', { name: /^DEGRADED_EMISSION — / }).closest('tr')!
+    expect(autre.textContent).not.toContain('la dernière le')
+  })
+
   it('alertes : filtre par règle, puis règle sans alerte', async () => {
     await loginAs('securite')
     renderAt('/alertes')

@@ -30,6 +30,7 @@ ancrage     = "MIT-LOG-v1" ‖ 0x00 ‖ 0x01 ‖ kid(2) ‖ jour(4) ‖ lastSeq(
 | Deux volumes | `api.journal.AnchorVolumes` | `<données>/anchors/<tenant>` ; copie : `medimage.anchors.copy.path`, sinon `<données>/anchors-copy/<tenant>` ; 700 et 600 |
 | Vérification, ancrage | `api.journal.JournalService` | à la demande (`POST /journal/verification`, une à la fois, sinon 503) et chaque jour |
 | Tâches quotidiennes | `api.journal.DailyChecks` | passage toutes les heures ; chaque contrôle une fois par jour (UTC), d'après le journal lui-même |
+| Alertes sur les comptes et les limites | base : V16, V17 | compteurs partagés par toutes les instances |
 | Outil | `ApiAdmin`, `journal-verify` | toutes les chaînes, code 3 en cas d'anomalie |
 
 Ordre de chaque jour : vérifier, puis ancrer. **Une chaîne en anomalie n'est jamais ancrée** : l'ancrage ne doit pas valider une chaîne
@@ -45,8 +46,47 @@ ligne de la clé active et les fichiers orphelins ([`stockage.md`](stockage.md))
 | `KEY_NOT_EXPORTED` | clé active sans export hors ligne ; chaîne de l'établissement, ou de la plateforme pour sa clé |
 | `ORPHAN_FILES` | fichiers chiffrés sans ligne en base ; chaîne de la plateforme |
 
-Chacune est levée une fois par jour au plus et par règle. L'inscription `CHAIN_ANCHORED` au journal rend visible un ancrage effacé des
+Chacune de ces alertes de contrôle est levée une fois par jour au plus et par règle. L'inscription `CHAIN_ANCHORED` au journal rend visible un ancrage effacé des
 deux volumes.
+
+## Alertes sur les comptes et les limites
+
+Levées et comptées par la base (V16, V17). Seuils : `AlertPolicy` et `UsagePolicy` de core, et nulle part ailleurs.
+
+| Alerte | Cause | Gravité |
+|---|---|---|
+| `SUCCESS_AFTER_FAILURES` | connexion réussie juste après une série de refus : **à traiter en premier** | haute |
+| `ORIGIN_FAILURES` | refus sur plusieurs comptes depuis une même origine | haute |
+| A1B, A1 | refus répétés sur un compte : 20 en une heure, 5 en 5 minutes | haute, moyenne |
+| A5 | rôle changé, second facteur retiré, administrateur créé ou réactivé, réglage ou quota changé | moyenne |
+| `EMISSION_LIMITED`, `LIMIT_EXCEEDED` | limite d'usage ([limites](limites.md)) | haute, moyenne |
+| A2 | 3 fichiers refusés en une heure, par compte | moyenne |
+| A3 | 3 extractions du lien patient refusées en une heure, par compte | haute |
+| A4 | 4 copies non marquées ou refus de RONI en 24 heures, par compte | moyenne |
+
+Détail des cas : [iam](../../iam/docs/iam.md#alertes-sur-les-comptes). Conduite à tenir :
+[mise en production](../../../docs/mise-en-production.md#quand-une-alerte-arrive).
+
+- **Une alerte par cas et par heure** (24 heures pour A4). La première est une entrée du journal, en ajout seul. Les répétitions font avancer son compteur
+  dans `security_alert` ; l'écran Alertes le montre, avec la dernière date.
+- **Dix cas par règle, par établissement et par heure.** Au-delà, une seule alerte « autres » les compte tous.
+  `SUCCESS_AFTER_FAILURES`, `EMISSION_LIMITED` et A2 à A5 ne sont jamais regroupées ainsi.
+- **A2, A3 et A4 se comptent dans le journal lui-même** (`AuditRepository.activityAlert`), sous le verrou de la chaîne. L'application ne garde
+  aucun compteur : un redémarrage n'efface rien, deux instances comptent ensemble. Décompte impossible : l'opération est refusée. Seule
+  exception, une copie non marquée déjà déposée : son alerte `DEGRADED_EMISSION` est écrite avec elle, et l'événement suivant la recompte
+  pour A4. Tests : `ActivityAlertsPostgresTest`, `EmissionPostgresTest.degradedAlertSurvivesRestart`.
+
+### Refus répétés
+
+Un client peut provoquer des refus à volonté. Leur nombre au journal est donc borné, par quart d'heure :
+
+| Plafond | Entrées |
+|---|---|
+| par compte ou par origine | 30 |
+| par chaîne, tous auteurs confondus | 300 |
+
+Au-delà, un refus reste un refus ; il est compté, puis résumé avec les autres dans une seule entrée `REFUSALS_SUMMARY`
+(`refusals:<nombre>`), toutes les 5 minutes au plus. Les compteurs d'alerte, eux, voient tous les essais.
 
 **Chaîne historique** (tenant par défaut, constat 55 de `docs/revue-coherence.md`) : les entrées d'avant V2 partent d'une genèse à zéro.
 La base rend cette genèse pour ce seul tenant (`audit_chain_genesis()`) ; les entrées ne sont ni réécrites ni recalculées, et la chaîne
@@ -62,11 +102,7 @@ Aucun compte n'appartient à la plateforme : ses alertes ne sont pas dans la PWA
 
 ## Limites assumées
 
-* Suppression des **dernières** lignes après le dernier ancrage : non détectable par la chaîne ; fenêtre bornée à un jour.
-* Un attaquant qui obtient K_log **et** l'accès aux deux volumes peut forger un historique : K_log doit rester hors de portée
-  de l'administrateur (SEC10).
-* Les deux volumes sont sur le même disque tant que `medimage.anchors.copy.path` n'est pas réglé (`docs/mise-en-production.md`).
-* Les clés d'ancrage sont dérivées de KEK présentes sur le même serveur : la prise du compte `deploy` donne la base **et** la clé. La trace qui
-  reste est l'empreinte de tête écrite chaque jour dans le journal du serveur, si elle est recopiée ailleurs.
-* Sans KEK de plateforme, une chaîne sans clé d'établissement n'est pas ancrée : sa réécriture complète ne serait pas détectable.
+* La preuve du journal repose sur l'ancrage quotidien. À régler en production : un second volume hors du serveur
+  (`medimage.anchors.copy.path`), la KEK de la plateforme, et la recopie du journal du serveur
+  ([mise en production](../../../docs/mise-en-production.md)).
 * **Rétention** : `RetentionService` et `audit_purge_through()` existent et sont testés, mais aucune tâche ne les lance.

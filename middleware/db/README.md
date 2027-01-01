@@ -15,7 +15,7 @@ Une seule base, une seule suite de numéros, deux dossiers :
 
 | Dossier | Versions |
 |---|---|
-| [`api/db/migration`](../api/db/migration) | V1, V2, V7 à V10, V14, V15 |
+| [`api/db/migration`](../api/db/migration) | V1, V2, V7 à V10, V14 à V17 |
 | [`iam/db/migration`](../iam/db/migration) | V3 à V6, V11 à V13 |
 
 Une migration publiée ne change plus jamais. Règles pour en écrire une :

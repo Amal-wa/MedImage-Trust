@@ -105,6 +105,27 @@ class ImageResourceTest {
     }
 
     @Test
+    @DisplayName("Quota atteint : décidé avant la lecture du corps, 429 typé avec l'attente ; le fichier n'atteint pas le service")
+    void quotaBeforeBody() throws Exception {
+        java.io.ByteArrayInputStream body = new java.io.ByteArrayInputStream(FILE);
+        List<Long> asked = new ArrayList<>();
+        ImageResource resource = new ImageResource(service, new ProcessingQueue(Runnable::run), e -> { },
+                java.time.Clock.systemUTC(), (who, bytes) -> {
+                    assertEquals(FILE.length, body.available(), "rien n'est lu avant la décision");
+                    asked.add(bytes);
+                    return java.util.Optional.of(java.time.Duration.ofSeconds(4_321));
+                });
+        jakarta.ws.rs.core.Response r = resource.importerImage(new tn.medimagetrust.common.security.TokenSecurityContext(WHO, true),
+                ImageCalls.digest(FILE), "300", body);
+        assertEquals(429, r.getStatus());
+        assertEquals("4321", r.getHeaderString("Retry-After"));
+        assertTrue(r.getEntity().toString().contains("urn:medimage:problem:import-quota-exceeded"));
+        assertEquals(List.of(300L), asked);
+        assertEquals(0, body.available(), "corps jeté : la réponse arrive au client");
+        assertTrue(reached.isEmpty(), reached.toString());
+    }
+
+    @Test
     @DisplayName("SEC08 : trois envois en cours → 503 avec Retry-After, corps jeté sans être gardé")
     void uploadsAreBounded() {
         ProcessingQueue queue = new ProcessingQueue(Runnable::run);

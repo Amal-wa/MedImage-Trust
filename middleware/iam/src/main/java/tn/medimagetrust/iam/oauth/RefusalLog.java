@@ -77,6 +77,15 @@ public final class RefusalLog {
      */
     public boolean refused(Endpoint endpoint, RefusalReason reason, UUID chainTenant, String declaredTenant,
                            String login, String actor, String clientIp) {
+        return refused(endpoint, reason, chainTenant, declaredTenant, login, actor, clientIp, login);
+    }
+
+    /**
+     * Même chose ; {@code watched} : identifiant sous lequel l'essai est compté. Une ré-authentification n'a pas d'identifiant
+     * saisi, mais compte avec les connexions du même compte.
+     */
+    boolean refused(Endpoint endpoint, RefusalReason reason, UUID chainTenant, String declaredTenant, String login,
+                    String actor, String clientIp, String watched) {
         String ip = clientIp == null ? "inconnue" : pseudonym(clientIp);
         Object[] args = {endpoint.path(), reason.name(), declaredTenant == null ? "-" : declaredTenant,
                 login == null ? "-" : login, ip, actor == null ? "-" : actor};
@@ -86,9 +95,28 @@ public final class RefusalLog {
             return false;
         }
         SafeLog.warn(line, args);
+        if (endpoint.auditType() == AuditEventType.LOGIN_REFUSED
+                && !watched(reason, declaredTenant, watched, actor, clientIp)) {
+            return false; // compté, et résumé plus tard avec d'autres : le journal ne se remplit pas
+        }
         UUID tenant = chainTenant == null ? TenantIds.PLATFORM : chainTenant;
         return Audit.record(audit.get(), AuditEvent.of(tenant, endpoint.auditType(), actor, null,
                 AuditOutcome.FAILURE, reason.auditReason(), clock));
+    }
+
+    /**
+     * Compte l'essai et lève les alertes dues ; vrai si le refus s'écrit un par un. Le même appel pour toute raison : ni la
+     * réponse ni sa durée ne disent si le compte existe. Compteurs indisponibles : la connexion reste refusée, le refus s'écrit.
+     */
+    private boolean watched(RefusalReason reason, String tenant, String login, String actor, String clientIp) {
+        String tried = login != null ? login : actor == null ? null : "#" + actor;
+        try {
+            return throttle.refused(new ThrottleStore.Refusal(tenant, tried, actor, clientIp,
+                    reason != RefusalReason.THROTTLED && tried != null), clock.instant());
+        } catch (RuntimeException e) {
+            SafeLog.errorWithCause("Alertes sur les connexions indisponibles", e);
+            return true;
+        }
     }
 
     private String pseudonym(String clientIp) {

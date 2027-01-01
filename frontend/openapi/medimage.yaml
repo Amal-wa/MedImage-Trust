@@ -17,6 +17,9 @@ info:
     - erreurs : `application/problem+json` (RFC 9457) avec `correlationId`, sans trace, chemin, attribut DICOM ni
       donnée de santé (SEC07, SEC-P01) ;
     - saturation : 429 ou 503 avec `Retry-After` en secondes (SEC08) ;
+    - limites par compte (429, type `urn:medimage:problem:rate-limited`), par minute : lecture 300, import et décision RONI 20,
+      émission 20, vérification et analyse 20, administration 60. Comptées avant la lecture du corps et avant la
+      ré-authentification ; quota quotidien d'import en plus (`urn:medimage:problem:import-quota-exceeded`) ;
     - ré-authentification : une opération critique répond 401 avec
       `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age=300` si `auth_time` date de plus
       de 5 min (SEC02, RFC 9470) ; elles sont marquées `x-reauth: true`. Le corps problem+json porte alors
@@ -128,6 +131,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
     post:
       tags: [images]
       operationId: importerImage
@@ -186,6 +190,7 @@ paths:
               schema: { $ref: '#/components/schemas/Image' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /images/{imageId}/apercu:
     parameters: [{ $ref: '#/components/parameters/ImageId' }]
@@ -207,6 +212,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}/roni-masque:
@@ -225,6 +231,7 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /images/{imageId}/decision-roni:
@@ -255,6 +262,7 @@ paths:
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
 
   /destinataires:
@@ -280,6 +288,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /protocoles:
     get:
@@ -297,6 +306,7 @@ paths:
                 items: { $ref: '#/components/schemas/Protocole' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /emissions:
     post:
@@ -354,6 +364,7 @@ paths:
               schema: { $ref: '#/components/schemas/Emission' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /exports-recherche:
     post:
@@ -419,6 +430,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /reception/{emissionId}:
     parameters: [{ $ref: '#/components/parameters/EmissionId' }]
@@ -434,6 +446,7 @@ paths:
               schema: { $ref: '#/components/schemas/CopieRecue' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /reception/{emissionId}/apercu:
     parameters: [{ $ref: '#/components/parameters/EmissionId' }]
@@ -455,6 +468,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /reception/{emissionId}/copie:
@@ -475,6 +489,7 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/SatureOuNonConfigure' }
 
   /verifications:
@@ -530,6 +545,7 @@ paths:
               schema: { $ref: '#/components/schemas/Verification' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /extractions-lien:
     post:
@@ -625,6 +641,7 @@ paths:
               schema: { $ref: '#/components/schemas/Analyse' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /alertes:
     get:
@@ -656,6 +673,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /journal:
     get:
@@ -692,6 +710,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /journal/verification:
     post:
@@ -724,6 +743,7 @@ paths:
                         entree: { $ref: '#/components/schemas/NumeroEntree' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes:
@@ -765,6 +785,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
     post:
       tags: [administration]
@@ -799,6 +820,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes/{compteId}:
@@ -841,6 +863,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes/{compteId}/activation:
@@ -871,6 +894,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes/{compteId}/second-facteur:
@@ -904,6 +928,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
 
   /admin/comptes/{compteId}/mot-de-passe:
@@ -938,6 +963,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
         '503': { $ref: '#/components/responses/Indisponible' }
 
   /activation/debut:
@@ -1045,6 +1071,7 @@ paths:
                 items: { $ref: '#/components/schemas/Parametre' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /admin/parametres/{cle}:
     parameters:
@@ -1067,7 +1094,7 @@ paths:
               required: [valeur]
               additionalProperties: false
               properties:
-                valeur: { $ref: '#/components/schemas/OuiNon' }
+                valeur: { $ref: '#/components/schemas/ValeurParametre' }
       responses:
         '200':
           description: paramètre modifié
@@ -1077,6 +1104,7 @@ paths:
         '400': { $ref: '#/components/responses/Probleme' }
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
 
   /cles:
     get:
@@ -1094,6 +1122,7 @@ paths:
                 items: { $ref: '#/components/schemas/ClePublique' }
         '401': { $ref: '#/components/responses/NonAuthentifie' }
         '404': { $ref: '#/components/responses/Introuvable' }
+        '429': { $ref: '#/components/responses/Sature' }
     post:
       tags: [clés]
       operationId: creerCle
@@ -1165,6 +1194,7 @@ paths:
         '401': { $ref: '#/components/responses/NonAuthentifieOuReauth' }
         '404': { $ref: '#/components/responses/Introuvable' }
         '409': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Sature' }
 
 components:
   securitySchemes:
@@ -1276,7 +1306,12 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Probleme' }
     Sature:
-      description: trop de requêtes (SEC08)
+      description: |
+        Trop de requêtes (SEC08). `Retry-After` : secondes avant un nouvel essai. Rien n'a été enregistré.
+        - `urn:medimage:problem:rate-limited` : limite du compte pour cette famille d'opérations ;
+        - `urn:medimage:problem:import-quota-exceeded` : quota d'import de la journée, du compte ou de l'établissement ;
+          `Retry-After` mène à minuit UTC, 86 400 au plus ;
+        - `about:blank` : trop de nouvelles clés en 24 heures.
       headers:
         Retry-After: { $ref: '#/components/headers/RetryAfter' }
       content:
@@ -1538,7 +1573,8 @@ components:
     RegleAlerte:
       type: string
       enum: [A1, A1B, A2, A3, A4, A5, A6, A7, ANCHOR_FAILURE, VERIFICATION_STALE, DEGRADED_EMISSION,
-             SAME_ORIGIN_ACTIVATION, SERVICE_NOT_CONFIGURED, ORPHAN_FILES, KEY_NOT_EXPORTED]
+             SAME_ORIGIN_ACTIVATION, SERVICE_NOT_CONFIGURED, ORPHAN_FILES, KEY_NOT_EXPORTED, ORIGIN_FAILURES,
+             SUCCESS_AFTER_FAILURES, LIMIT_EXCEEDED, EMISSION_LIMITED]
     Alerte:
       type: object
       required: [id, regle, horodatage, gravite]
@@ -1549,6 +1585,11 @@ components:
         gravite: { type: string, enum: [haute, moyenne, basse] }
         acteur: { type: string, maxLength: 64, description: compte de l'événement déclencheur ; absent s'il est inconnu }
         detail: { type: string, maxLength: 64, description: 'précision de la règle : code ou identifiant technique' }
+        occurrences:
+          type: integer
+          minimum: 1
+          description: fois où le même cas s'est présenté dans la fenêtre de l'alerte ; absent pour une règle qui ne les compte pas
+        derniereFois: { type: string, format: date-time, description: dernière de ces fois }
         correlationId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
     EvenementAudit:
       type: object
@@ -1644,17 +1685,21 @@ components:
         error: { type: string }
     CleParametre:
       type: string
-      enum: [emission_degradee, deuxieme_personne, texte_incruste, refus_copies_non_marquees]
-    OuiNon:
+      enum: [emission_degradee, deuxieme_personne, texte_incruste, refus_copies_non_marquees, import_fichiers_compte,
+             import_fichiers_etablissement, import_volume_compte, import_volume_etablissement]
+    ValeurParametre:
+      description: '`oui` ou `non` ; pour un quota, un entier entre `minimum` et `maximum`, en texte (400 sinon)'
       type: string
-      enum: [oui, non]
+      pattern: '^(oui|non|[1-9][0-9]{0,6})$'
     Parametre:
       type: object
       required: [cle, valeur, description]
       properties:
         cle: { $ref: '#/components/schemas/CleParametre' }
-        valeur: { $ref: '#/components/schemas/OuiNon' }
+        valeur: { $ref: '#/components/schemas/ValeurParametre' }
         description: { type: string, maxLength: 256 }
+        minimum: { type: integer, minimum: 1, description: quota seulement }
+        maximum: { type: integer, minimum: 1, description: quota seulement }
     Kid:
       description: numéro de clé, unique sur la plateforme
       type: integer

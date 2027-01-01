@@ -2,7 +2,7 @@ package tn.medimagetrust.audit;
 
 /**
  * Types d'événements journalisés (SEC07). Liste fermée : aucun type libre. C'est la seule liste des types de la chaîne :
- * le {@code CHECK} de {@code audit_log} (V1, remplacé par V9, V10, V14 et V15) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
+ * le {@code CHECK} de {@code audit_log} (V1, remplacé par V9, V10, V14, V15 et V16) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
  * core ({@code AuditEventType}) y a une image fixée et testée ({@code AuditChainSink}, {@code AuditAdaptersTest}).
  */
 public enum EventType {
@@ -55,6 +55,8 @@ public enum EventType {
     ORPHANS_CHECKED,
     /** Établissement sans clé utilisable : opération refusée (503), déclenche une alerte du même nom. */
     SERVICE_NOT_CONFIGURED,
+    /** Refus répétés non écrits un par un : {@code refusals:<nombre>} ; écrit par la base, une entrée pour tous. */
+    REFUSALS_SUMMARY,
     /** Alerte levée par le moteur de règles, inscrite dans la chaîne pour qu'on ne puisse pas la masquer (CA15). */
     ALERT_RAISED
 }

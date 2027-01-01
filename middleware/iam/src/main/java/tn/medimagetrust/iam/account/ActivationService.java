@@ -296,15 +296,9 @@ public final class ActivationService {
             return RefusalReason.BAD_LENGTH;
         }
         try {
+            boolean taken = store.takeAttempt(v.tenant(), v.account().id(), now); // compté avant la vérification
             boolean ok = hasher.verify(input, v.account().passwordPhc()).matches();
-            if (ThrottlePolicy.waitRemaining(v.account().throttle(), now).isPresent()) {
-                return RefusalReason.LOCKED;
-            }
-            if (!ok) {
-                store.recordFailure(v.tenant(), v.account().id(), now);
-                return RefusalReason.BAD_PASSWORD;
-            }
-            return null;
+            return !taken ? RefusalReason.LOCKED : ok ? null : RefusalReason.BAD_PASSWORD;
         } finally {
             Arrays.fill(input, (byte) 0);
         }

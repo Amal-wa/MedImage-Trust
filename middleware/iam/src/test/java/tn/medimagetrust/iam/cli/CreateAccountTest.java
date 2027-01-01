@@ -19,6 +19,7 @@ import tn.medimagetrust.iam.store.data.RepositoryIamStore;
 import tn.medimagetrust.iam.testsupport.IamFixture;
 import tn.medimagetrust.iam.testsupport.InMemoryIamStore;
 import tn.medimagetrust.iam.testsupport.TestSigningKeyProvider;
+import tn.medimagetrust.iam.testsupport.TestSupport;
 import tn.medimagetrust.iam.throttle.ThrottlePolicy;
 
 import java.io.PrintWriter;
@@ -58,6 +59,7 @@ class CreateAccountTest {
 
     private final SecureRandom random = new SecureRandom();
     private InMemoryIamStore store;
+    private TestSupport.RecordingAuditSink audit;
     private PasswordHasher hasher;
     private TotpSecretCipher cipher;
     private String phc;
@@ -67,6 +69,7 @@ class CreateAccountTest {
     @BeforeEach
     void setUp() {
         store = new InMemoryIamStore();
+        audit = new TestSupport.RecordingAuditSink();
         hasher = new PasswordHasher(new PasswordHasher.Params(1024, 1, 1), random);
         TestSigningKeyProvider keys = new TestSigningKeyProvider(Instant.parse("2026-11-01T00:00:00Z"));
         cipher = new TotpSecretCipher(keys::totpKey, random);
@@ -87,7 +90,7 @@ class CreateAccountTest {
     }
 
     private Optional<CreateAccount.Created> create(IamStore s, CreateAccount.Options o) {
-        return CreateAccount.create(s, o, phc, cipher, hasher, random, out);
+        return CreateAccount.create(s, audit, o, phc, cipher, hasher, random, out);
     }
 
     @Test
@@ -230,6 +233,22 @@ class CreateAccountTest {
         Files.writeString(file, "  \n", StandardCharsets.UTF_8);
         assertThrows(IllegalStateException.class, () -> CreateAccount.readDbPasswordFile(file));
         assertThrows(IllegalStateException.class, () -> CreateAccount.readDbPasswordFile(dir.resolve("absent")));
+    }
+
+    @Test
+    @DisplayName("Création écrite au journal avant le compte, administrateur compris ; journal en panne : aucun compte")
+    void auditedBeforeCreation() {
+        UUID t = IamFixture.newTenant(store, "hopital-journal");
+        CreateAccount.Created c = create(store, options("--tenant", t.toString())).orElseThrow();
+        assertEquals(List.of("account_created " + c.id() + ".new", "role_added " + c.id() + ".aad"),
+                audit.events.stream().map(e -> e.reason() + " " + e.resource()).toList());
+        assertTrue(audit.events.stream().allMatch(e -> e.tenant().equals(t) && e.actor().startsWith("cli")));
+
+        audit.fail = true;
+        UUID other = IamFixture.newTenant(store, "hopital-journal-2");
+        assertTrue(create(store, options("--tenant", other.toString())).isEmpty());
+        assertTrue(store.findAccountByLogin(other, LOGIN).isEmpty());
+        assertTrue(output.toString().contains("Audit impossible"));
     }
 
     @Test

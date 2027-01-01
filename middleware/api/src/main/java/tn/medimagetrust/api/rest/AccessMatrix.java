@@ -5,6 +5,7 @@ import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.Path;
+import tn.medimagetrust.common.limit.RequestFamily;
 import tn.medimagetrust.common.security.RequireRecentAuth;
 import tn.medimagetrust.common.security.SecurityAnnotations;
 
@@ -17,6 +18,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
+import static tn.medimagetrust.common.limit.RequestFamily.ADMINISTRATION;
+import static tn.medimagetrust.common.limit.RequestFamily.CHECK;
+import static tn.medimagetrust.common.limit.RequestFamily.EMISSION;
+import static tn.medimagetrust.common.limit.RequestFamily.IMPORT;
+import static tn.medimagetrust.common.limit.RequestFamily.READ;
 import static tn.medimagetrust.common.security.Roles.ADMINISTRATEUR;
 import static tn.medimagetrust.common.security.Roles.ALL;
 import static tn.medimagetrust.common.security.Roles.CHERCHEUR;
@@ -27,7 +33,7 @@ import static tn.medimagetrust.common.security.Roles.SPECIALISTE;
 /**
  * Matrice des droits d'api : <b>source unique</b> (dossier v2.6, annexe G ; {@code middleware/api/docs/droits.md}).
  *
- * <p>Une ligne par opération : méthode HTTP, gabarit de chemin, rôles admis, ré-authentification exigée. Elle est
+ * <p>Une ligne par opération : méthode HTTP, gabarit de chemin, rôles admis, ré-authentification exigée, famille de limite. Elle est
  * appliquée par {@link AccessMatrixFilter} et comparée au démarrage aux annotations de chaque méthode de ressource
  * ({@link AccessMatrixFeature}). {@code AccessMatrixTest} la compare au contrat de la PWA et joue chaque rôle sur
  * chaque opération.</p>
@@ -51,15 +57,17 @@ public final class AccessMatrix {
      * @param roles     rôles admis ; vide seulement pour une opération publique
      * @param reauth    vrai si une authentification de moins de {@value #REAUTH_SECONDS} s est exigée
      * @param isPublic  vrai si aucun jeton n'est exigé
+     * @param family    famille dont la limite par compte s'applique ({@link UsageLimitFilter}) ; {@code null} seulement pour une
+     *                  opération publique, qui n'a pas de compte
      */
     public record Rule(String operation, String method, String template, Set<String> roles, boolean reauth,
-                       boolean isPublic) {
+                       boolean isPublic, RequestFamily family) {
         public Rule {
             Objects.requireNonNull(operation, "operation");
             Objects.requireNonNull(method, "method");
             Objects.requireNonNull(template, "template");
             roles = Set.copyOf(roles);
-            if (isPublic != roles.isEmpty() || isPublic && reauth) {
+            if (isPublic != roles.isEmpty() || isPublic && reauth || isPublic != (family == null)) {
                 throw new IllegalArgumentException("Règle incohérente : " + operation);
             }
         }
@@ -67,43 +75,43 @@ public final class AccessMatrix {
 
     private static final List<Rule> RULES = List.of(
             open("sante", "GET", "/health"),
-            new Rule("whoami", "GET", "/whoami", ALL, false, false),
+            new Rule("whoami", "GET", "/whoami", ALL, false, false, READ),
 
-            rule("listerImages", "GET", "/images", CLINICIEN, SPECIALISTE),
-            rule("importerImage", "POST", "/images", CLINICIEN, SPECIALISTE),
-            rule("lireImage", "GET", "/images/{imageId}", CLINICIEN, SPECIALISTE),
-            rule("apercuImage", "GET", "/images/{imageId}/apercu", CLINICIEN, SPECIALISTE),
-            rule("masqueRoni", "GET", "/images/{imageId}/roni-masque", CLINICIEN, SPECIALISTE),
-            rule("deciderRoni", "POST", "/images/{imageId}/decision-roni", CLINICIEN, SPECIALISTE),
+            rule(READ, "listerImages", "GET", "/images", CLINICIEN, SPECIALISTE),
+            rule(IMPORT, "importerImage", "POST", "/images", CLINICIEN, SPECIALISTE),
+            rule(READ, "lireImage", "GET", "/images/{imageId}", CLINICIEN, SPECIALISTE),
+            rule(READ, "apercuImage", "GET", "/images/{imageId}/apercu", CLINICIEN, SPECIALISTE),
+            rule(READ, "masqueRoni", "GET", "/images/{imageId}/roni-masque", CLINICIEN, SPECIALISTE),
+            rule(IMPORT, "deciderRoni", "POST", "/images/{imageId}/decision-roni", CLINICIEN, SPECIALISTE),
 
-            rule("listerDestinataires", "GET", "/destinataires", CLINICIEN),
-            rule("listerProtocoles", "GET", "/protocoles", CLINICIEN),
-            critical("emettreClinique", "POST", "/emissions", CLINICIEN),
-            rule("lireEmission", "GET", "/emissions/{emissionId}", CLINICIEN),
-            critical("exporterRecherche", "POST", "/exports-recherche", CLINICIEN),
+            rule(READ, "listerDestinataires", "GET", "/destinataires", CLINICIEN),
+            rule(READ, "listerProtocoles", "GET", "/protocoles", CLINICIEN),
+            critical(EMISSION, "emettreClinique", "POST", "/emissions", CLINICIEN),
+            rule(READ, "lireEmission", "GET", "/emissions/{emissionId}", CLINICIEN),
+            critical(EMISSION, "exporterRecherche", "POST", "/exports-recherche", CLINICIEN),
 
-            rule("listerReception", "GET", "/reception", SPECIALISTE, CHERCHEUR),
-            rule("lireCopieRecue", "GET", "/reception/{emissionId}", SPECIALISTE, CHERCHEUR),
-            rule("apercuCopie", "GET", "/reception/{emissionId}/apercu", SPECIALISTE, CHERCHEUR),
-            rule("telechargerCopie", "GET", "/reception/{emissionId}/copie", SPECIALISTE, CHERCHEUR),
+            rule(READ, "listerReception", "GET", "/reception", SPECIALISTE, CHERCHEUR),
+            rule(READ, "lireCopieRecue", "GET", "/reception/{emissionId}", SPECIALISTE, CHERCHEUR),
+            rule(READ, "apercuCopie", "GET", "/reception/{emissionId}/apercu", SPECIALISTE, CHERCHEUR),
+            rule(READ, "telechargerCopie", "GET", "/reception/{emissionId}/copie", SPECIALISTE, CHERCHEUR),
 
-            rule("verifier", "POST", "/verifications", SPECIALISTE, RESPONSABLE_SECURITE),
-            rule("lireVerification", "GET", "/verifications/{traitementId}", SPECIALISTE, RESPONSABLE_SECURITE),
-            critical("extraireLien", "POST", "/extractions-lien", CLINICIEN),
-            critical("analyser", "POST", "/analyses", RESPONSABLE_SECURITE),
-            rule("lireAnalyse", "GET", "/analyses/{traitementId}", RESPONSABLE_SECURITE),
+            rule(CHECK, "verifier", "POST", "/verifications", SPECIALISTE, RESPONSABLE_SECURITE),
+            rule(READ, "lireVerification", "GET", "/verifications/{traitementId}", SPECIALISTE, RESPONSABLE_SECURITE),
+            critical(CHECK, "extraireLien", "POST", "/extractions-lien", CLINICIEN),
+            critical(CHECK, "analyser", "POST", "/analyses", RESPONSABLE_SECURITE),
+            rule(READ, "lireAnalyse", "GET", "/analyses/{traitementId}", RESPONSABLE_SECURITE),
 
-            rule("listerAlertes", "GET", "/alertes", RESPONSABLE_SECURITE),
-            rule("lireJournal", "GET", "/journal", RESPONSABLE_SECURITE),
-            rule("verifierChaine", "POST", "/journal/verification", RESPONSABLE_SECURITE),
+            rule(READ, "listerAlertes", "GET", "/alertes", RESPONSABLE_SECURITE),
+            rule(READ, "lireJournal", "GET", "/journal", RESPONSABLE_SECURITE),
+            rule(CHECK, "verifierChaine", "POST", "/journal/verification", RESPONSABLE_SECURITE),
 
-            rule("listerParametres", "GET", "/admin/parametres", ADMINISTRATEUR),
-            critical("modifierParametre", "PUT", "/admin/parametres/{cle}", ADMINISTRATEUR),
+            rule(ADMINISTRATION, "listerParametres", "GET", "/admin/parametres", ADMINISTRATEUR),
+            critical(ADMINISTRATION, "modifierParametre", "PUT", "/admin/parametres/{cle}", ADMINISTRATEUR),
 
-            rule("listerCles", "GET", "/cles", RESPONSABLE_SECURITE),
-            critical("creerCle", "POST", "/cles", RESPONSABLE_SECURITE),
-            critical("renouvelerCle", "POST", "/cles/{kid}/renouvellement", RESPONSABLE_SECURITE),
-            critical("revoquerCle", "POST", "/cles/{kid}/revocation", RESPONSABLE_SECURITE));
+            rule(ADMINISTRATION, "listerCles", "GET", "/cles", RESPONSABLE_SECURITE),
+            critical(ADMINISTRATION, "creerCle", "POST", "/cles", RESPONSABLE_SECURITE),
+            critical(ADMINISTRATION, "renouvelerCle", "POST", "/cles/{kid}/renouvellement", RESPONSABLE_SECURITE),
+            critical(ADMINISTRATION, "revoquerCle", "POST", "/cles/{kid}/revocation", RESPONSABLE_SECURITE));
 
     private static final Map<String, Rule> BY_ROUTE = index(RULES);
 
@@ -186,15 +194,15 @@ public final class AccessMatrix {
     }
 
     private static Rule open(String operation, String method, String template) {
-        return new Rule(operation, method, template, Set.of(), false, true);
+        return new Rule(operation, method, template, Set.of(), false, true, null);
     }
 
-    private static Rule rule(String operation, String method, String template, String... roles) {
-        return new Rule(operation, method, template, Set.of(roles), false, false);
+    private static Rule rule(RequestFamily family, String operation, String method, String template, String... roles) {
+        return new Rule(operation, method, template, Set.of(roles), false, false, family);
     }
 
-    private static Rule critical(String operation, String method, String template, String... roles) {
-        return new Rule(operation, method, template, Set.of(roles), true, false);
+    private static Rule critical(RequestFamily family, String operation, String method, String template, String... roles) {
+        return new Rule(operation, method, template, Set.of(roles), true, false, family);
     }
 
     private static Map<String, Rule> index(List<Rule> rules) {

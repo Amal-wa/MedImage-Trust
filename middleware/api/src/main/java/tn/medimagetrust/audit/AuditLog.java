@@ -63,8 +63,10 @@ public final class AuditLog {
 
     private void raise(AuditEvent event, List<Alert> alerts) {
         for (Alert alert : alerts) {
-            write(new AuditEvent(event.timestamp(), EventType.ALERT_RAISED, "system",
-                    alert.rule().name(), Result.SUCCESS, event.correlationId()));
+            if (!AlertEngine.counted(alert.rule())) { // sinon, déjà inscrite avec son compteur
+                write(new AuditEvent(event.timestamp(), EventType.ALERT_RAISED, "system",
+                        alert.rule().name(), Result.SUCCESS, event.correlationId()));
+            }
             deliver(alert);
         }
     }

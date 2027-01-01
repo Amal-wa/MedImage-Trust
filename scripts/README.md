@@ -66,10 +66,11 @@ bash scripts/ci/e2e-iam/run.sh all
 | `prod/add-account.sh --tenant <uuid> --login <id> --etab <code> --roles <rôles>` | prod, en deploy, dans un terminal : compte ajouté à un tenant existant (`CreateAccount --tenant`), mêmes règles que `create-first-admin.sh` ; refus précis (format, rôle, tenant inconnu ou suspendu, identifiant pris) |
 | `prod/disable-account.sh --tenant <uuid> --login <id> [--enable]` | prod, en deploy, dans un terminal : compte désactivé (connexion, échange, rafraîchissement, ré-authentification refusés ; famille présentée révoquée) ou réactivé ; audit `ACCOUNT_ADMIN` d'abord (`AccountAdmin`) |
 | `prod/reset-mfa.sh --tenant <uuid> --login <id>` | prod, en deploy, dans un terminal : nouveau secret TOTP en attente et 10 nouveaux codes de secours, affichés une fois ; audit `ACCOUNT_ADMIN` (`mfa_reset`) |
-| `prod/prepare-api.sh` | prod, en deploy, avant le premier déploiement qui apporte V7 et les suivantes, idempotent : magasin des KEK (dossier, mot de passe, Elytron), répertoire de données, tas mémoire explicite, HTTP/2 désactivé (`limits.cli`) ; redémarre WildFly si quelque chose a changé |
+| `prod/prepare-api.sh` | prod, en deploy, avant le premier déploiement qui apporte V7 et les suivantes, idempotent : magasin des KEK (dossier, mot de passe, Elytron), répertoire de données, tas mémoire explicite, HTTP/2 désactivé (`limits.cli`), filtre de désérialisation ; redémarre WildFly si quelque chose a changé |
 | `prod/api-admin.sh <commande>` | prod, en deploy, dans un terminal : établissement émetteur, KEK (`key-new`, `keys`, `key-export`, `key-restore`), émission dégradée, validation par une deuxième personne, relations d'échange, annuaire, protocoles, habilitations, vérification du journal et des ancrages (`journal-verify`) (`ApiAdmin`) ; audit d'abord ; `--help` |
 | `wildfly/api-keys.cli` | credential store Elytron `medimage-api-keks` (lecture seule, mot de passe masqué), propriétés `medimage.api.credential-store.path` et `medimage.data.path` |
 | `wildfly/KekStoreInit.java` | crée le magasin des KEK, vide, et son mot de passe masqué (600) ; ne remplace jamais un magasin ; appelé par `prepare_api` |
+| `wildfly/serial-filter.txt` | filtre de désérialisation de la JVM de WildFly : classes permises et limites, tout le reste refusé ; voir [Filtre de désérialisation](#filtre-de-désérialisation) |
 | `wildfly/WildflySettings.java` | relève, remet et compare les réglages d'une instance (`update-wildfly.sh`) ; nomme les réglages, jamais leur valeur ; testé par `ci/update-wildfly-test.sh` |
 | `lib/tool.sh`, `lib/iam-tool.sh`, `lib/api-tool.sh` | contrôles communs (deploy, terminal, version active, base à jour) et lancement des outils Java d'iam et d'api |
 | `lib/db.sh` | migrations des bases par l'outil `db-migrate` (module Maven `middleware/db`, livré avec chaque version, lancé par le java du serveur ou du runner) : `validate`, `migrate`, `info`, aucune commande `clean` ; configuration `middleware/db/flyway.conf`, connexion par fichier (600), jamais en argument |
@@ -82,7 +83,9 @@ bash scripts/ci/e2e-iam/run.sh all
 | `wildfly/dev.properties`, `prod.properties` | toutes les propriétés des `.cli` ; en prod, `@MIT_DOMAIN@` est remplacé à l'exécution |
 | `wildfly/versions.properties` | versions épinglées et sommes SHA-256 : WildFly (42.0.0.Final), pilote PostgreSQL, PostgreSQL (version majeure) ; Flyway n'y figure plus : sa version est celle du POM (outil de migration) |
 | `lib/common.sh` | fonctions communes (journal, jboss-cli, configuration ; démarrage, rechargement et arrêt de WildFly, jugés sur l'état réel du serveur, en `MIT_WILDFLY_TIMEOUT` secondes au plus, 300 par défaut ; aucun script n'envoie `:reload` ou `:shutdown` lui-même ; téléchargement vérifié, passage au service systemd en prod) |
-| `lib/prod-checks.sh` | contrôles de prod communs au serveur et au runner : chaîne, SAN, expiration, CAA, DNSSEC |
+| `lib/prod-checks.sh` | contrôles de prod communs au serveur et au runner : chaîne, SAN, expiration, CAA, DNSSEC ; `/api/whoami` sans jeton |
+| `ci/checks-test.sh` | CI et poste, sans serveur : `/api/whoami` (seul un 401 passe) et filtre de désérialisation (liste fermée, objet hors liste refusé par un vrai java, filtre absent signalé) |
+| `ci/SerialFilterProbe.java` | preuve du filtre : désérialise des objets dans sa JVM, ou dans celle de WildFly en service (banc) |
 | `prod/bootstrap-server.sh` | préparation d'un serveur Ubuntu 24.04 neuf (root, une fois, idempotent) : voir [Mise en production](../docs/mise-en-production.md) |
 | `prod/activate.sh <sha>` | sur le serveur : migrations et clés d'iam, bascule de `current` vers `releases/<sha>`, `deploy.sh prod` ; garde 3 versions |
 | `prod/rollback.sh <sha>` | sur le serveur : retour à la version précédente après un échec (WildFly redémarré s'il ne répond plus), avec son test de fumée |
@@ -118,7 +121,7 @@ scripts/update-wildfly.sh dev      # quand une nouvelle version de WildFly sort
    d'identifiants Elytron), `iam.env`
    lu par `bin/standalone.conf`, magasin PKCS#12 créé par `wildfly/iam-rotate-key.sh --init` ; installe le module
    `org.postgresql` (jar du build, `middleware/db/target/lib/`, sans téléchargement ; somme SHA-256 de `versions.properties`) ; prépare api : `$MIT_BASE/api`
-   (magasin des KEK `kek-store.cs`, mot de passe masqué `kek-store.cs.mask`), `$MIT_BASE/data` (700), tas `-Xms1g -Xmx2560m` ;
+   (magasin des KEK `kek-store.cs`, mot de passe masqué `kek-store.cs.mask`), `$MIT_BASE/data` (700), tas `-Xms1g -Xmx2560m`, filtre `-Djdk.serialFilter` ;
 5. démarre WildFly, puis applique `tls.cli`, `limits.cli`, `default-host.cli`, `add-host.cli` (admin), `hsts.cli`,
    les en-têtes de la PWA sur www (`frontend/security/www-headers.<env>.cli` ; prod : `@MIT_DOMAIN@` remplacé par
    `MIT_DOMAIN` ; un filtre existant reçoit la valeur courante), `add-api.cli` (hôtes api et iam), `cors.cli`
@@ -153,7 +156,8 @@ de la PWA, `cors.cli` et `iam-properties.cli` (idempotents : un serveur install�
 | origines permises par iam (`/oauth/token`, rafraîchissement sans cookie) | depuis `admin.<domaine>` : `403` (origine refusée) ; depuis `https://www.<domaine>` : `400` (origine acceptée, aucun jeton) |
 | `http://api.<domaine>/…` | redirection vers `https://` |
 | TLS | 1.2 refusé (curl et `openssl s_client -tls1_2`), 1.3 négocié |
-| `GET https://api.<domaine>/api/whoami` sans jeton | `401` en `application/problem+json`, sans trace d'appel. Un `404` ne donne qu'un avertissement, une tolérance qui n'a plus de raison d'être ; toute autre réponse échoue |
+| `GET https://api.<domaine>/api/whoami` sans jeton | `401` en `application/problem+json`, sans trace d'appel. Toute autre réponse échoue, `404` compris |
+| filtre de désérialisation | la JVM en service a exactement le filtre de `wildfly/serial-filter.txt` : lu dans le processus, pas dans un fichier |
 | prod seulement (`lib/prod-checks.sh`) | chaîne vérifiée contre le magasin système (`openssl s_client -verify_return_error -verify_hostname`, api, iam et domaine nu) ; SAN `<domaine>` et `*.<domaine>` (api et iam) ; expiration à plus de 14 jours ; CAA : toutes les étiquettes `issue` et `issuewild` désignent `letsencrypt.org` ; DNSSEC validé (drapeau `ad` de 1.1.1.1). Remplace le contrôle OCSP (fin d'OCSP chez Let's Encrypt, voir [CI/CD](../docs/ci-cd.md#fin-de-locsp-chez-lets-encrypt)) |
 
 En prod, `scripts/prod/smoke-public.sh` refait depuis le runner, par internet, les contrôles visibles d'un client
@@ -175,10 +179,28 @@ contient « réglage perdu : », suivi de son nom, jamais de sa valeur.
 | Propriétés système absentes du dépôt (`medimage.anchors.copy.path`…) | reprises de l'ancienne |
 | Magasins d'identifiants, dont `medimage-db` (son mot de passe n'est que dans la configuration de WildFly) | repris de l'ancienne |
 | Tas, ports, lignes ajoutées après le premier bloc du projet dans `bin/standalone.conf` | repris de l'ancienne, sauf `MIT_HEAP_*` et `MIT_HTTP*_PORT` donnés |
+| Filtre de désérialisation | liste du dépôt ; contrôlé dans la JVM de la nouvelle instance. Absent ou différent : perte |
 | Magasin des KEK, sources de données, HTTP/2, CORS, en-têtes, HSTS, TLS, limites | `.cli` du dépôt ; présence contrôlée. HTTP/2 réactivé : perte. Autre valeur différente d'avant : écrite dans le journal |
 
 Non repris : un réglage changé à la main ailleurs dans WildFly (niveaux de journalisation, comptes d'administration).
 Journal : `/opt/medimage/logs/update-wildfly.log`.
+
+## Filtre de désérialisation
+
+`jdk.serialFilter` s'applique à toute la JVM de WildFly, en dev, en CI et en prod. La liste, `wildfly/serial-filter.txt`, dit ce qui est
+permis ; tout le reste est refusé. Elle remplace celle de WildFly (`bin/jdk.serialFilter`), qui ne refuse que des classes connues.
+`tune_serial_filter` (`lib/common.sh`) l'écrit dans `bin/standalone.conf`.
+
+| Permis | Pourquoi |
+|---|---|
+| `SealedObjectForKeyProtector`, `SealedObject`, `SecretKeySpec`, du module `java.base` | Elytron ouvre ainsi le magasin d'identifiants `medimage-db`, en prod seulement |
+
+Limites : profondeur 4, 32 références, 4 096 octets, tableaux de 2 048 éléments. Le plus grand objet mesuré : 2, 6, 255 et 200.
+
+**Mesurer de nouveau**, à chaque version majeure de WildFly : remplacer le filtre, sur une instance d'essai, par l'enregistreur de la JVM avec le
+seul événement `jdk.Deserialization` (`-XX:StartFlightRecording=settings=<fichier .jfc>`), jouer un démarrage, un rechargement et le banc,
+puis lire `jfr print --events jdk.Deserialization`. Faire de même avec la configuration de prod (`ci/update-wildfly-test.sh`) : le banc
+de dev n'a pas le magasin `medimage-db`. Une classe nouvelle s'ajoute par son nom, après examen ; jamais un paquet.
 
 ## TLS 1.3 et `cipher-suite-names`
 
@@ -248,8 +270,6 @@ navigateur pour éviter l'avertissement.
 
 ## Limites connues
 
-- Le mot de passe du magasin TLS est généré par `install-wildfly.sh` (`/opt/medimage/tls/keystore.pass`, mode 600) et
-  écrit en clair dans `standalone.xml` par la référence d'identifiant Elytron. Même limite pour les magasins d'iam et
-  des KEK (`middleware/api/docs/stockage.md`). Amélioration possible : un credential store Elytron.
+- Mots de passe des magasins de WildFly : amélioration possible, un credential store Elytron pour tous.
 - `default-host.cli` (script fourni) n'est pas idempotent : `install-wildfly.sh` part toujours d'une installation neuve.
 - WildFly est lancé par `nohup` (runner, poste de dev) ; en prod, par le service systemd `medimage-wildfly`.

@@ -46,6 +46,9 @@ main() {
     conf_state="$(tune_api_conf "$real_home")"
     log "bin/standalone.conf : ${conf_state} (tas ${MIT_HEAP_MIN} à ${MIT_HEAP_MAX})"
     [[ "$conf_state" == "inchangé" ]] || restart=1
+    conf_state="$(tune_serial_filter "$real_home")"
+    log "bin/standalone.conf : filtre de désérialisation ${conf_state}"
+    [[ "$conf_state" == "inchangé" ]] || restart=1
     if ! store_present; then
         tmpdir="$(mktemp -d)"
         # Fichier temporaire (dossier 700) : il contient le mot de passe masqué du magasin, effacé aussitôt.
@@ -75,6 +78,7 @@ main() {
         wait_running "$HOME_WF"
     fi
     api_prepared "$real_home" || die "préparation incomplète"
+    serial_filter_active "$HOME_WF" || die "filtre de désérialisation absent de la JVM en service"
     log "OK : serveur prêt pour api. Étape suivante : le déploiement, puis scripts/prod/api-admin.sh."
 }
 

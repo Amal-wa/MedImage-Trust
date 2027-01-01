@@ -525,6 +525,8 @@ jobs:
       - uses: ./.github/actions/maven-cache
       - name: Pilote PostgreSQL (middleware/db/target/lib, hors ligne)
         run: mvn -B -o -f middleware/pom.xml -pl db -DskipTests package
+      - name: Contrôles du test de fumée, filtre de désérialisation (sans serveur)
+        run: bash scripts/ci/checks-test.sh
       - name: Mise à jour réussie, puis réglage perdu
         run: bash scripts/ci/update-wildfly-test.sh
       - name: Rechargement de WildFly, déploiement et retour arrière
@@ -635,9 +637,9 @@ jobs:
           key: corpus-${{ hashFiles('docs/CORPUS.md') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Tests du corpus (tag corpus)
         run: mvn -B -o -f middleware/pom.xml -pl api -am verify -Dgroups=corpus
-      - name: Banc, section « Corpus réel » (critères 1 à 5 bloquants)
-        # Échec si un critère bloquant n'est pas tenu : une ligne ::error:: nomme le critère (« Corpus réel, critère N
-        # (…) »). Le critère 6 (une série marquable par modalité) n'est qu'un ::warning:: : traité au prompt 10c.
+      - name: Banc, section « Corpus réel » (critères 1 à 6 bloquants)
+        # Échec si un des six critères n'est pas tenu, le sixième (une série marquable en CT et en MR) compris : une ligne
+        # ::error:: nomme le critère (« Corpus réel, critère N (…) »). Mammographie non marquable : ::warning:: seulement.
         run: mvn -B -o -f middleware/pom.xml -pl api -am test-compile exec:java@attack-bench -Dbench.copies=20
       - name: Rapports dans le résumé
         if: always()

@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import tn.medimagetrust.common.limit.ImportQuota;
+
 /**
  * Données de référence du tenant de la session : politique, annuaire, protocoles, habilitations, relations d'échange.
  * Lues par api ; écrites par l'outil en ligne de commande. Seule la politique change aussi depuis api, par
@@ -99,6 +101,14 @@ public interface DirectoryRepository {
         return session().createNativeQuery("SELECT tenant_policy_set(:column, :value, :actor, :corr)", Boolean.class)
                 .setParameter("column", column).setParameter("value", value)
                 .setParameter("actor", actor).setParameter("corr", corr).getSingleResult();
+    }
+
+    /** Change un quota d'import pour api, avec son événement d'audit et l'alerte A5 ; faux si la valeur était déjà celle-là. */
+    default boolean setQuota(ImportQuota quota, int value, String actor, String corr) {
+        return session().createNativeQuery("SELECT tenant_quota_set(:column, :value, :standard, :actor, :corr)", Boolean.class)
+                .setParameter("column", quota.column()).setParameter("value", value)
+                .setParameter("standard", quota.standard()).setParameter("actor", actor).setParameter("corr", corr)
+                .getSingleResult();
     }
 
     default void saveCapability(UUID tenant, UUID subject, String capability, boolean active) {

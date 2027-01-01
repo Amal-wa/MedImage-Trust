@@ -274,6 +274,18 @@ class EmissionPipelineTest {
         verificationComplete(copie, chaine.verify(copie.file()));
     }
 
+    /** Une copie émise par la version précédente : même preuve, même référence de dossier, même destinataire. */
+    @Test
+    void copieAuFormatPrecedentToujoursVerifiee() throws Exception {
+        EmissionChain chaine = chaine();
+        byte[] original = fantome12Bits(12L);
+        EmissionChain.Copy copie = chaine.emit(original, IMAGE_ID, "destinataire-a", reference(1));
+        byte[] precedente = DicomPipelineSupport.formatPrecedent(copie.file(), original);
+        assertFalse(java.util.Arrays.equals(copie.file(), precedente));
+        verificationComplete(copie, chaine.verify(precedente));
+        verificationComplete(copie, chaine.verify(copie.file()));
+    }
+
     @Test
     void octetModifieDansLaRoiDonneRoiModifiee() throws Exception {
         EmissionChain chaine = chaine();

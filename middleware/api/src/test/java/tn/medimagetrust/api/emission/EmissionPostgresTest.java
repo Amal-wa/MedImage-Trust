@@ -336,7 +336,27 @@ class EmissionPostgresTest {
             assertTrue(platform.trail(clinician.tid()).stream().noneMatch(e -> e.startsWith("ALERT_RAISED A4")));
             accepted(demand(image, recipient, true));
         }
-        assertEquals("ALERT_RAISED A4 SUCCESS", platform.trail(clinician.tid()).getLast());
+        assertEquals("ALERT_RAISED A4:" + clinician.sub() + " SUCCESS", platform.trail(clinician.tid()).getLast());
+    }
+
+    @Test
+    @DisplayName("A4 : trois copies non marquées, redémarrage d'api, la quatrième en 24 h lève l'alerte ; la suivante la compte")
+    void degradedAlertSurvivesRestart() throws Exception {
+        platform.admin(clinician.tid(), "policy", "--degraded", "on");
+        String image = notMarkable();
+        for (int i = 0; i < 3; i++) {
+            accepted(demand(image, recipient, true));
+        }
+        assertTrue(platform.trail(clinician.tid()).stream().noneMatch(e -> e.startsWith("ALERT_RAISED A4")), "trois : rien");
+        try (TestPlatform.Instance fresh = platform.restarted()) {
+            http = calls(Runnable::run, platform.chain(fresh.sessions()), Clock.systemUTC()).as(clinician);
+            accepted(demand(image, recipient, true));
+            assertEquals("ALERT_RAISED A4:" + clinician.sub() + " SUCCESS", platform.trail(clinician.tid()).getLast());
+            accepted(demand(image, recipient, true));
+        }
+        assertEquals(1, platform.trail(clinician.tid()).stream().filter(e -> e.startsWith("ALERT_RAISED A4")).count());
+        assertEquals("5", platform.value("SELECT occurrences FROM security_alert WHERE tenant_id = ? AND rule = 'A4'",
+                clinician.tid()));
     }
 
     @Test

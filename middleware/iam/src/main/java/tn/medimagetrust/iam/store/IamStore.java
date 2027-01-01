@@ -79,13 +79,14 @@ public interface IamStore {
     boolean resetSecondFactor(UUID tenant, UUID id, byte[] sealedSecret, List<String> recoveryPhcs, Instant now);
 
     /**
-     * Enregistre un échec de connexion du compte, atomiquement : la ligne est verrouillée, l'état relu, le nouvel état
-     * calculé ({@link ThrottlePolicy#onFailure}) et écrit dans la même transaction. Deux échecs simultanés, sur une
-     * instance ou sur deux, comptent pour deux.
+     * Prend un essai de mot de passe ou de second facteur, <b>avant</b> toute vérification : la ligne du compte est verrouillée,
+     * l'état relu et, si aucune attente n'est en cours, l'essai est compté comme un échec
+     * ({@link ThrottlePolicy#onFailure}) dans la même transaction. Une réussite remet ensuite tout à zéro
+     * ({@link #saveThrottle}). Des essais simultanés, sur une instance ou sur deux, ne dépassent donc jamais la limite.
      *
-     * @return l'état écrit (vide si le compte n'existe pas)
+     * @return faux si le compte doit attendre, ou s'il n'existe pas : l'essai est refusé, quel que soit le mot de passe
      */
-    Optional<ThrottlePolicy.State> recordFailure(UUID tenant, UUID id, Instant now);
+    boolean takeAttempt(UUID tenant, UUID id, Instant now);
 
     void updatePassword(UUID tenant, UUID id, String phc);
 

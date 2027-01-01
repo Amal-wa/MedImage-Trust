@@ -450,6 +450,11 @@ class AccessMatrixTest {
             public boolean set(MedImagePrincipal who, TenantParameter parameter, boolean value) {
                 return value;
             }
+
+            @Override
+            public Map<tn.medimagetrust.common.limit.ImportQuota, Integer> quotas(MedImagePrincipal who) {
+                return Map.of();
+            }
         });
     }
 

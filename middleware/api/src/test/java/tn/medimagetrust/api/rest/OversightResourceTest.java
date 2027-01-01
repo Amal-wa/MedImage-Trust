@@ -168,6 +168,30 @@ class OversightResourceTest {
         assertNull(second.get("acteur"));
     }
 
+    @Test
+    @DisplayName("Quotas : bornes contrôlées avant toute écriture ; valeur et bornes rendues")
+    void quotas() {
+        ParameterResource resource = new ParameterResource(new PolicyService() {
+            @Override
+            public int setQuota(MedImagePrincipal who, tn.medimagetrust.common.limit.ImportQuota quota, int value) {
+                reached.add(quota.column() + "=" + value);
+                return value;
+            }
+        });
+        for (String bad : List.of("0", "2001", "-1", "1e3", "01", "+5", " 5", "oui", "99999999999", "")) {
+            assertThrows(BadRequestException.class, () -> resource.modifierParametre(OFFICER, "import_fichiers_compte",
+                    body("{\"valeur\":\"" + bad + "\"}")), bad);
+        }
+        assertThrows(BadRequestException.class, () -> resource.modifierParametre(OFFICER, "import_volume_compte",
+                body("{\"valeur\":\"79\"}")), "moins que le plus gros fichier accepté");
+        assertEquals(List.of(), reached);
+        JsonObject set = json(resource.modifierParametre(OFFICER, "import_fichiers_compte", body("{\"valeur\":\"500\"}")));
+        assertEquals("500", set.getString("valeur"));
+        assertEquals(1, set.getInt("minimum"));
+        assertEquals(2000, set.getInt("maximum"));
+        assertEquals(List.of("import_files_account=500"), reached);
+    }
+
     @ParameterizedTest
     @EnumSource(AlertRule.class)
     @DisplayName("Chaque règle a une gravité du contrat")
