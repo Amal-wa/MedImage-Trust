@@ -2,7 +2,8 @@
 
 Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql`,
 `V10__api_unmarked_copies_analysis.sql`, `V14__api_admin_keys_audit.sql`, `V15__api_platform_key_orphans_exports.sql`,
-`V16__security_alerts.sql`, `V17__usage_limits.sql` et `V20__operational_alerts.sql`. Tests SQL : `db/test/003` à `012`.
+`V16__security_alerts.sql`, `V17__usage_limits.sql`, `V18__alerte_qualification.sql`, `V19__emission_degradee_permise.sql` et
+`V20__operational_alerts.sql`. Tests SQL : `db/test/003` à `012`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
