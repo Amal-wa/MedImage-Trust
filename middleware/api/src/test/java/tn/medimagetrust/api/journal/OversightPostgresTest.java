@@ -484,7 +484,9 @@ class OversightPostgresTest {
         PolicyService policy = new PolicyService(platform.api);
         MedImagePrincipal admin = TestPlatform.principal(officer.tid(), Roles.ADMINISTRATEUR);
         for (TenantParameter p : TenantParameter.values()) {
-            assertFalse(policy.values(admin).get(p), p.code());
+            // Seule l'émission dégradée est permise dès la déclaration de l'établissement (RM05).
+            assertEquals(p == TenantParameter.DEGRADED_EMISSION, policy.values(admin).get(p), p.code());
+            assertFalse(policy.set(admin, p, false));
             int before = chain(admin.tid()).size();
             assertTrue(policy.set(admin, p, true));
             assertTrue(policy.set(admin, p, true));
@@ -495,7 +497,7 @@ class OversightPostgresTest {
         }
         assertFalse(policy.set(admin, TenantParameter.BURNED_IN, false));
         assertTrue(policy.values(admin).get(TenantParameter.DEGRADED_EMISSION), "les autres réglages ne changent pas");
-        assertFalse(policy.values(stranger).containsValue(true));
+        policy.values(stranger).forEach((p, on) -> assertEquals(p == TenantParameter.DEGRADED_EMISSION, on, p.code()));
     }
 
     // ------------------------------------------------------------------------------------------- clés

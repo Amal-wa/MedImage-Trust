@@ -33,7 +33,7 @@ describe('T-SEC-M05 export de recherche : attestation « aucun identifiant incru
 })
 
 describe('T-SEC-D06 T-SEC-D08 export de recherche d’une image non marquable : désactivé avec explication', () => {
-  it('explication affichée, bouton désactivé, aucune attestation proposée', async () => {
+  it('RM05 AC09 explication affichée, bouton désactivé, aucune attestation proposée', async () => {
     await loginAs('clinicien')
     renderAt('/export-recherche')
     await screen.findByRole('option', { name: /^MR 256 × 256, importée le/ })
