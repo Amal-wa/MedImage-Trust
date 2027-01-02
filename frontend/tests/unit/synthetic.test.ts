@@ -13,7 +13,10 @@ function files(dir: string): string[] {
 describe('T-SEC-P02 données synthétiques uniquement', () => {
   const all = files(process.cwd())
   it('aucun fichier DICOM ni image médicale dans le frontend', () => {
-    expect(all.filter((f) => /\.(dcm|dicom|nii|jpg|jpeg|png)$/i.test(f))).toEqual([])
+  // Les quatre icônes de l'application, et elles seules : toute autre image fait échouer ce test.
+    const icones = ['icone-180.png', 'icone-192.png', 'icone-512.png', 'icone-maskable-512.png']
+      .map((nom) => join(process.cwd(), 'public', nom))
+    expect(all.filter((f) => /\.(dcm|dicom|nii|jpg|jpeg|png)$/i.test(f)).sort()).toEqual(icones)
   })
   it('les données des mocks sont marquées synthétiques et sans attribut patient', () => {
     for (const f of all.filter((x) => x.includes('mocks') && /\.ts$/.test(x))) {
