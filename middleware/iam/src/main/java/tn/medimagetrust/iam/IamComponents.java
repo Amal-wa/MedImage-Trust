@@ -1,5 +1,7 @@
 package tn.medimagetrust.iam;
 
+import jakarta.annotation.Resource;
+import jakarta.enterprise.concurrent.ManagedExecutorService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceUnit;
@@ -61,6 +63,9 @@ public class IamComponents {
 
     @PersistenceUnit(unitName = UNIT)
     EntityManagerFactory iamUnit;
+    /** Exécuteur du serveur, pour le seul décompte des erreurs. */
+    @Resource
+    ManagedExecutorService background;
 
     /** Services prêts à l'emploi. */
     public record Services(OAuthService oauth, MfaService mfa, AccountService accounts, ActivationService activation,
@@ -73,7 +78,8 @@ public class IamComponents {
     private final RepositoryTokenRevocationList revocations = new RepositoryTokenRevocationList(this::unit);
     private final RepositoryIamStore store = new RepositoryIamStore(this::unit);
     private final UsageLimits limits = new UsageLimits(new DataSessions(this::unit), Clock.systemUTC());
-    private final ServerErrors serverErrors = new ServerErrors(new DataSessions(this::unit), "iam", Clock.systemUTC());
+    private final ServerErrors serverErrors = new ServerErrors(new DataSessions(this::unit), "iam", Clock.systemUTC(),
+            task -> background.execute(task));
 
     /** Bean CDI. */
     public IamComponents() {

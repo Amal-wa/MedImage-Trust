@@ -98,7 +98,7 @@ class OperationsWatchPostgresTest {
     }
 
     private ServerErrors errors(DataSessions sessions) {
-        return new ServerErrors(sessions, "api", clock);
+        return new ServerErrors(sessions, "api", clock, Runnable::run);
     }
 
     private void fail(DataSessions sessions, int times) {
@@ -134,7 +134,7 @@ class OperationsWatchPostgresTest {
     void serverErrors() throws Exception {
         fail(platform.api, 4);
         errors(platform.api).count(404);
-        new ServerErrors(platform.api, "iam", clock).count(500);
+        new ServerErrors(platform.api, "iam", clock, Runnable::run).count(500);
         watch();
         assertNull(alerts("SERVER_ERRORS"), "quatre erreurs d'api, une d'iam");
         clock.now = clock.now.plus(Duration.ofMinutes(4));

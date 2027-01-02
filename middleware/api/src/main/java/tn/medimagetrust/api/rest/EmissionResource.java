@@ -47,6 +47,8 @@ import java.util.UUID;
 public class EmissionResource {
 
     private static final int MAX_REQUEST_BYTES = 1024;
+    /** Copie non marquée : la personne a regardé l'aperçu et n'y voit aucun texte. */
+    private static final String ATTESTATION = "attestationAucunTexteVisible";
     private static final Set<String> FLOWS = Set.of("clinique", "recherche");
 
     @Inject
@@ -120,6 +122,8 @@ public class EmissionResource {
             return Problems.builder(409, switch (e.reason()) {
                 case STATE, PROTOCOL -> Problem.ABOUT_BLANK;
                 case DEGRADED_FORBIDDEN -> Problems.DEGRADED_MODE_FORBIDDEN;
+                case CAUSE_FORBIDDEN -> Problems.UNMARKED_COPY_FORBIDDEN;
+                case ATTESTATION_REQUIRED -> Problems.ATTESTATION_REQUIRED;
                 case BURNED_IN_FORBIDDEN -> Problems.BURNED_IN_FORBIDDEN;
                 case REASON_REQUIRED -> Problems.UNMARKED_REASON_REQUIRED;
                 case RECIPIENT_LIMIT -> Problems.RECIPIENT_LIMIT;
@@ -137,18 +141,21 @@ public class EmissionResource {
     }
 
     /**
-     * {@code {"imageId":"…","destinataireId":"…","modeDegradeAccepte":false}}, et {@code "motifNonMarquee":"…"} au besoin ;
-     * rien d'autre.
+     * {@code {"imageId":"…","destinataireId":"…","modeDegradeAccepte":false}}, et au besoin {@code "motifNonMarquee":"…"} ou
+     * {@code "attestationAucunTexteVisible":true} ; rien d'autre.
      */
     private static EmissionService.Demand demand(InputStream body) {
-        JsonObject json = object(body, Set.of("imageId", "destinataireId", "modeDegradeAccepte"), "motifNonMarquee");
+        JsonObject json = object(body, Set.of("imageId", "destinataireId", "modeDegradeAccepte"),
+                Set.of("motifNonMarquee", ATTESTATION));
         JsonValue accepted = json.get("modeDegradeAccepte");
-        if (accepted != JsonValue.TRUE && accepted != JsonValue.FALSE) {
+        boolean attested = json.containsKey(ATTESTATION);
+        if (accepted != JsonValue.TRUE && accepted != JsonValue.FALSE || attested && json.get(ATTESTATION) != JsonValue.TRUE) {
             throw new BadRequestException();
         }
         try {
             return EmissionService.Demand.clinical(id(json, "imageId"), id(json, "destinataireId"),
-                    accepted == JsonValue.TRUE, json.containsKey("motifNonMarquee") ? text(json, "motifNonMarquee") : null);
+                    accepted == JsonValue.TRUE, json.containsKey("motifNonMarquee") ? text(json, "motifNonMarquee") : null,
+                    attested);
         } catch (IllegalArgumentException e) {
             throw new BadRequestException();
         }
@@ -160,7 +167,7 @@ public class EmissionResource {
      */
     private static EmissionService.Demand export(InputStream body) {
         String attestation = "attestationAucunIdentifiantIncruste";
-        JsonObject json = object(body, Set.of("imageId", "laboratoireId", "protocoleId"), attestation);
+        JsonObject json = object(body, Set.of("imageId", "laboratoireId", "protocoleId"), Set.of(attestation));
         try {
             EmissionService.Demand demand = EmissionService.Demand.research(id(json, "imageId"),
                     id(json, "laboratoireId"), id(json, "protocoleId"));
@@ -173,13 +180,13 @@ public class EmissionResource {
         }
     }
 
-    /** Objet JSON strict avec exactement les champs {@code required}, et {@code optional} s'il est présent. */
-    private static JsonObject object(InputStream body, Set<String> required, String optional) {
+    /** Objet JSON strict avec exactement les champs {@code required}, et ceux de {@code optional} présents. */
+    private static JsonObject object(InputStream body, Set<String> required, Set<String> optional) {
         try {
             JsonObject json = StrictJson.object(body == null ? null : body.readNBytes(MAX_REQUEST_BYTES + 1),
                     MAX_REQUEST_BYTES);
             Set<String> names = new HashSet<>(json.keySet());
-            names.remove(optional);
+            names.removeAll(optional);
             if (names.equals(required)) {
                 return json;
             }

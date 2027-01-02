@@ -23,6 +23,7 @@ export const MOTIF_NON_MARQUABLE: Record<MotifNonMarquable, string> = {
   roi_insuffisante: 'ROI inférieure à 5 % de l’image',
   roni_refusee: 'Proposition de RONI refusée par un utilisateur',
   controle_copie_echec: 'Contrôle de la copie en échec',
+  marquage_impossible: 'Marquage impossible : essai en échec à l’import',
 }
 
 export const MOTIF_REFUS_RONI: Record<MotifRefusRoni, string> = {
@@ -54,7 +55,7 @@ export const MOTIF_EMISSION: Record<MotifEmission, string> = {
   depot_refuse: 'Dépôt refusé : le destinataire n’est plus joignable',
   delai_depasse: 'Délai dépassé',
   refusee_par_destinataire: 'L’établissement destinataire refuse les copies non marquées',
-  texte_incruste_interdit: 'Émission d’une image à texte incrusté interdite par l’établissement',
+  texte_incruste_interdit: 'Copie non marquée de cette image non autorisée par l’établissement',
 }
 
 export const MOTIF_NON_MARQUEE: Record<MotifNonMarquee, string> = {

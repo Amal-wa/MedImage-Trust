@@ -142,7 +142,8 @@ paths:
         serveur le recalcule, rejette tout écart et renvoie son propre SHA-256 que la PWA affiche pour confirmation
         (SEC-F03). Délai d'envoi côté PWA : 120 s. `Content-Length` est obligatoire (posé par le navigateur) : absent,
         nul ou différent du corps, 400. Profil : Explicit ou Implicit VR Little Endian, non compressé. Trois envois au
-        plus sont lus en même temps ; au-delà, 503. Corps reçu en plus de 120 s : 408. Établissement sans clé de
+        plus sont lus en même temps ; au-delà, 503. Un essai de marquage est fait sur la zone proposée : en échec, l'image
+        est non marquable, cause `marquage_impossible` ; interrompu, faute de place ou de temps, 503 et rien n'est importé. Corps reçu en plus de 120 s : 408. Établissement sans clé de
         chiffrement : 503 « service non configuré », avant lecture du corps.
       x-roles: [clinicien, specialiste]
       parameters:
@@ -318,9 +319,16 @@ paths:
         `modeDegradeAccepte` vaut true ; sinon 409. Avertissement, journalisation et alerte côté serveur. Une image
         marquable est toujours marquée, quelle que soit cette valeur. 409 typés : politique de l'établissement
         (`urn:medimage:problem:degraded-mode-forbidden`), 64 destinataires déjà servis pour cette image
-        (`urn:medimage:problem:recipient-limit`), texte incrusté dans l'image
-        (`urn:medimage:problem:burned-in-forbidden` : refus par défaut ; si la politique de l'établissement l'autorise,
-        `motifNonMarquee` est obligatoire, sinon `urn:medimage:problem:unmarked-reason-required`). L'établissement
+        (`urn:medimage:problem:recipient-limit`), et la règle de la cause (`motifNonMarquable`) :
+
+        - `capacite_insuffisante`, `marquage_impossible` : `attestationAucunTexteVisible` obligatoire, sinon
+          `urn:medimage:problem:attestation-required` ;
+        - `overlay_present`, `roi_insuffisante`, `roni_refusee`, `annotation_incrustee` : refus par défaut
+          (`urn:medimage:problem:burned-in-forbidden`) ; si le réglage `texte_incruste` de l'établissement l'autorise,
+          `motifNonMarquee` est obligatoire, sinon `urn:medimage:problem:unmarked-reason-required` ;
+        - toute autre cause : `urn:medimage:problem:unmarked-copy-forbidden`.
+
+        L'établissement
         destinataire peut refuser toute copie non marquée : l'émission finit alors à l'état `annulee`, motif
         `refusee_par_destinataire`, et les deux journaux le disent. Clé absente chez l'émetteur ou chez le destinataire : 503 « service
         non configuré ». La copie est chiffrée au dépôt avec la clé de l'établissement destinataire. Traitement annulé
@@ -1413,6 +1421,7 @@ components:
         - roi_insuffisante
         - roni_refusee
         - controle_copie_echec
+        - marquage_impossible
     Image:
       type: object
       required: [id, etat, modalite, lignes, colonnes, importeeLe, sha256]
@@ -1486,8 +1495,11 @@ components:
         destinataireId: { $ref: '#/components/schemas/Uuid' }
         modeDegradeAccepte: { type: boolean }
         motifNonMarquee: { $ref: '#/components/schemas/MotifNonMarquee' }
+        attestationAucunTexteVisible:
+          const: true
+          description: la personne a regardé l'aperçu et n'y voit aucun texte ; obligatoire pour une cause permise, ignorée sinon
     MotifNonMarquee:
-      description: raison d'une émission sans marque quand l'image porte un texte incrusté ; ignorée sinon
+      description: raison d'une émission sans marque soumise au réglage `texte_incruste` ; ignorée sinon
       type: string
       enum: [urgence, avis_diagnostique, continuite_soins]
     DemandeExport:

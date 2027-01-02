@@ -20,6 +20,22 @@ public final class PipelineSupport {
         return Phantoms.normal().image();
     }
 
+    /** Plus grande image acceptée : 36 millions de pixels, 12 bits. */
+    public static PixelImage largestImage() {
+        return Phantoms.build(new Phantoms.Spec(6000, 6000, 12, Photometric.MONOCHROME2, 200, 40, 2000, 200, 3000, 3000, 1750, 2200),
+                0x50455246L).image();
+    }
+
+    /** Zone trouvée, mais aucun marquage possible : fond à 0 en 16 bits. */
+    public static PixelImage unmarkableImage() {
+        return Phantoms.zeroBackground16().image();
+    }
+
+    /** Zone utile trop petite. */
+    public static PixelImage tinyBodyImage() {
+        return Phantoms.tinyBody().image();
+    }
+
     /** Même séquence que Markings.markRandom : F, S, condensats, W, contrôle final. */
     public static Marked mark(PixelImage original, byte[] s, long seed, WSigner signer) {
         Random rnd = new Random(seed);

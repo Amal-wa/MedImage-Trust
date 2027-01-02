@@ -33,7 +33,6 @@ import tn.medimagetrust.dicom.DicomReader;
 import tn.medimagetrust.dicom.DicomRejectedException;
 import tn.medimagetrust.dicom.Markability;
 import tn.medimagetrust.embedding.Digests;
-import tn.medimagetrust.embedding.EmbeddingException;
 import tn.medimagetrust.embedding.RoniDetector;
 import tn.medimagetrust.embedding.RoniProfile;
 
@@ -58,7 +57,8 @@ import java.util.function.Supplier;
  * ligne en base, et supprimé si elle n'est pas enregistrée.</p>
  *
  * <p>L'analyse de la RONI est faite pendant l'import, sur l'image déjà lue : l'original n'est pas déchiffré une seconde
- * fois et aucune image ne reste en attente d'analyse après un arrêt du serveur.</p>
+ * fois et aucune image ne reste en attente d'analyse après un arrêt du serveur. Elle comprend un essai de marquage
+ * ({@link MarkingTrial}). Essai interrompu, faute de place ou de temps : 503, et l'import n'a pas eu lieu.</p>
  */
 @ApplicationScoped
 public class ImageService {
@@ -144,12 +144,15 @@ public class ImageService {
      * @param file   octets reçus
      * @param sha256 empreinte de ces octets, calculée par le serveur
      * @param sink   destinataire des événements de la lecture DICOM
-     * @throws DicomRejectedException fichier refusé, déjà inscrit au journal
+     * @throws DicomRejectedException      fichier refusé, déjà inscrit au journal
+     * @throws ServiceUnavailableException essai de marquage interrompu ; rien n'est enregistré
      */
     public ImageRow importImage(MedImagePrincipal who, byte[] file, byte[] sha256, DicomAuditSink sink)
             throws DicomRejectedException {
         ImageRow row = new ImageRow();
-        Proposal proposal;
+        CryptoService crypto = crypto(who);
+        row.kekKid = crypto.activeKid();
+        MarkingTrial.Proposal proposal;
         try {
             DicomImage dicom = new DicomReader(sink).read(new ByteArrayInputStream(file), file.length);
             row.modality = dicom.modality();
@@ -157,7 +160,7 @@ public class ImageService {
             row.pixelCols = dicom.cols();
             row.bitsStored = (short) dicom.bitsStored();
             row.pixelRepresentation = (short) dicom.pixelRepresentation();
-            proposal = propose(dicom);
+            proposal = propose(dicom, crypto, row.kekKid);
         } catch (DicomRejectedException e) {
             // Préambule d'exécutable : déjà inscrit par la lecture ; un second événement compterait double (alerte A2).
             if (e.reason() != DicomRejectedException.Reason.SUSPICIOUS_PREAMBLE) {
@@ -173,8 +176,6 @@ public class ImageService {
         row.state = proposal.reason() == null ? "analyse_en_cours" : "non_marquable";
         row.notMarkableReason = proposal.reason();
 
-        CryptoService crypto = crypto(who);
-        row.kekKid = crypto.activeKid();
         row.fileId = files.store(crypto, row.kekKid, file);
         boolean recorded = false;
         boolean traced = false;
@@ -299,27 +300,18 @@ public class ImageService {
 
     // ---------------------------------------------------------------------------------------------- analyse
 
-    /** Masque proposé, ou motif « non marquable ». */
-    private record Proposal(RoniProfile profile, String reason) {
-    }
-
-    private static Proposal propose(DicomImage dicom) {
+    /**
+     * Zone proposée et essai de marquage, dans une place de calcul partagée avec les émissions et les contrôles de copies.
+     *
+     * @throws ServiceUnavailableException aucune place, ou délai dépassé : rien n'est conclu sur l'image
+     */
+    private MarkingTrial.Proposal propose(DicomImage dicom, CryptoService crypto, int kid) {
         Markability markability = dicom.markability();
         if (markability != Markability.MARKABLE) {
-            return new Proposal(null, markability == Markability.BURNED_IN_ANNOTATION
+            return new MarkingTrial.Proposal(null, markability == Markability.BURNED_IN_ANNOTATION
                     ? "annotation_incrustee" : "overlay_present");
         }
-        try {
-            return new Proposal(RoniDetector.detect(dicom.image()), null);
-        } catch (EmbeddingException e) {
-            return new Proposal(null, switch (e.reason()) {
-                case TOO_FEW_RONI_BLOCKS, GUARD_VIOLATION -> "capacite_insuffisante";
-                case ROI_TOO_SMALL -> "roi_insuffisante";
-                case BURNED_IN_ANNOTATION -> "annotation_incrustee";
-                case OVERLAY_PRESENT -> "overlay_present";
-                default -> throw e;
-            });
-        }
+        return queue.check(() -> MarkingTrial.propose(dicom.image(), crypto, kid));
     }
 
     /** Original déchiffré et relu, après contrôle de son empreinte ; un écart est inscrit au journal (alerte A6). */

@@ -6,8 +6,10 @@ import { noter } from './observation'
 
 /**
  * Fichier DICOM synthétique (CT, 12 bits, Explicit VR Little Endian) : fond bruité vers 200, ellipse claire vers 2000.
+ * `overlay` : l'image déclare un overlay. `impossible` : 16 bits et fond à 0, une zone est trouvée mais aucun marquage n'est possible.
  */
-export function dicomSynthetique(rows: number, cols: number): Uint8Array<ArrayBuffer> {
+export function dicomSynthetique(rows: number, cols: number, cas?: 'overlay' | 'impossible'): Uint8Array<ArrayBuffer> {
+  const seize = cas === 'impossible'
   const ascii = (t: string) => Array.from(t, (c) => c.charCodeAt(0))
   const u16 = (v: number) => [v & 255, (v >> 8) & 255]
   const u32 = (v: number) => [...u16(v & 0xffff), ...u16(v >>> 16)]
@@ -36,9 +38,10 @@ export function dicomSynthetique(rows: number, cols: number): Uint8Array<ArrayBu
     ...element(0x28, 0x10, 'US', u16(rows)),
     ...element(0x28, 0x11, 'US', u16(cols)),
     ...element(0x28, 0x100, 'US', u16(16)),
-    ...element(0x28, 0x101, 'US', u16(12)),
-    ...element(0x28, 0x102, 'US', u16(11)),
+    ...element(0x28, 0x101, 'US', u16(seize ? 16 : 12)),
+    ...element(0x28, 0x102, 'US', u16(seize ? 15 : 11)),
     ...element(0x28, 0x103, 'US', u16(0)),
+    ...(cas === 'overlay' ? element(0x6000, 0x10, 'US', u16(8)) : []),
     ...u16(0x7fe0), ...u16(0x10), ...ascii('OW'), 0, 0, ...u32(rows * cols * 2),
   ]
   const out = new Uint8Array(head.length + rows * cols * 2)
@@ -51,7 +54,8 @@ export function dicomSynthetique(rows: number, cols: number): Uint8Array<ArrayBu
       const dc = (c - cols / 2) / (cols * 0.37)
       seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
       const noise = (seed >> 12) % 81
-      const v = dr * dr + dc * dc <= 1 ? 1800 + noise * 5 : 160 + noise
+      const corps = dr * dr + dc * dc <= 1
+      const v = seize ? (corps ? 30_000 + noise * 50 : 0) : corps ? 1800 + noise * 5 : 160 + noise
       out[at++] = v & 255
       out[at++] = v >> 8
     }

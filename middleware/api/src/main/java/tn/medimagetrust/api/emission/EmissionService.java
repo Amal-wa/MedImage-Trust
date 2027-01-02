@@ -72,8 +72,8 @@ import java.util.stream.Collectors;
  * personne l'a accepté dans sa demande et si l'établissement l'autorise. Un marquage en échec annule l'émission ; il ne
  * devient jamais une copie non marquée. L'alerte est écrite par la base dans la transaction du dépôt.</p>
  *
- * <p><b>Texte incrusté.</b> Annotation déclarée par le fichier, ou signalée par une personne : une copie non marquée porte
- * ce texte. Elle est refusée par défaut ; il faut une politique à part et un motif de {@link #UNMARKED_REASONS}.</p>
+ * <p><b>Règle par cause</b> ({@link UnmarkedCopyRule}). Cause permise : attestation « aucun texte visible ». Cause soumise au
+ * réglage de l'établissement, interdite par défaut : un motif de {@link #UNMARKED_REASONS}. Toute autre cause : refus.</p>
  *
  * <p><b>Recherche.</b> Habilitation nominative, protocole actif du laboratoire visé, attestation « aucun identifiant
  * incrusté », image marquable : jamais de copie non marquée. En-tête nettoyé et contrôlé (SEC-D06).</p>
@@ -89,7 +89,7 @@ public class EmissionService {
     /** Destinataires de copies marquées, par image, au-delà desquels une fuite ne s'attribue plus (SEC-D05). */
     public static final int MAX_RECIPIENTS = 64;
 
-    /** Motifs d'une copie non marquée d'une image à texte incrusté : la même liste qu'en base (V10). */
+    /** Motifs d'une copie non marquée soumise au réglage de l'établissement : la même liste qu'en base (V10). */
     public static final Set<String> UNMARKED_REASONS = Set.of("urgence", "avis_diagnostique", "continuite_soins");
 
     static final String CLINICAL = "clinique";
@@ -114,25 +114,28 @@ public class EmissionService {
      *
      * @param degradedAccepted accord explicite pour une copie non marquée ; sans effet sur une image marquable, toujours
      *                         marquée
-     * @param unmarkedReason   motif de {@link #UNMARKED_REASONS}, lu seulement pour une image à texte incrusté, ou
-     *                         {@code null}
+     * @param unmarkedReason   motif de {@link #UNMARKED_REASONS}, lu seulement pour une cause soumise au réglage de
+     *                         l'établissement, ou {@code null}
+     * @param noVisibleText    attestation « aucun texte visible » d'une copie non marquée, lue seulement pour une cause
+     *                         permise
      * @param protocolId       protocole de recherche ; {@code null} pour une émission clinique
      */
     public record Demand(UUID imageId, UUID recipientId, boolean degradedAccepted, String unmarkedReason,
-                         UUID protocolId) {
+                         boolean noVisibleText, UUID protocolId) {
         public Demand {
             if (unmarkedReason != null && !UNMARKED_REASONS.contains(unmarkedReason)) {
                 throw new IllegalArgumentException("motif hors de la liste");
             }
         }
 
-        public static Demand clinical(UUID imageId, UUID recipientId, boolean degradedAccepted, String unmarkedReason) {
-            return new Demand(imageId, recipientId, degradedAccepted, unmarkedReason, null);
+        public static Demand clinical(UUID imageId, UUID recipientId, boolean degradedAccepted, String unmarkedReason,
+                                      boolean noVisibleText) {
+            return new Demand(imageId, recipientId, degradedAccepted, unmarkedReason, noVisibleText, null);
         }
 
         /** L'appelant a vérifié l'attestation « aucun identifiant incrusté » (SEC-M05). */
         public static Demand research(UUID imageId, UUID laboratoryId, UUID protocolId) {
-            return new Demand(imageId, laboratoryId, false, null, Objects.requireNonNull(protocolId, "protocole"));
+            return new Demand(imageId, laboratoryId, false, null, false, Objects.requireNonNull(protocolId, "protocole"));
         }
 
         String flow() {
@@ -140,8 +143,8 @@ public class EmissionService {
         }
     }
 
-    /** Ce que les règles permettent : copie marquée ou non, motif à garder, jeton de liaison. */
-    private record Plan(boolean degraded, String reason, boolean token) {
+    /** Ce que les règles permettent : copie marquée ou non, motif ou attestation à garder, jeton de liaison. */
+    private record Plan(boolean degraded, String reason, boolean attested, boolean token) {
     }
 
     /** Demande acceptée : identifiants seulement ; le traitement relit tout en base. */
@@ -326,18 +329,26 @@ public class EmissionService {
                 throw new EmissionRefusedException(Reason.STATE); // jamais de copie non marquée pour la recherche (RM05)
             }
             checkRecipients(s, d);
-            return new Plan(false, null, protocol.tokenAllowed);
+            return new Plan(false, null, true, protocol.tokenAllowed);
         }
         if (!degraded(image, d.degradedAccepted())) {
             checkRecipients(s, d);
-            return new Plan(false, null, true);
+            return new Plan(false, null, false, true);
         }
         Optional<TenantPolicyRow> policy = new DirectoryRepository_(s).policy(tenant);
         if (!policy.map(p -> p.degradedEmissionAllowed).orElse(false)) {
             throw new EmissionRefusedException(Reason.DEGRADED_FORBIDDEN);
         }
-        if (!"annotation_incrustee".equals(image.notMarkableReason) && new ImageRepository_(s).burnedText(image.id) == 0) {
-            return new Plan(true, null, false);
+        UnmarkedCopyRule rule = UnmarkedCopyRule.of(image.notMarkableReason);
+        if (rule == UnmarkedCopyRule.FORBIDDEN) {
+            throw new EmissionRefusedException(Reason.CAUSE_FORBIDDEN);
+        }
+        // Une personne a vu du texte : aucune attestation ne l'efface.
+        if (rule == UnmarkedCopyRule.ALLOWED && new ImageRepository_(s).burnedText(image.id) == 0) {
+            if (!d.noVisibleText()) {
+                throw new EmissionRefusedException(Reason.ATTESTATION_REQUIRED);
+            }
+            return new Plan(true, null, true, false);
         }
         if (!policy.get().burnedInEmissionAllowed) {
             throw new EmissionRefusedException(Reason.BURNED_IN_FORBIDDEN);
@@ -345,7 +356,7 @@ public class EmissionService {
         if (d.unmarkedReason() == null) {
             throw new EmissionRefusedException(Reason.REASON_REQUIRED);
         }
-        return new Plan(true, d.unmarkedReason(), false);
+        return new Plan(true, d.unmarkedReason(), false, false);
     }
 
     /** Copie marquée ou non : l'état de l'image décide, jamais la demande seule. */
@@ -463,9 +474,10 @@ public class EmissionService {
             } catch (EmissionRefusedException e) {
                 throw new CancelledException(switch (e.reason()) {
                     case DEGRADED_FORBIDDEN -> "mode_degrade_interdit";
+                    case ATTESTATION_REQUIRED -> "attestation_absente";
                     case BURNED_IN_FORBIDDEN, REASON_REQUIRED -> "texte_incruste_interdit";
                     case PROTOCOL -> "protocole_non_autorise";
-                    case STATE, RECIPIENT_LIMIT -> "image_non_marquable";
+                    case STATE, RECIPIENT_LIMIT, CAUSE_FORBIDDEN -> "image_non_marquable";
                 });
             }
         });
@@ -562,7 +574,7 @@ public class EmissionService {
         row.flow = o.demand().flow();
         row.degraded = plan.degraded();
         row.unmarkedReason = plan.reason();
-        row.burnedTextAttested = o.research();
+        row.burnedTextAttested = plan.attested();
         row.requestedBy = o.subject();
         row.fileId = file;
         row.kekKid = kid;
@@ -585,8 +597,8 @@ public class EmissionService {
     }
 
     /**
-     * Marquage impossible ou contrôle final en échec : l'image devient non marquable (SEC-M04), avec son motif. Une copie
-     * non marquée demande alors une nouvelle demande, avec un accord explicite.
+     * Marquage impossible ou contrôle final en échec : l'image devient non marquable (SEC-M04), avec son motif. Cette
+     * cause ne permet aucune copie non marquée : l'image se réimporte, et l'essai de l'import conclut.
      */
     private String marking(Order o, EmbeddingException e) {
         String notMarkable = switch (e.reason()) {

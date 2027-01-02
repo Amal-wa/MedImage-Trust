@@ -46,7 +46,7 @@ sonde de disponibilité et des copies hors du serveur.
 | SEC-D05 Clés séparées, renouvelables | Fait | `KeyHierarchyTest`, `ApiAdminPostgresTest`, `OversightPostgresTest.rotation` |
 | SEC-D06 Export de recherche | Fait | `ResearchHeaderTest`, `ResearchExportPostgresTest`, banc |
 | SEC-D07 Copie reconstruite | Fait | `DicomWriterTest` |
-| SEC-D08 Image non marquable | Fait | `EmissionPostgresTest`, `emission.test.tsx`, banc |
+| SEC-D08 Image non marquable | Fait | `UnmarkedCopyRulePostgresTest`, `EmissionPostgresTest`, test SQL `013`, `emission.test.tsx`, banc |
 | SEC-M01 Zone stable après marquage | À prouver | `MaskStabilityTest`, `InvariantPropertyTest`, corpus réel |
 | SEC-M02 Validation par une personne | Fait | `ImagePostgresTest`, `roni.test.tsx`, banc |
 | SEC-M03 Contrôle après marquage | Contredit | `FailClosedTest`, `CopyMakerTest`, `DicomWriterTest` |

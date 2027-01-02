@@ -23,7 +23,7 @@ import java.util.function.Supplier;
  *       identifiants : elle lit son fichier chiffré quand elle commence, jamais avant.</li>
  *   <li>Envois : {@value #UPLOADS} corps de requête de 80 Mio au plus en mémoire en même temps ; au-delà, 503.</li>
  *   <li>Aperçus et masques : {@value #RENDERS} à la fois.</li>
- *   <li>Émissions : {@value #COMPUTATIONS} calculées à la fois, les autres tâches du pool attendent. Copies envoyées :
+ *   <li>Émissions, contrôles de copies et essais de marquage : {@value #COMPUTATIONS} calculs à la fois, les autres tâches du pool attendent. Copies envoyées :
  *       {@value #DOWNLOADS} à la fois.</li>
  *   <li>Calcul : {@link #TIME_LIMIT} au plus, sans compter l'attente. Arrêt à l'étape suivante ({@link #checkpoint}) : aucun
  *       fil n'est tué, donc rien n'est laissé à moitié.</li>
@@ -38,13 +38,13 @@ public class ProcessingQueue {
     public static final int RENDERS = 2;
     /** Attente d'une place de rendu, en secondes, avant le 503. */
     static final long RENDER_WAIT_SECONDS = 5;
-    /** Attente d'une place de calcul par le contrôle d'une copie, en secondes, avant le 503. */
+    /** Attente d'une place de calcul par le contrôle d'une copie ou un essai de marquage, en secondes, avant le 503. */
     static final long CHECK_WAIT_SECONDS = 30;
     /** Délai conseillé au client, en secondes. */
     public static final long RETRY_AFTER_SECONDS = 15;
 
     /**
-     * Calculs lourds en même temps, émissions et contrôles de copies ensemble : chacun garde jusqu'à deux images de 80 Mio
+     * Calculs lourds en même temps, émissions, contrôles de copies et essais de marquage ensemble : chacun garde jusqu'à deux images de 80 Mio
      * en mémoire.
      */
     public static final int COMPUTATIONS = 2;
@@ -150,7 +150,7 @@ public class ProcessingQueue {
     }
 
     /**
-     * Contrôle une copie dans une place de calcul partagée avec les émissions, après une attente bornée.
+     * Contrôle une copie, ou essaie un marquage, dans une place de calcul partagée avec les émissions, après une attente bornée.
      *
      * @throws ServiceUnavailableException toutes les places restent prises (503, {@code Retry-After})
      */

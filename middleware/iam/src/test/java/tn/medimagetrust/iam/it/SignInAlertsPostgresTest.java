@@ -424,8 +424,8 @@ class SignInAlertsPostgresTest {
     @DisplayName("SEC-R04 : droits d'iam : ses réponses 5xx sont comptées en base, à part de celles d'api, et lèvent l'alerte")
     void serverErrorsOfIam() throws Exception {
         Clock clock = Clock.fixed(now, java.time.ZoneOffset.UTC);
-        ServerErrors errors = new ServerErrors(new DataSessions(() -> unit), "iam", clock);
-        new ServerErrors(new DataSessions(() -> unit), "api", clock).count(500);
+        ServerErrors errors = new ServerErrors(new DataSessions(() -> unit), "iam", clock, Runnable::run);
+        new ServerErrors(new DataSessions(() -> unit), "api", clock, Runnable::run).count(500);
         for (int i = 0; i < 4; i++) {
             errors.count(503);
         }

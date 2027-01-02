@@ -76,7 +76,10 @@ Dans la chaîne de la plateforme, une par cas et par heure, avec son compteur. S
 - Le dossier demande une part de 2 % d'erreurs. Elle obligerait à compter chaque requête en base : seules les erreurs sont comptées
   ([écart](../../../docs/ecarts-specification.md#serveur-et-livraison)).
 - La minute entamée au début de la fenêtre est comprise : le décompte porte sur 5 à 6 minutes, jamais sur moins de 5.
-- Base injoignable : chaque réponse 5xx non comptée laisse une ligne dans le journal du serveur ; l'appelant reçoit la réponse prévue.
+- **L'appelant n'attend pas ce décompte.** Une tâche du serveur l'écrit après la réponse, une erreur à la fois. 32 erreurs au plus attendent
+  leur écriture.
+- Au-delà, ou si la base est injoignable : chaque réponse 5xx non comptée laisse une ligne dans le journal du serveur. Un arrêt du serveur
+  peut perdre les dernières erreurs en attente.
 
 Tests : `OperationsWatchPostgresTest` (redémarrage et deux instances compris), `SignInAlertsPostgresTest.serverErrorsOfIam`,
 `ServerErrorsTest`.

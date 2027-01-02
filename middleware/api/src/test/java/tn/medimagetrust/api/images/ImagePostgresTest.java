@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -34,7 +35,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -78,7 +83,10 @@ class ImagePostgresTest {
     }
 
     private static ImageCalls calls(AuditSink audit) {
-        ProcessingQueue queue = new ProcessingQueue(Runnable::run);
+        return calls(audit, new ProcessingQueue(Runnable::run));
+    }
+
+    private static ImageCalls calls(AuditSink audit, ProcessingQueue queue) {
         return new ImageCalls(new ImageService(platform.api, platform.keks, platform.files(), queue, audit,
                 Clock.systemUTC()), queue, audit);
     }
@@ -186,12 +194,14 @@ class ImagePostgresTest {
 
     @Tag("SEC-M04")
     @Test
-    @DisplayName("SEC-M04 : annotation, overlay, capacité insuffisante → non marquable ; aperçu interdit si annotation")
+    @DisplayName("SEC-M04 : annotation, overlay, capacité, zone utile, essai de marquage en échec → non marquable ; aperçu interdit si annotation")
     void notMarkable() throws Exception {
         PixelImage normal = PipelineSupport.normalImage();
         Map<String, byte[]> files = Map.of("annotation_incrustee", DicomPipelineSupport.annotationIncrustee(normal),
                 "overlay_present", DicomPipelineSupport.overlay(normal),
-                "capacite_insuffisante", DicomPipelineSupport.fichier(small()));
+                "capacite_insuffisante", DicomPipelineSupport.fichier(small()),
+                "roi_insuffisante", DicomPipelineSupport.fichier(PipelineSupport.tinyBodyImage()),
+                "marquage_impossible", DicomPipelineSupport.fichier(PipelineSupport.unmarkableImage()));
         for (var f : files.entrySet()) {
             JsonObject image = imported(f.getValue());
             String id = image.getString("id");
@@ -203,6 +213,82 @@ class ImagePostgresTest {
             assertEquals(404, http.get("/images/" + id + "/roni-masque").getStatus());
             assertEquals(409, http.decide(id, VALIDATE).getStatus());
         }
+    }
+
+    private static String rows(String table) throws Exception {
+        return platform.value("SELECT count(*) FROM " + table);
+    }
+
+    @Tag("SEC-M04")
+    @Tag("RM05")
+    @Test
+    @DisplayName("RM05 : essai de marquage à l'import : ni copie, ni clé, ni événement d'émission ; un seul événement, l'import")
+    void trialLeavesNothing() throws Exception {
+        String keys = rows("kek_key") + "|" + rows("signing_key");
+        String copies = rows("emission") + "|" + rows("reception") + "|" + rows("processing_job");
+        String impossible = imported(DicomPipelineSupport.fichier(PipelineSupport.unmarkableImage())).getString("id");
+        String markable = imported(DicomPipelineSupport.fichier(PipelineSupport.normalImage())).getString("id");
+        assertEquals(keys, rows("kek_key") + "|" + rows("signing_key"));
+        assertEquals(copies, rows("emission") + "|" + rows("reception") + "|" + rows("processing_job"));
+        assertEquals(2, platform.storedFiles().size(), "les deux originaux");
+        assertEquals(List.of("FILE_IMPORTED IMPORT:" + impossible + " SUCCESS", "FILE_IMPORTED IMPORT:" + markable + " SUCCESS"),
+                platform.trail(clinician.tid()));
+    }
+
+    private void overloaded(MockHttpResponse r, String label) throws Exception {
+        assertEquals(503, r.getStatus(), label);
+        assertEquals("15", String.valueOf(r.getOutputHeaders().getFirst("Retry-After")), label);
+        assertEquals("about:blank", json(r).getString("type"), label);
+        assertEquals("{\"images\":[]}", http.as(clinician).get("/images").getContentAsString(), label);
+        assertEquals(List.of(), platform.storedFiles(), label);
+        assertEquals(List.of(), platform.trail(clinician.tid()), label);
+    }
+
+    @Tag("SEC08")
+    @Tag("RM05")
+    @Test
+    @DisplayName("RM05 SEC08 : essai interrompu, à chaque étape ou faute de place : 503 comme une surcharge, image jamais déclarée non marquable")
+    void interruptedTrialProvesNothing() throws Exception {
+        byte[] file = DicomPipelineSupport.fichier(PipelineSupport.unmarkableImage());
+        byte[] good = DicomPipelineSupport.fichier(PipelineSupport.normalImage());
+        for (int step = 1; step <= 4; step++) {
+            AtomicInteger left = new AtomicInteger(step);
+            ProcessingQueue slow = new ProcessingQueue(Runnable::run,
+                    () -> left.getAndDecrement() > 0 ? 0 : Duration.ofSeconds(31).toNanos());
+            overloaded(calls(platform.chain(), slow).as(clinician).post(good), "étape " + step);
+        }
+        ProcessingQueue busy = new ProcessingQueue(Runnable::run);
+        CountDownLatch inside = new CountDownLatch(ProcessingQueue.COMPUTATIONS);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(ProcessingQueue.COMPUTATIONS)) {
+            for (int i = 0; i < ProcessingQueue.COMPUTATIONS; i++) {
+                pool.submit(() -> queueHeld(busy, inside, release));
+            }
+            assertTrue(inside.await(20, TimeUnit.SECONDS));
+            // L'attente d'une place (30 s) est interrompue, comme à l'arrêt du serveur.
+            AtomicReference<MockHttpResponse> answer = new AtomicReference<>();
+            Thread request = new Thread(() -> answer.set(calls(platform.chain(), busy).as(clinician).post(file)));
+            request.start();
+            for (int i = 0; i < 1000 && request.getState() != Thread.State.TIMED_WAITING; i++) {
+                Thread.sleep(10);
+            }
+            request.interrupt();
+            request.join(20_000);
+            overloaded(answer.get(), "places prises");
+            release.countDown();
+        }
+        assertEquals("marquage_impossible", imported(file).getString("motifNonMarquable"), "l'essai complet, lui, conclut");
+    }
+
+    private static void queueHeld(ProcessingQueue queue, CountDownLatch inside, CountDownLatch release) {
+        queue.compute(() -> {
+            inside.countDown();
+            try {
+                release.await(40, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
     }
 
     @Tag("RM05")

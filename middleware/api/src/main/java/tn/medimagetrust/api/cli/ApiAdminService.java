@@ -116,8 +116,8 @@ final class ApiAdminService {
                 boolean allowed = o.on("--active");
                 write(o.uuid("--tenant"), EventType.ROLE_CHANGE, "policy_burned_in_" + o.text("--active"),
                         r -> r.saveBurnedIn(o.uuid("--tenant"), allowed));
-                out.println(allowed ? "Copie non marquée d'une image à texte incrusté autorisée, avec un motif."
-                        : "Copie non marquée d'une image à texte incrusté interdite.");
+                out.println(allowed ? "Copie non marquée avec motif autorisée (annotation, overlay, zone utile trop petite, RONI refusée)."
+                        : "Copie non marquée avec motif interdite (annotation, overlay, zone utile trop petite, RONI refusée).");
             }
             case UNMARKED_COPIES -> {
                 boolean accepted = o.on("--accept");

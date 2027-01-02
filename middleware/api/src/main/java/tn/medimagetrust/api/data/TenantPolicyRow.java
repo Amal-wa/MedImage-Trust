@@ -25,7 +25,7 @@ public class TenantPolicyRow {
     @Column(name = "second_person_required", nullable = false)
     public boolean secondPersonRequired;
 
-    /** Copie non marquée permise pour une image à texte incrusté, en plus de {@link #degradedEmissionAllowed}. */
+    /** Copie non marquée permise, avec un motif, pour les causes soumises à ce réglage, en plus de {@link #degradedEmissionAllowed}. */
     @Column(name = "burned_in_emission_allowed", nullable = false)
     public boolean burnedInEmissionAllowed;
 

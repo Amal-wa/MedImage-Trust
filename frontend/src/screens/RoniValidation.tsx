@@ -1,11 +1,19 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router'
 import { apiJson, apiPath, poll } from '../api/client'
+import { regleCopie, type RegleCopie } from '../api/copieNonMarquee'
 import { MOTIFS_REFUS_RONI, type DecisionRoni, type Image, type MotifRefusRoni } from '../api/types'
 import { ErrorNotice } from '../ui/ErrorNotice'
 import { ETAT_IMAGE, MOTIF_NON_MARQUABLE, MOTIF_REFUS_RONI, imageLabel } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
 import { PreviewImage } from '../ui/PreviewImage'
+
+/** Ce qui reste possible en flux clinique, selon la cause (RM05). */
+const COPIE: Record<RegleCopie, string> = {
+  permise: 'En flux clinique, une copie non marquée (mode dégradé) est possible, après examen de l’aperçu.',
+  reglage: 'En flux clinique, une copie non marquée (mode dégradé) n’est possible que si l’établissement l’autorise, avec une raison.',
+  interdite: 'Aucune copie non marquée n’est possible : importez de nouveau l’image.',
+}
 
 /**
  * CU16 : aperçu avec la RONI superposée ; valider en attestant qu'aucun texte n'est incrusté, ou refuser avec un motif
@@ -89,8 +97,8 @@ export function RoniValidation() {
             Motif : {image.motifNonMarquable ? MOTIF_NON_MARQUABLE[image.motifNonMarquable] : 'non précisé'}
           </p>
           <p>
-            Ce statut est calculé par le système et ne peut pas être modifié. En flux clinique, seule une émission en
-            mode dégradé (copie non marquée) est possible ; l’export de recherche est refusé.
+            Ce statut est calculé par le système et ne peut pas être modifié. {COPIE[regleCopie(image.motifNonMarquable)]}{' '}
+            L’export de recherche est refusé.
           </p>
         </Notice>
       )}

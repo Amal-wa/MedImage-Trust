@@ -124,7 +124,7 @@ class CopyCheckPostgresTest {
 
     private Issued emit(String image, UUID to, MedImagePrincipal receiver) throws Exception {
         MockHttpResponse r = http.as(clinician).emit("{\"imageId\":\"" + image + "\",\"destinataireId\":\"" + to
-                + "\",\"modeDegradeAccepte\":true}");
+                + "\",\"modeDegradeAccepte\":true,\"attestationAucunTexteVisible\":true}");
         assertEquals(202, r.getStatus(), r.getContentAsString());
         String id = json(r).getString("id");
         MockHttpResponse copy = http.as(receiver).get("/reception/" + id + "/copie");
@@ -207,9 +207,8 @@ class CopyCheckPostgresTest {
         // Fichier hors DICOM, puis copie non marquée connue du registre.
         verdict(specialist, "pas un fichier DICOM".getBytes(StandardCharsets.US_ASCII), "format_invalide");
         platform.admin(clinician.tid(), "policy", "--degraded", "on");
-        String refused = json(http.as(clinician).post(ORIGINAL)).getString("id");
-        assertEquals("non_marquable", json(http.decide(refused, "{\"decision\":\"refuser\",\"motif\":\"autre\"}"))
-                .getString("etat"));
+        String refused = json(http.as(clinician).post(DicomPipelineSupport.fichier(PipelineSupport.unmarkableImage())))
+                .getString("id");
         verdict(specialist, emit(refused).file(), "preuve_absente");
     }
 

@@ -27,7 +27,7 @@ sequenceDiagram
 ## Demande (`POST /api/emissions`)
 
 Clinicien, authentification de moins de 5 minutes. Corps strict : `imageId`, `destinataireId`, `modeDegradeAccepte`, et
-`motifNonMarquee` si l'image porte un texte incrusté.
+selon la [cause](#règle-par-cause) `attestationAucunTexteVisible` ou `motifNonMarquee`.
 
 | Contrôle, dans l'ordre | Refus |
 |---|---|
@@ -35,7 +35,8 @@ Clinicien, authentification de moins de 5 minutes. Corps strict : `imageId`, `de
 | Image de l'établissement ; destinataire joignable (annuaire actif, relation d'échange ouverte, deux établissements actifs) | 404 |
 | RONI validée, ou image non marquable avec accord explicite | 409 |
 | Copie non marquée : autorisée par l'établissement | 409, `degraded-mode-forbidden` |
-| Texte incrusté : autorisé par l'établissement, avec un motif | 409, `burned-in-forbidden` ou `unmarked-reason-required` |
+| Copie non marquée : cause permise, avec l'attestation | 409, `unmarked-copy-forbidden` ou `attestation-required` |
+| Copie non marquée : cause soumise au réglage de l'établissement, avec un motif | 409, `burned-in-forbidden` ou `unmarked-reason-required` |
 | Copie marquée : 64 destinataires au plus par image | 409, `recipient-limit` |
 | Émetteur déclaré, KEK des deux établissements présentes | 503, `service-not-configured`, audit et alerte |
 | Une place dans la file (20) | 503, `Retry-After: 15` |
@@ -64,7 +65,8 @@ La base refuse aussi que les deux établissements partagent le même fichier.
 | `original_altere` | original illisible ou différent de son empreinte |
 | `controle_copie_echec` | copie relue non conforme, ou masque différent du masque validé |
 | `marquage_echec` | erreur pendant le marquage |
-| `image_non_marquable`, `mode_degrade_interdit` | état ou politique changés pendant l'attente |
+| `image_non_marquable`, `mode_degrade_interdit` | état, cause ou politique changés pendant l'attente |
+| `attestation_absente` | la cause, changée pendant l'attente, exige une attestation |
 | `service_non_configure` | clé devenue absente |
 | `depot_refuse` | destinataire devenu injoignable |
 | `texte_incruste_interdit` | autorisation retirée pendant l'attente |
@@ -72,11 +74,13 @@ La base refuse aussi que les deux établissements partagent le même fichier.
 | `protocole_non_autorise`, `identifiant_residuel` | export de recherche, voir plus bas |
 | `delai_depasse` | plus de 5 minutes, attente comprise ; la base refuse alors l'enregistrement. Ou calcul de plus de 30 s (SEC08), arrêté à l'étape suivante |
 
-Contrôle final des pixels en échec : l'image devient non marquable (SEC-M04).
+Contrôle final des pixels en échec : l'image devient non marquable (SEC-M04), sans copie non marquée possible ; elle se réimporte.
 
 ## Mode dégradé, jamais silencieux
 
-- Seulement pour une image **non marquable**, avec accord dans la demande et politique active (interdite par défaut).
+- Seulement pour une image **non marquable**, avec accord dans la demande. L'établissement peut l'interdire
+  (`policy --degraded off`) ; permis à sa déclaration.
+- **La cause décide** de ce qu'il faut en plus. Le statut et la cause viennent du système, jamais de la demande.
 - Un marquage en échec **annule** l'émission. Il ne devient jamais une copie non marquée.
 - Un accord donné pour une image marquable est sans effet : la copie est marquée.
 - La copie garde les pixels, mais c'est un fichier reconstruit, avec un nouvel identifiant : jamais l'original.
@@ -84,19 +88,45 @@ Contrôle final des pixels en échec : l'image devient non marquable (SEC-M04).
   copie non marquée sans alerte. La quatrième en 24 h (refus de RONI compris) lève A4, comptée en base : un redémarrage n'efface rien.
 - L'émetteur voit un avertissement avant et après ; le destinataire voit « copie non marquée ».
 
-### Texte incrusté dans l'image
+### Règle par cause
 
-Ses pixels peuvent porter un nom. Sont concernées : l'annotation déclarée par le fichier, et l'image refusée par une
-personne pour `texte_incruste`. **Émission refusée par défaut.** Pour l'autoriser, il faut les deux politiques :
+| Cause | Copie clinique non marquée |
+|---|---|
+| `capacite_insuffisante`, `marquage_impossible` | permise par défaut, avec l'attestation « aucun texte visible » |
+| `overlay_present`, `roi_insuffisante`, `roni_refusee`, `annotation_incrustee` | interdite par défaut ; possible avec le réglage de l'établissement, et un motif à chaque demande |
+| toute autre cause, ou aucune | interdite, quel que soit le réglage |
+
+Une seule liste en Java, `UnmarkedCopyRule`. La base a la sienne, `unmarked_copy_rule()` (V21), et refuse l'enregistrement
+elle-même. `UnmarkedCopyRulePostgresTest` compare les deux. La règle est contrôlée à la demande, puis de nouveau au traitement et à
+l'enregistrement.
+
+**Attestation.** La personne regarde l'aperçu, puis atteste qu'aucun texte n'y est visible : champ `attestationAucunTexteVisible`,
+valeur `true` seulement. Sans elle, le serveur refuse. Elle est gardée au registre et au journal de l'émetteur
+(`EMISSION:<id>:atteste`), avec son auteur. Le destinataire ne la reçoit pas. Si une personne a déjà signalé du texte dans
+l'image, l'attestation ne suffit plus : réglage et motif.
+
+**Réglage de l'établissement.** Ces images peuvent montrer un nom, ou leur zone utile n'est pas sûre. Pour les autoriser, il faut les
+deux réglages :
 
 ```bash
 bash $a policy --tenant <uuid> --degraded on
 bash $a burned-in --tenant <uuid> --active on
 ```
 
-La demande donne alors un motif de la liste fermée : `urgence`, `avis_diagnostique`, `continuite_soins`. Il est gardé au
-registre. La base refuse l'enregistrement sans motif. Audit `COPY_ISSUED_DEGRADED` et alerte comme ci-dessus. Aperçu
-refusé au destinataire (409) pour une annotation déclarée ; le fichier reste téléchargeable.
+Dans la PWA : paramètre `texte_incruste`. Son nom et sa colonne (`burned_in_emission_allowed`) viennent de sa première portée, le
+texte incrusté ; il couvre maintenant les quatre causes. La demande donne un motif de la liste fermée : `urgence`,
+`avis_diagnostique`, `continuite_soins`. Il est gardé au registre et au journal, avec l'alerte A4. Aperçu refusé au destinataire
+(409) pour une annotation déclarée ; le fichier reste téléchargeable.
+
+### Images importées avant l'essai de marquage
+
+L'[essai de marquage](images.md#essai-de-marquage) ne se fait qu'à l'import. Rien ne change pour une image déjà importée ou validée :
+
+- elle garde son état, et son émission suit le même chemin qu'avant ;
+- si le marquage échoue, l'émission est annulée. Selon l'échec, l'image devient non marquable, cause `controle_copie_echec` ou
+  `profil_non_pris_en_charge`. Ces causes ne permettent aucune copie non marquée ;
+- **réimporter le fichier** refait l'analyse. Si le marquage est impossible, la cause devient `marquage_impossible`, et la copie non
+  marquée est permise avec l'attestation.
 
 ### Choix du destinataire
 
@@ -158,6 +188,7 @@ puis relue sans l'original. Mesures : [mémoire et charge](../../../docs/mesures
 
 ## Tests
 
-`CopyMakerTest`, `DicomWriterTest`, `ResearchHeaderTest`, `EmissionPostgresTest` et `ResearchExportPostgresTest` (deux
-établissements, vrais fichiers chiffrés), `AccessMatrixTest`, SQL `004` et `005`, banc réel
+`UnmarkedCopyRulePostgresTest` (chaque cause × réglage × motif × attestation, par l'API et directement en base), `CopyMakerTest`,
+`DicomWriterTest`, `ResearchHeaderTest`, `EmissionPostgresTest` et `ResearchExportPostgresTest` (deux
+établissements, vrais fichiers chiffrés), `AccessMatrixTest`, SQL `004`, `005` et `013`, banc réel
 `frontend/e2e-iam/reception-iam.spec.ts` et `verification-iam.spec.ts`.

@@ -89,6 +89,6 @@ VM avec PostgreSQL : `docs/mise-en-production.md`, « Mémoire d'une VM de 8 Go 
 
 ## Mode dégradé
 
-Une image non marquable ne sort que si l'établissement l'a permis (`api-admin.sh policy --degraded on`, interdit par
-défaut). La base garde la trace : `emission.degraded`, statut distinct, `reception.degraded`, événement
+Une image non marquable ne sort sans marque que selon sa [cause](emission.md#règle-par-cause), et si l'établissement ne l'a pas
+interdit. La base garde la trace : `emission.degraded`, statut distinct, `reception.degraded`, événement
 `COPY_ISSUED_DEGRADED`, alerte. Détail : [`emission.md`](emission.md).

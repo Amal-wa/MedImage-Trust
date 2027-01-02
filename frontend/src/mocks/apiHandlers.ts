@@ -15,6 +15,7 @@ import type {
   Role,
   Verification,
 } from '../api/types'
+import { regleCopie } from '../api/copieNonMarquee'
 import { COMMENTAIRE_MAX, MOTIFS_REFUS_RONI, STATUTS } from '../api/types'
 import { readClaims, type Claims } from '../auth/claims'
 import { PREVIEW_PNG_BASE64, RONI_MASK_PNG_BASE64 } from './images'
@@ -108,6 +109,7 @@ export const IDS = {
   imgMarquable2: '10000000-0000-4000-8000-000000000003',
   imgMarquable: '10000000-0000-4000-8000-000000000004',
   imgTexteIncruste: '10000000-0000-4000-8000-000000000005',
+  imgOverlay: '10000000-0000-4000-8000-000000000006',
   destSpec: '20000000-0000-4000-8000-000000000001',
   destLabo: '20000000-0000-4000-8000-000000000002',
   protoAvecJeton: '30000000-0000-4000-8000-000000000001',
@@ -180,6 +182,16 @@ function freshDb(): Db {
         importeeLe: '2026-12-01T08:55:00Z',
         sha256: SYN_SHA,
       },
+      {
+        id: IDS.imgOverlay,
+        etat: 'non_marquable',
+        motifNonMarquable: 'overlay_present',
+        modalite: 'DX',
+        lignes: 800,
+        colonnes: 600,
+        importeeLe: '2026-12-01T08:50:00Z',
+        sha256: SYN_SHA,
+      },
     ],
     analyseRestante: new Map(),
     deuxiemePersonne: new Map(),
@@ -190,7 +202,7 @@ function freshDb(): Db {
     parametres: [
       { cle: 'emission_degradee', valeur: 'oui', description: 'Autoriser l’émission d’une copie non marquée quand le marquage est impossible' },
       { cle: 'deuxieme_personne', valeur: 'non', description: 'Exiger que la RONI soit validée par une autre personne que celle qui a importé l’image' },
-      { cle: 'texte_incruste', valeur: 'non', description: 'Autoriser, avec un motif, une copie non marquée d’une image à texte incrusté' },
+      { cle: 'texte_incruste', valeur: 'non', description: 'Autoriser, avec un motif à chaque demande, une copie non marquée si l’image porte une annotation ou un overlay, si sa zone utile est trop petite ou si sa RONI a été refusée (exige aussi l’émission dégradée)' },
       { cle: 'refus_copies_non_marquees', valeur: 'non', description: 'Refuser les copies non marquées envoyées à l’établissement' },
       { cle: 'import_fichiers_compte', valeur: '200', description: 'Fichiers importés par jour et par compte, au plus', minimum: 1, maximum: 2000 },
     ],
@@ -214,6 +226,12 @@ function newMockKey(): number {
 
 export function resetMockDb(): void {
   db = freshDb()
+}
+
+/** Réglage de l'établissement simulé (tests). */
+export function setMockParametre(cle: Parametre['cle'], valeur: string): void {
+  const p = db.parametres.find((x) => x.cle === cle)
+  if (p) p.valeur = valeur
 }
 
 /** Images de l'établissement en plus, pour essayer la pagination (tests). */
@@ -481,15 +499,23 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
     http.post(u('/emissions'), async ({ request }) => {
       const g = guard(request, CLIN, opts, true)
       if ('response' in g) return g.response
-      const b = (await request.json()) as { imageId?: string; destinataireId?: string; modeDegradeAccepte?: boolean; motifNonMarquee?: string }
+      const b = (await request.json()) as { imageId?: string; destinataireId?: string; modeDegradeAccepte?: boolean; motifNonMarquee?: string; attestationAucunTexteVisible?: boolean }
       const img = db.images.find((i) => i.id === b.imageId)
       const dest = DESTINATAIRES.find((d) => d.id === b.destinataireId && d.flux === 'clinique')
       if (!img || !dest) return notFound()
       if (img.etat === 'roni_proposee' || img.etat === 'analyse_en_cours') return problem(409)
       const degraded = img.etat === 'non_marquable'
       if (degraded && b.modeDegradeAccepte !== true) return problem(409)
-      if (degraded && img.motifNonMarquable === 'annotation_incrustee' && !b.motifNonMarquee) {
-        return problem(409, 'urn:medimage:problem:unmarked-reason-required')
+      const regle = regleCopie(img.motifNonMarquable)
+      if (degraded && regle === 'interdite') return problem(409, 'urn:medimage:problem:unmarked-copy-forbidden')
+      if (degraded && regle === 'permise' && b.attestationAucunTexteVisible !== true) {
+        return problem(409, 'urn:medimage:problem:attestation-required')
+      }
+      if (degraded && regle === 'reglage') {
+        if (db.parametres.find((p) => p.cle === 'texte_incruste')?.valeur !== 'oui') {
+          return problem(409, 'urn:medimage:problem:burned-in-forbidden')
+        }
+        if (!b.motifNonMarquee) return problem(409, 'urn:medimage:problem:unmarked-reason-required')
       }
       const e = {
         id: uuid(),

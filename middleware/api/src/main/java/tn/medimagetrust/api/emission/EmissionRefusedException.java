@@ -11,9 +11,13 @@ public final class EmissionRefusedException extends RuntimeException {
         STATE,
         /** La politique de l'établissement interdit le mode dégradé. */
         DEGRADED_FORBIDDEN,
-        /** Texte incrusté : la politique de l'établissement interdit une copie non marquée. */
+        /** Copie non marquée interdite pour cette cause, quel que soit le réglage ({@link UnmarkedCopyRule#FORBIDDEN}). */
+        CAUSE_FORBIDDEN,
+        /** Cause permise, mais l'attestation « aucun texte visible » manque. */
+        ATTESTATION_REQUIRED,
+        /** Cause soumise au réglage de l'établissement, qui l'interdit. */
         BURNED_IN_FORBIDDEN,
-        /** Texte incrusté : politique favorable, mais aucun motif donné. */
+        /** Cause soumise au réglage de l'établissement, qui la permet, mais aucun motif donné. */
         REASON_REQUIRED,
         /** L'image a déjà le nombre maximal de destinataires. */
         RECIPIENT_LIMIT,
