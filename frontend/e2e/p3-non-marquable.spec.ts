@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { dicom, login, nav } from './fixtures'
 
 /** P3 : image non marquable (CU02, CU03, CU04). SEC-D08, SEC-M04. */
-test('P3 non marquable : statut tel quel, émission clinique avertie, export de recherche désactivé', { tag: '@NF03' }, async ({ page }) => {
+test('P3 RM05 AC09 F09 non marquable : statut tel quel, émission clinique avertie, export de recherche désactivé', { tag: '@NF03' }, async ({ page }) => {
   await login(page, 'clinicien')
   await nav(page, 'Import')
   await page.getByLabel('Fichier DICOM à importer').setInputFiles(dicom('SYNTHETIQUE non-marquable'))

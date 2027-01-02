@@ -205,6 +205,28 @@ class ImagePostgresTest {
         }
     }
 
+    @Tag("RM05")
+    @Tag("AC09")
+    @Test
+    @DisplayName("RM05 AC09 : statut « non marquable » calculé par le système ; aucune décision ni aucun champ ne le force")
+    void statusNotForced() throws Exception {
+        JsonObject image = imported(DicomPipelineSupport.fichier(small()));
+        String id = image.getString("id");
+        for (MedImagePrincipal who : List.of(clinician, specialist)) {
+            http.as(who);
+            assertEquals(409, http.decide(id, VALIDATE).getStatus());
+            assertEquals(409, http.decide(id, "{\"decision\":\"refuser\",\"motif\":\"autre\"}").getStatus());
+            for (String forced : List.of("{\"etat\":\"marquable\"}", VALIDATE.replace("}", ",\"etat\":\"marquable\"}"),
+                    VALIDATE.replace("}", ",\"forcer\":true}"), "{\"decision\":\"marquable\"}")) {
+                assertEquals(400, http.decide(id, forced).getStatus(), forced);
+            }
+        }
+        JsonObject after = json(http.as(clinician).get("/images/" + id));
+        assertEquals("non_marquable", after.getString("etat"));
+        assertEquals("capacite_insuffisante", after.getString("motifNonMarquable"));
+        assertEquals("0", platform.value("SELECT count(*) FROM roni_decision WHERE image_id = ?", UUID.fromString(id)));
+    }
+
     @Tag("SEC07")
     @Test
     @DisplayName("SEC-D02 : fichiers refusés → 422, un seul événement chacun, alerte A2 au troisième, rien d'enregistré")
