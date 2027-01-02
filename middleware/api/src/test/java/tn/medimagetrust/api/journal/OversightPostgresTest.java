@@ -1,6 +1,7 @@
 package tn.medimagetrust.api.journal;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -94,6 +95,11 @@ class OversightPostgresTest {
         officer = TestPlatform.principal(platform.site(), Roles.RESPONSABLE_SECURITE);
         stranger = TestPlatform.principal(platform.site(), Roles.RESPONSABLE_SECURITE);
         journal = at(Duration.ZERO);
+    }
+
+    @AfterEach
+    void endOfRequest() {
+        Correlation.clear();
     }
 
     private static Clock later(Duration offset) {
@@ -558,6 +564,7 @@ class OversightPostgresTest {
         assertFalse(keys.revoke(stranger, kid, RevocationReason.OTHER), "kid d'un autre établissement");
         images.requireConfigured(officer);
 
+        Correlation.set(Correlation.newId()); // comme CorrelationIdFilter à chaque requête
         assertTrue(keys.revoke(officer, kid, RevocationReason.COMPROMISE));
         assertThrows(KeyConflictException.class, () -> keys.revoke(officer, kid, RevocationReason.OTHER));
         assertTrue(keys.list(officer).keys().stream()

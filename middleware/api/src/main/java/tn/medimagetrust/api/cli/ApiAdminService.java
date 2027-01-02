@@ -1,5 +1,6 @@
 package tn.medimagetrust.api.cli;
 
+import tn.medimagetrust.api.data.AuditLogRow;
 import tn.medimagetrust.api.data.AuditRepository_;
 import tn.medimagetrust.api.data.DirectoryRepository;
 import tn.medimagetrust.api.data.DirectoryRepository_;
@@ -259,15 +260,18 @@ final class ApiAdminService {
         }
     }
 
-    /** Alertes de la plateforme : aucun écran ne les montre, car aucun compte n'appartient à la plateforme. */
+    /**
+     * Alertes de la plateforme : aucun écran ne les montre, car aucun compte n'appartient à la plateforme. Entrées du journal
+     * seules : le compte de l'outil n'a pas le droit de lire les compteurs ({@code security_alert}).
+     */
     private void platformAlerts(JournalService journal) {
         Instant now = clock.instant();
-        List<JournalService.RaisedAlert> alerts = journal.alerts(TenantIds.PLATFORM, new JournalSearch(JournalSearch.START, 100,
+        List<AuditLogRow> alerts = journal.entries(TenantIds.PLATFORM, new JournalSearch(JournalSearch.START, 100,
                 EventType.ALERT_RAISED, null, null, now.minus(7, ChronoUnit.DAYS), now)).rows();
         out.println(alerts.isEmpty() ? "Alertes de la plateforme depuis 7 jours : aucune."
                 : "Alertes de la plateforme depuis 7 jours, la plus récente d'abord :");
-        alerts.forEach(a -> out.println("  " + Instant.ofEpochMilli(a.row().tsMs).truncatedTo(ChronoUnit.SECONDS) + " "
-                + a.row().resource));
+        alerts.forEach(a -> out.println("  " + Instant.ofEpochMilli(a.tsMs).truncatedTo(ChronoUnit.SECONDS) + " "
+                + a.resource));
     }
 
     // ------------------------------------------------------------------------------------------- KEK

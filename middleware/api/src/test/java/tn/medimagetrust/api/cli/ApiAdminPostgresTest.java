@@ -448,10 +448,12 @@ class ApiAdminPostgresTest {
         String before = System.getProperty(EncryptedFileStore.ROOT_PROPERTY);
         System.setProperty(EncryptedFileStore.ROOT_PROPERTY, data.toString());
         try {
+            ok(store, "platform-key-new"); // une alerte de la plateforme, quel que soit l'ordre des tests
             Run r = ok(store, "journal-verify");
             assertTrue(r.text().contains(tenant + " : intègre"), r.text());
             assertTrue(r.text().contains(new UUID(0, 0) + " : intègre"), "plateforme comprise");
-            assertTrue(r.text().startsWith("Alertes de la plateforme depuis 7 jours"), r.text());
+            assertTrue(r.text().startsWith("Alertes de la plateforme depuis 7 jours, la plus récente d'abord :"), r.text());
+            assertTrue(r.text().contains(" A5:platform_kek_new."), r.text());
             assertTrue(trail(tenant).getLast().startsWith("CHAIN_VERIFIED chain:"));
             try (Connection c = db.admin(); PreparedStatement ps = c.prepareStatement("SET session_replication_role = replica; "
                     + "UPDATE audit_log SET actor = 'u-faux' WHERE tenant_id = ? AND seq = 1")) {
