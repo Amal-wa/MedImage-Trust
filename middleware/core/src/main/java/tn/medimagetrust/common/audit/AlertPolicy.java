@@ -66,11 +66,16 @@ public final class AlertPolicy {
 
     // ------------------------------------------------------------------ exploitation (SEC-R04), chaîne de la plateforme
 
-    /** SERVER_ERRORS : plus de 2 % de réponses 5xx sur 5 minutes, à partir de 5 erreurs (une seule, la nuit, ferait 100 %). */
-    public static final int SERVER_ERRORS_PERCENT = 2;
+    /**
+     * SERVER_ERRORS : réponses 5xx d'une application en 5 minutes. Un nombre, pas les 2 % du dossier : une part obligerait à compter
+     * chaque requête en base.
+     */
+    public static final int SERVER_ERRORS = 5;
     public static final Duration SERVER_ERRORS_WINDOW = Duration.ofMinutes(5);
-    public static final int SERVER_ERRORS_FLOOR = 5;
-    /** QUEUE_SATURATED : file de traitement pleine depuis plus longtemps. */
+    /** Minutes d'erreurs gardées en base. */
+    public static final Duration SERVER_ERRORS_KEPT = Duration.ofHours(1);
+    /** QUEUE_SATURATED : traitements en cours créés depuis plus longtemps. Autant que la file {@code medimage-imaging} de WildFly. */
+    public static final int QUEUE_SATURATED_JOBS = 20;
     public static final Duration QUEUE_SATURATED_AFTER = Duration.ofMinutes(2);
     /**
      * REJECTIONS_SURGE : fichiers rejetés en 15 minutes, plus de 3 fois la médiane des quarts d'heure des 24 heures précédentes. À

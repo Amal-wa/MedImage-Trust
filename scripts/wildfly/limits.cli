@@ -5,7 +5,7 @@
 #   limits.http2         : false. Un envoi de 72 Mo dépasse 20 s depuis un navigateur en HTTP/2, contre 2 s en HTTP/1.1.
 #                          Agrandir http2-initial-window-size (4 ou 16 Mio) bloque l'envoi : Undertow n'agrandit que la
 #                          fenêtre de chaque flux, jamais celle de la connexion (64 Kio, fixée par la norme au départ).
-#                          Aucun attribut de l'écouteur ne la change (mesures : docs/revue-coherence.md, section 18.3) ;
+#                          Aucun attribut de l'écouteur ne la change (mesures : docs/mesures.md, « HTTP/2 ») ;
 #   pool medimage-imaging : 4 fils, file de 20, pour les émissions ; tâche signalée comme longue après 30 s, jamais
 #                          arrêtée par WildFly (l'api annule elle-même après 5 min).
 # Les valeurs passent par « set …=`:resolve-expression(…)` », comme dans les scripts fournis.

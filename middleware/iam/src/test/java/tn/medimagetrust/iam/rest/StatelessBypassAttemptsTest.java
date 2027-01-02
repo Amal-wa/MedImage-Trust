@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tentatives de contournement d'iam sans état, une méthode par alerte CodeQL {@code java/user-controlled-bypass} de
- * la PR iam sans état (alertes 20 à 22, verdicts dans {@code docs/revue-coherence.md}), plus la matrice de rejeu des
+ * la PR iam sans état (alertes 20 à 22), plus la matrice de rejeu des
  * codes et des jetons de rafraîchissement : paramètre, en-tête ou cookie absent, vide, en double, mal formé, d'un
  * autre client ou d'une autre clé (déchiffrement impossible), expiré, rejoué avant ou après la purge de la liste
  * partagée. Aucune variante n'obtient de jeton ; aucun code ni jeton de rafraîchissement ne sert deux fois ; tout

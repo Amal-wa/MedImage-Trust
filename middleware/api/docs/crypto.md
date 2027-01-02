@@ -63,7 +63,7 @@ message ne contient pas la valeur.
 | Classe | Méthode | Rôle |
 |---|---|---|
 | `KeyProvider` | `int activeKid()` ; `SecretKey kek(int kid)` | source de la KEK ; kid inconnu → `IllegalArgumentException` sans détail |
-| `InMemoryKeyProvider` | `registerNewKek(int kid)` | KEK aléatoire de 32 octets, kid rendu actif ; un kid déjà enregistré est refusé |
+| `InMemoryKeyProvider` (sources de test) | `registerNewKek(int kid)` | KEK aléatoire de 32 octets, kid rendu actif ; un kid déjà enregistré est refusé |
 | `Kid` | `check`, `toBytes`, `fromBytes` | kid sur 16 bits |
 | `Ed25519` | `keyPairFromSeed(byte[32])` (ajout) | paire déterministe depuis une graine |
 | `CryptoService` | `int activeKid()` | kid actif (utilisé par le service d'audit) |
@@ -107,4 +107,4 @@ les fournit (voir [`stego.md`](stego.md), écart avec le dossier v2.6). `AesGcm.
 - Révocation : crypto ne connaît que la rotation par kid. La révocation d'une clé de signature est décidée par le
   registre des clés publiques, côté watermark : une clé révoquée refuse toutes les copies, même antérieures (écart au
   dossier v2.6, voir [`watermark.md`](watermark.md)).
-- Ancrages du journal : `api.journal.ChainKeys`, voir [`audit.md`](audit.md). Les classes `InMemory…` ne servent qu'aux tests.
+- Ancrages du journal : `api.journal.ChainKeys`, voir [`audit.md`](audit.md). Les classes `InMemory…` sont dans les sources de test (règle ArchUnit 17).

@@ -55,11 +55,12 @@ flowchart LR
 | Scan dynamique | `deploy-dev` : ZAP baseline sur api et www (`.zap/rules.tsv`) | règles `FAIL` seulement |
 | Journaux en cas d'échec | `deploy-dev` : artefact `journaux-wildfly` | — |
 | Mise en production contrôlée | `deploy-prod` : environnement `prod` avec relecteurs obligatoires (branche `main`), mêmes WAR et même PWA que dev (sommes SHA-256 ; `frontend-dist`), liste des établissements de la variable `MIT_ETABLISSEMENTS` (validée ; absente : « prod non configurée »), SSH ouvert juste à temps dans le NSG Azure, clé d'hôte vérifiée, version dans `/opt/medimage/releases/<sha>/` | oui |
-| Migrations de prod avant la bascule | `scripts/prod/activate.sh` : outil de migration livré avec la version (`db-migrate.jar`, sommes SHA-256 vérifiées avec les WAR, java du serveur) `validate` puis `migrate` avec le propriétaire des migrations, `info`, dans la fenêtre de migration (`sudo medimage-db-window open`, puis `close` dans tous les cas, minuteur de 15 min), puis `iam-migrate-keys.sh` ; échec → fenêtre refermée, arrêt avant la bascule, version active et base inchangées | oui |
+| Migrations de prod avant la bascule | `scripts/prod/activate.sh` : outil de migration livré avec la version (`db-migrate.jar`, sommes SHA-256 vérifiées avec les WAR, java du serveur) `validate` puis `migrate` avec le propriétaire des migrations, `info`, dans la fenêtre de migration (`sudo medimage-db-window open`, puis `close` dans tous les cas, minuteur de 15 min) ; avant elles, magasin de clés d'iam lu et contrôlé (présent, lisible, complet) ; échec → fenêtre refermée, arrêt avant la bascule, version active et base inchangées | oui |
 | Test de fumée de prod (serveur et internet) | `deploy.sh prod` sur le serveur, puis `scripts/prod/smoke-public.sh` depuis le runner : santé, jeu de clés d'iam, HSTS exact, TLS 1.3, TLS 1.2 refusé, chaîne, SAN, expiration > 14 jours, CAA, DNSSEC ; base : PostgreSQL actif et local, `info` de l'outil de migration sans migration en attente ni en échec (serveur), appel d'iam qui lit la base → 303 vers la `redirect_uri` avec `error=access_denied` (ralentissement : `temporarily_unavailable` avec `Retry-After` accepté), jamais 500 ni une base injoignable (serveur et internet) | oui ; échec → retour arrière automatique (`scripts/prod/rollback.sh`, code seulement), job en échec |
+| Livraison sans test ni outil de développement | `ci.yml` › `livraison` : le contenu livré est assemblé par le script du CD, puis contrôlé (WAR et jars ouverts) ; `scripts/ci/check-release-test.py` éprouve d'abord le contrôle | oui |
 | Renouvellement des mots de passe de la base | `ci.yml` › `renew-store` : `scripts/ci/renew-store-test.sh`, `bootstrap-postgres.sh --renew-store` avec un vrai PostgreSQL et un vrai WildFly ; accord, anciens mots de passe refusés, cinq arrêts suivis d'une relance, réponse de WildFly perdue ; le bilan nomme chaque scénario en échec et sa première erreur | oui |
 | Mise à jour de WildFly sans perte de configuration | `scripts/update-wildfly.sh` (manuel ou tâche planifiée sur le serveur) ; `ci.yml` › `update-wildfly` : `scripts/ci/update-wildfly-test.sh`, vrai WildFly, réglages propres au serveur retrouvés, réglage perdu : échec et retour à l'ancienne instance | oui |
-| Rechargement de WildFly, déploiement et retour arrière | `ci.yml` › `update-wildfly` : `scripts/ci/deploy-rollback-test.sh`, vrai WildFly : réponse de `jboss-cli` perdue, le déploiement continue ; WildFly mort ou figé, `deploy.sh` échoue dans le délai et `rollback.sh` remet la version précédente | oui |
+| Rechargement de WildFly, déploiement et retour arrière | `ci.yml` › `update-wildfly` : `scripts/ci/deploy-rollback-test.sh`, vrai WildFly : réponse de `jboss-cli` perdue, le déploiement continue ; WildFly mort ou figé, `deploy.sh` échoue dans le délai et `rollback.sh` remet la version précédente ; magasin de clés d'iam absent, illisible ou incomplet : arrêt avant les migrations et la bascule | oui |
 
 Commandes locales : [middleware](../middleware/README.md#construire-et-tester), [PWA](../frontend/README.md#commandes),
 [scripts](../scripts/README.md#tester).
@@ -106,6 +107,7 @@ Le ruleset `protection-main` bloque la fusion tant que ces contrôles ne sont pa
 | `schéma du journal d'audit (PostgreSQL 18)` | `audit-schema` |
 | `objectifs (O1 à O6, images réelles)` | `objectifs` |
 | `traçabilité` | `tracabilite` |
+| `livraison (contenu sans test ni outil de développement)` | `livraison` |
 
 ## Liens de la documentation
 
@@ -374,9 +376,10 @@ récent remplace le précédent en attente. `deploy-dev` a son propre groupe : u
 **Livraison par version.** Les WAR ne sont pas reconstruits : `deploy-dev` publie ceux qu'il a testés (artefact
 `wars`, avec `wars.sha256`) ; `deploy-prod` vérifie leurs sommes sur le runner puis sur le serveur. Chaque version va
 dans `/opt/medimage/releases/<sha>/` (scripts, WAR, migrations `middleware/{api,iam}/db/migration/` et
-configuration `middleware/db/`, du même commit, sommes `migrations.sha256` vérifiées sur le serveur) ;
-`scripts/prod/activate.sh` applique d'abord les migrations (voir « Migrations de base ») et la migration du magasin de
-clés d'iam, puis fait pointer `previous` vers la version active, bascule `current` (lien remplacé de façon atomique),
+configuration `middleware/db/`, du même commit, sommes `migrations.sha256` vérifiées sur le serveur).
+`scripts/ci/assemble-release.sh` assemble ce contenu sur le runner, sans `scripts/ci`, `scripts/dev`, `scripts/corpus` ni
+`scripts/wildfly/fournis` ; `scripts/ci/check-release.py` refuse l'un de ces dossiers ou une classe de test, avant l'envoi et dans la CI.
+`scripts/prod/activate.sh` contrôle le magasin de clés d'iam, applique les migrations (voir « Migrations de base »), puis fait pointer `previous` vers la version active, bascule `current` (lien remplacé de façon atomique),
 lance `deploy.sh prod`, puis ne garde que les 3 versions les plus récentes (jamais `current` ni `previous`).
 
 **Retour arrière automatique.** Si le test de fumée échoue, sur le serveur (`deploy.sh prod`) ou depuis le runner

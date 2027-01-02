@@ -9,7 +9,7 @@ import tn.medimagetrust.common.limit.UsageLimits;
 import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.common.security.TokenRevocationList;
 import tn.medimagetrust.common.security.UsedTokenList;
-import tn.medimagetrust.common.watch.ServerErrorRate;
+import tn.medimagetrust.common.watch.ServerErrors;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.account.AccountService;
 import tn.medimagetrust.iam.account.ActivationService;
@@ -73,6 +73,7 @@ public class IamComponents {
     private final RepositoryTokenRevocationList revocations = new RepositoryTokenRevocationList(this::unit);
     private final RepositoryIamStore store = new RepositoryIamStore(this::unit);
     private final UsageLimits limits = new UsageLimits(new DataSessions(this::unit), Clock.systemUTC());
+    private final ServerErrors serverErrors = new ServerErrors(new DataSessions(this::unit), "iam", Clock.systemUTC());
 
     /** Bean CDI. */
     public IamComponents() {
@@ -191,9 +192,9 @@ public class IamComponents {
         return store.sweepWatch(Clock.systemUTC().instant());
     }
 
-    /** Alerte si trop de réponses 5xx (SEC-R04) ; minuterie {@link ServerErrorWatch}. */
-    void watchErrors(ServerErrorRate errors) {
-        errors.watch(new DataSessions(this::unit), "iam");
+    /** Réponses 5xx d'iam, comptées en base (SEC-R04) ; minuterie {@link ServerErrorWatch}. */
+    public ServerErrors serverErrors() {
+        return serverErrors;
     }
 
     /** Limites par compte, dans l'unité d'iam. */

@@ -5,7 +5,11 @@
 --
 --   1. kek_activate() et signing_key_revoke() : mêmes règles qu'en V14, plus l'alerte A5 du responsable sécurité ;
 --   2. trois règles d'alerte d'exploitation, écrites dans la chaîne de la plateforme ;
---   3. un type d'audit de plus : essai de restauration.
+--   3. un type d'audit de plus : essai de restauration ;
+--   4. server_error_minute : réponses 5xx par application et par minute ;
+--   5. processing_jobs_waiting() : traitements en cours depuis trop longtemps, tous établissements confondus.
+--
+-- Rien n'est compté dans l'application : un redémarrage n'efface rien, toutes les instances comptent ensemble.
 --
 -- Aucun seuil ici : ils viennent de common.audit.AlertPolicy (core).
 --
@@ -110,3 +114,76 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_type_check CHECK (type IN (
                'ORIGINAL_HASH_MISMATCH','ALERT_RAISED','SERVICE_NOT_CONFIGURED','COPY_VIEWED','COPY_REFUSED',
                'EXCHANGE_CLOSED','CHAIN_ANCHORED','CHAIN_VERIFIED','ORIGINALS_CHECKED','ORPHAN_FILE','ORPHANS_CHECKED',
                'REFUSALS_SUMMARY','RESTORE_TESTED'));
+
+-- ---------------------------------------------------------------------------
+-- 4. Réponses 5xx (SEC-R04). Table de la plateforme, sans tenant : ni adresse, ni compte, ni chemin. Deux fonctions sont la
+--    seule voie. Une ligne par minute où une erreur a eu lieu ; les plus anciennes sont retirées par l'erreur suivante.
+-- ---------------------------------------------------------------------------
+CREATE TABLE server_error_minute (
+  application TEXT        NOT NULL CHECK (application IN ('api', 'iam')),
+  minute      TIMESTAMPTZ NOT NULL,
+  errors      INTEGER     NOT NULL CHECK (errors > 0),
+  PRIMARY KEY (application, minute)
+);
+COMMENT ON TABLE server_error_minute IS 'Réponses 5xx par application et par minute, toutes instances confondues.';
+REVOKE ALL ON server_error_minute FROM PUBLIC;
+ALTER TABLE server_error_minute ENABLE ROW LEVEL SECURITY;
+ALTER TABLE server_error_minute FORCE ROW LEVEL SECURITY;
+CREATE POLICY server_error_minute_functions ON server_error_minute TO api_owner USING (true) WITH CHECK (true);
+
+CREATE FUNCTION server_error_add(p_application TEXT, p_keep INTERVAL, p_now TIMESTAMPTZ) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF p_application IS NULL OR p_keep IS NULL OR p_now IS NULL THEN
+    RAISE EXCEPTION 'server_error_add : valeur absente' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO public.server_error_minute AS m (application, minute, errors) VALUES (p_application, date_trunc('minute', p_now), 1)
+    ON CONFLICT (application, minute) DO UPDATE SET errors = least(m.errors, 1000000) + 1;
+  DELETE FROM public.server_error_minute m WHERE m.application = p_application AND m.minute < p_now - p_keep;
+END
+$$;
+
+-- Minute entamée au début de la fenêtre comprise : le décompte porte sur p_window et moins d'une minute de plus, jamais sur moins.
+CREATE FUNCTION server_error_count(p_application TEXT, p_window INTERVAL, p_now TIMESTAMPTZ) RETURNS INTEGER
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT coalesce(sum(m.errors), 0)::integer FROM public.server_error_minute m
+   WHERE m.application = p_application AND m.minute >= date_trunc('minute', p_now - p_window)
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 5. File de traitement (SEC-R04). L'appelant n'apprend qu'un nombre. platform_owner, sans connexion, ne lit que trois colonnes :
+--    les fonctions d'api_owner gardent leur vue limitée au tenant. Un traitement hors délai n'est plus en cours.
+-- ---------------------------------------------------------------------------
+GRANT SELECT (state, created_at, deadline_at) ON processing_job TO platform_owner;
+CREATE POLICY processing_job_waiting ON processing_job FOR SELECT TO platform_owner USING (true);
+CREATE INDEX processing_job_running ON processing_job (created_at) WHERE state = 'en_cours';
+
+CREATE FUNCTION processing_jobs_waiting(p_age INTERVAL, p_now TIMESTAMPTZ) RETURNS INTEGER
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT count(*)::integer FROM public.processing_job j
+   WHERE j.state = 'en_cours' AND j.created_at < p_now - p_age AND j.deadline_at > p_now
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 6. Droits et propriété.
+-- ---------------------------------------------------------------------------
+REVOKE ALL ON FUNCTION
+  server_error_add(TEXT, INTERVAL, TIMESTAMPTZ),
+  server_error_count(TEXT, INTERVAL, TIMESTAMPTZ),
+  processing_jobs_waiting(INTERVAL, TIMESTAMPTZ) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION server_error_add(TEXT, INTERVAL, TIMESTAMPTZ), server_error_count(TEXT, INTERVAL, TIMESTAMPTZ)
+  TO api_app, iam_app;
+GRANT EXECUTE ON FUNCTION processing_jobs_waiting(INTERVAL, TIMESTAMPTZ) TO api_app;
+ALTER TABLE server_error_minute OWNER TO api_owner;
+ALTER FUNCTION server_error_add(TEXT, INTERVAL, TIMESTAMPTZ)   OWNER TO api_owner;
+ALTER FUNCTION server_error_count(TEXT, INTERVAL, TIMESTAMPTZ) OWNER TO api_owner;
+ALTER FUNCTION processing_jobs_waiting(INTERVAL, TIMESTAMPTZ)  OWNER TO platform_owner;

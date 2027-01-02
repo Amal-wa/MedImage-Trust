@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tentatives de contournement de {@code /oauth/authorize} et {@code /oauth/token}, une méthode par alerte CodeQL
- * {@code java/user-controlled-bypass} de la PR (verdicts dans {@code docs/revue-coherence.md}) : paramètre absent,
+ * {@code java/user-controlled-bypass} : paramètre absent,
  * vide, en double, casse ou espaces modifiés, compte inconnu ou en attente, second facteur absent. Aucune ne doit
  * obtenir de code ni de jeton. Quand la connexion est vérifiée, Argon2id est calculé une fois ; une requête OAuth
  * invalide ne consomme pas le second facteur (la même saisie, valide, aboutit ensuite).

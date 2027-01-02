@@ -18,7 +18,7 @@ import tn.medimagetrust.stego.ArchFixtureStegoToWatermark;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Test du test : les règles 1, 4, 10, 11, 12, 13 et 14 de {@link ArchitectureTest} détectent bien une violation. */
+/** Test du test : les règles 1, 4, 10 à 14, 16 et 17 de {@link ArchitectureTest} détectent bien une violation. */
 class ArchitectureRuleSelfTest {
 
     @Test
@@ -125,6 +125,18 @@ class ArchitectureRuleSelfTest {
     @DisplayName("Règle 16 : le code de production (core compris) construit ses vérificateurs par ofTenants")
     void productionVerifiersUseTenants() {
         ArchitectureTest.R16_VERIFICATEUR_PAR_TENANT.check(new ClassFileImporter()
+                .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .importPackages("tn.medimagetrust"));
+    }
+
+    @Test
+    @DisplayName("Règle 17 : une classe InMemory… est détectée ; le code de production n'en a aucune")
+    void inMemoryClassIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(tn.medimagetrust.audit.InMemoryAuditStore.class);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> ArchitectureTest.R17_PAS_DE_DOUBLURE_EN_MEMOIRE.check(fixture));
+        assertTrue(e.getMessage().contains("InMemoryAuditStore"), e.getMessage());
+        ArchitectureTest.R17_PAS_DE_DOUBLURE_EN_MEMOIRE.check(new ClassFileImporter()
                 .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
                 .importPackages("tn.medimagetrust"));
     }

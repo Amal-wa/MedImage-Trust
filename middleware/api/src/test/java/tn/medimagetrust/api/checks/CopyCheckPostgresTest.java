@@ -96,7 +96,7 @@ class CopyCheckPostgresTest {
     @DisplayName("SEC08 : contrôle de plus de 30 s arrêté : 503, inscrit au journal, aucun verdict enregistré")
     void checkTooLong() throws Exception {
         java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
-        http = calls(platform.chain(), new ProcessingQueue(Runnable::run, Clock.systemUTC(),
+        http = calls(platform.chain(), new ProcessingQueue(Runnable::run,
                 () -> started.getAndSet(true) ? java.time.Duration.ofSeconds(31).toNanos() : 0));
         MockHttpResponse r = http.as(officer).postFile("/verifications", ORIGINAL);
         assertEquals(503, r.getStatus());

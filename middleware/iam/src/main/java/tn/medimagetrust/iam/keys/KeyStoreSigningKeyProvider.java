@@ -17,7 +17,6 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.Certificate;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,9 +40,9 @@ import java.util.function.Function;
  *       de ralentissement ({@code login_throttle}) : adresse IP et identifiant pseudonymisés par clé.</li>
  * </ul>
  *
- * <p>Clé symétrique et clé HMAC absentes d'un magasin créé avant iam sans état : ajoutées par
- * {@code scripts/wildfly/iam-migrate-keys.sh} ({@code iam.cli.MigrateKeyStore}), à l'installation et à chaque
- * déploiement.</p>
+ * <p>Ces quatre sortes de clés sont créées par {@code scripts/wildfly/iam-rotate-key.sh --init}. Leur présence est
+ * contrôlée à l'installation et à chaque déploiement, avant la bascule ({@code check_iam_keys}). Une clé absente :
+ * iam répond 503.</p>
  *
  * <p><b>Plusieurs instances.</b> Ce qui est gardé en mémoire (le magasin lu et l'instant du dernier contrôle) n'est
  * qu'un cache de configuration, relu depuis le fichier commun : deux instances qui lisent le même magasin ont les
@@ -233,10 +232,5 @@ public class KeyStoreSigningKeyProvider implements SigningKeyProvider, LocalKeyP
     /** Ed25519 seulement (Ed448 a aussi l'algorithme « EdDSA » : il est écarté). */
     private static boolean isEd25519(PublicKey key) {
         return key instanceof java.security.interfaces.EdECKey ec && "Ed25519".equals(ec.getParams().getName());
-    }
-
-    /** Durée de vie du cache de {@code jwks.json} chez api, pour les en-têtes de la réponse. */
-    public static Duration jwksMaxAge() {
-        return KeySchedule.PUBLICATION_LEAD;
     }
 }

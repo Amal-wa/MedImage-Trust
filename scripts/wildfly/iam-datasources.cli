@@ -1,4 +1,4 @@
-# Sources de données PostgreSQL 18 d'api et d'iam (prompt 13), sans JPA.
+# Sources de données PostgreSQL 18 d'api et d'iam, sans JPA.
 #
 #   java:jboss/datasources/MedImageDS     api et filtres de core : compte membre de revocation_reader
 #                                         (lecture de revoked_token, liste de révocation unique)

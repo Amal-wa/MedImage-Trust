@@ -61,12 +61,25 @@ Dans la chaîne de la plateforme, une par cas et par heure, avec son compteur. S
 
 | Alerte | Cause | Gravité |
 |---|---|---|
-| `SERVER_ERRORS` | plus de 2 % de réponses 5xx sur 5 minutes, et 5 au moins ; api et iam séparément, `/health` non compté | haute |
-| `QUEUE_SATURATED` | file de traitement pleine depuis plus de 2 minutes ; elle ne l'est plus une fois redescendue à la moitié | haute |
+| `SERVER_ERRORS` | 5 réponses 5xx en 5 minutes, 503 « occupé » compris ; api et iam séparément | haute |
+| `QUEUE_SATURATED` | 20 traitements en cours créés depuis plus de 2 minutes, tous établissements confondus | haute |
 | `REJECTIONS_SURGE` | fichiers rejetés en 15 minutes : plus de 3 fois la médiane des quarts d'heure des dernières 24 heures, et 10 au moins | moyenne |
 
-Les réponses 5xx et l'état de la file sont comptés en mémoire, par instance ; un redémarrage les remet à zéro. Les rejets sont
-comptés dans le journal. Tests : `OperationsWatchPostgresTest`, `ServerErrorRateTest`, `ProcessingQueueTest`.
+**Aucun compteur n'est dans l'application** : un redémarrage n'efface rien, deux instances comptent ensemble et lèvent une seule alerte.
+
+| Alerte | Compté dans |
+|---|---|
+| `SERVER_ERRORS` | `server_error_minute` (V20) : un nombre par application et par minute, gardé une heure |
+| `QUEUE_SATURATED` | `processing_job` ; un traitement hors délai, laissé par un arrêt du serveur, n'est plus en cours |
+| `REJECTIONS_SURGE` | le journal |
+
+- Le dossier demande une part de 2 % d'erreurs. Elle obligerait à compter chaque requête en base : seules les erreurs sont comptées
+  ([écart](../../../docs/ecarts-specification.md#serveur-et-livraison)).
+- La minute entamée au début de la fenêtre est comprise : le décompte porte sur 5 à 6 minutes, jamais sur moins de 5.
+- Base injoignable : chaque réponse 5xx non comptée laisse une ligne dans le journal du serveur ; l'appelant reçoit la réponse prévue.
+
+Tests : `OperationsWatchPostgresTest` (redémarrage et deux instances compris), `SignInAlertsPostgresTest.serverErrorsOfIam`,
+`ServerErrorsTest`.
 
 ## Alertes sur les comptes et les limites
 
@@ -107,7 +120,7 @@ Un client peut provoquer des refus à volonté. Leur nombre au journal est donc 
 Au-delà, un refus reste un refus ; il est compté, puis résumé avec les autres dans une seule entrée `REFUSALS_SUMMARY`
 (`refusals:<nombre>`), toutes les 5 minutes au plus. Les compteurs d'alerte, eux, voient tous les essais.
 
-**Chaîne historique** (tenant par défaut, constat 55 de `docs/revue-coherence.md`) : les entrées d'avant V2 partent d'une genèse à zéro.
+**Chaîne historique** (tenant par défaut) : les entrées d'avant V2 partent d'une genèse à zéro.
 La base rend cette genèse pour ce seul tenant (`audit_chain_genesis()`) ; les entrées ne sont ni réécrites ni recalculées, et la chaîne
 entière se vérifie et s'ancre comme les autres. Test : `OversightPostgresTest.legacyChain`.
 

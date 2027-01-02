@@ -8,28 +8,35 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tn.medimagetrust.api.TestPlatform;
+import tn.medimagetrust.api.data.JobRepository_;
 import tn.medimagetrust.api.data.PostgresAuditStore;
-import tn.medimagetrust.api.jobs.ProcessingQueue;
+import tn.medimagetrust.api.data.ProcessingJobRow;
 import tn.medimagetrust.audit.AuditEvent;
 import tn.medimagetrust.audit.EventType;
 import tn.medimagetrust.audit.Result;
+import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.tenant.TenantIds;
-import tn.medimagetrust.common.watch.ServerErrorRate;
+import tn.medimagetrust.common.watch.ServerErrors;
 
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.ArrayDeque;
-import java.util.Queue;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-/** Seuils seuls : {@code OperationsWatchTest}, {@code ServerErrorRateTest} et {@code ProcessingQueueTest}. */
+/** Seuils seuls : {@code OperationsWatchTest}. Base injoignable : {@code ServerErrorsTest} (core). */
 @Tag("postgres")
 @Tag("SEC-R04")
 @DisplayName("SEC-R04 : alertes d'exploitation dans la chaîne de la plateforme, une par cas et par heure")
@@ -53,6 +60,9 @@ class OperationsWatchPostgresTest {
     @BeforeEach
     void prepare() throws Exception {
         platform.reset(dir);
+        platform.sql("DELETE FROM server_error_minute");
+        platform.sql("DELETE FROM processing_job");
+        platform.sql("DELETE FROM security_alert");
     }
 
     /** Horloge avancée par le test. */
@@ -76,13 +86,40 @@ class OperationsWatchPostgresTest {
     }
 
     private final MovingClock clock = new MovingClock();
-    private final Queue<Runnable> waiting = new ArrayDeque<>();
-    private final ProcessingQueue queue = new ProcessingQueue(waiting::add, clock, System::nanoTime);
-    private final ServerErrorRate errors = new ServerErrorRate(clock);
+
+    /** Surveillance d'une instance d'api : ses propres connexions, rien d'autre. */
+    private void watch(DataSessions sessions) {
+        new OperationsWatch(new JournalService(sessions, platform.keks, new AnchorVolumes(platform.files(), name -> null), clock),
+                errors(sessions), clock).run();
+    }
 
     private void watch() {
-        new OperationsWatch(new JournalService(platform.api, platform.keks, new AnchorVolumes(platform.files(), name -> null), clock),
-                queue, errors, clock).run();
+        watch(platform.api);
+    }
+
+    private ServerErrors errors(DataSessions sessions) {
+        return new ServerErrors(sessions, "api", clock);
+    }
+
+    private void fail(DataSessions sessions, int times) {
+        for (int i = 0; i < times; i++) {
+            errors(sessions).count(i % 2 == 0 ? 500 : 503);
+        }
+    }
+
+    /** Traitements créés par cette instance, comme pour une vérification ; la base date leur création. */
+    private void submit(DataSessions sessions, UUID tenant, int times) {
+        for (int i = 0; i < times; i++) {
+            ProcessingJobRow job = new ProcessingJobRow();
+            job.id = UUID.randomUUID();
+            job.kind = "verification";
+            job.subject = UUID.randomUUID();
+            job.deadlineAt = Instant.now().plus(Duration.ofMinutes(5));
+            sessions.inTransaction(tenant, s -> {
+                new JobRepository_(s).insert(job);
+                return null;
+            });
+        }
     }
 
     /** Alertes de cette règle, avec leur compteur. */
@@ -93,36 +130,112 @@ class OperationsWatchPostgresTest {
     }
 
     @Test
-    @DisplayName("SEC-R04 : plus de 2 % de réponses 5xx : une alerte, son compteur avance chaque minute ; une autre après une heure")
+    @DisplayName("SEC-R04 : cinq réponses 5xx en cinq minutes : une alerte, son compteur avance chaque minute ; une autre après une heure")
     void serverErrors() throws Exception {
-        for (int i = 0; i < 100; i++) {
-            errors.count(i < 5 ? 500 : 200);
-        }
+        fail(platform.api, 4);
+        errors(platform.api).count(404);
+        new ServerErrors(platform.api, "iam", clock).count(500);
+        watch();
+        assertNull(alerts("SERVER_ERRORS"), "quatre erreurs d'api, une d'iam");
+        clock.now = clock.now.plus(Duration.ofMinutes(4));
+        fail(platform.api, 1);
         watch();
         watch();
-        assertEquals("SERVER_ERRORS:api.5.100=2", alerts("SERVER_ERRORS"));
+        assertEquals("SERVER_ERRORS:api.5=2", alerts("SERVER_ERRORS"));
         clock.now = clock.now.plus(Duration.ofMinutes(61));
         watch();
-        assertEquals("SERVER_ERRORS:api.5.100=2", alerts("SERVER_ERRORS"), "erreurs passées : rien de plus");
-        for (int i = 0; i < 6; i++) {
-            errors.count(503);
-        }
+        assertEquals("SERVER_ERRORS:api.5=2", alerts("SERVER_ERRORS"), "erreurs passées : rien de plus");
+        fail(platform.api, 6);
         watch();
-        assertEquals("SERVER_ERRORS:api.5.100=2,SERVER_ERRORS:api.6.6=1", alerts("SERVER_ERRORS"));
+        assertEquals("SERVER_ERRORS:api.5=2,SERVER_ERRORS:api.6=1", alerts("SERVER_ERRORS"));
+        assertEquals("1", platform.value("SELECT count(*) FROM server_error_minute WHERE application = 'api'"), "minutes passées retirées");
     }
 
     @Test
-    @DisplayName("SEC-R04 : file pleine pendant deux minutes : rien ; plus longtemps : alerte")
-    void saturatedQueue() throws Exception {
-        for (int i = 0; i < ProcessingQueue.QUEUED; i++) {
-            queue.submit(() -> { });
+    @DisplayName("SEC-R04 : réponses 5xx : un redémarrage n'efface pas le décompte")
+    void serverErrorsSurviveRestart() throws Exception {
+        try (TestPlatform.Instance before = platform.restarted()) {
+            fail(before.sessions(), 4);
+            watch(before.sessions());
+            assertNull(alerts("SERVER_ERRORS"));
         }
+        try (TestPlatform.Instance after = platform.restarted()) {
+            fail(after.sessions(), 1);
+            watch(after.sessions());
+        }
+        assertEquals("SERVER_ERRORS:api.5=1", alerts("SERVER_ERRORS"));
+    }
+
+    @Test
+    @DisplayName("SEC-R04 : réponses 5xx : deux instances comptent ensemble, sans erreur perdue, et lèvent une seule alerte")
+    void serverErrorsOfTwoInstances() throws Exception {
+        try (TestPlatform.Instance other = platform.restarted(); ExecutorService clients = Executors.newFixedThreadPool(6)) {
+            List<Future<?>> sent = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                DataSessions instance = i % 2 == 0 ? platform.api : other.sessions();
+                sent.add(clients.submit(() -> fail(instance, 5)));
+            }
+            for (Future<?> f : sent) {
+                f.get(30, TimeUnit.SECONDS);
+            }
+            watch();
+            watch(other.sessions());
+        }
+        assertEquals("SERVER_ERRORS:api.30=2", alerts("SERVER_ERRORS"));
+    }
+
+    @Test
+    @DisplayName("SEC-R04 : 20 traitements en cours créés il y a plus de deux minutes, tous établissements confondus : alerte")
+    void saturatedQueue() throws Exception {
+        UUID one = platform.site();
+        UUID two = platform.site();
+        submit(platform.api, one, 12);
+        submit(platform.api, two, 10);
+        // Ni un traitement fini ni un traitement hors délai, laissé par un arrêt, n'est en cours.
+        platform.sql("UPDATE processing_job SET state = 'termine', finished_at = now() WHERE id IN (SELECT id FROM processing_job LIMIT 1)");
+        platform.sql("UPDATE processing_job SET created_at = now() - interval '9 minutes', deadline_at = now() - interval '4 minutes' "
+                + "WHERE id IN (SELECT id FROM processing_job WHERE state = 'en_cours' LIMIT 1)");
+        platform.sql("UPDATE processing_job SET created_at = ? WHERE state = 'en_cours' AND deadline_at > now()", Timestamp.from(clock.now));
         clock.now = clock.now.plus(Duration.ofMinutes(2));
         watch();
-        assertNull(alerts("QUEUE_SATURATED"));
+        assertNull(alerts("QUEUE_SATURATED"), "deux minutes exactement");
         clock.now = clock.now.plusSeconds(1);
         watch();
-        assertEquals("QUEUE_SATURATED:imagerie.2=1", alerts("QUEUE_SATURATED"));
+        assertEquals("QUEUE_SATURATED:imagerie.20=1", alerts("QUEUE_SATURATED"));
+        platform.sql("UPDATE processing_job SET state = 'termine', finished_at = now() WHERE id IN "
+                + "(SELECT id FROM processing_job WHERE state = 'en_cours' AND deadline_at > now() LIMIT 1)");
+        watch();
+        assertEquals("QUEUE_SATURATED:imagerie.20=1", alerts("QUEUE_SATURATED"), "19 traitements : rien de plus");
+    }
+
+    @Test
+    @DisplayName("SEC-R04 : file saturée : vue aussi par l'instance redémarrée")
+    void saturatedQueueSurvivesRestart() throws Exception {
+        UUID tenant = platform.site();
+        try (TestPlatform.Instance before = platform.restarted()) {
+            submit(before.sessions(), tenant, 20);
+            watch(before.sessions());
+            assertNull(alerts("QUEUE_SATURATED"));
+        }
+        clock.now = Instant.now().plus(Duration.ofMinutes(2)).plusSeconds(1);
+        try (TestPlatform.Instance after = platform.restarted()) {
+            watch(after.sessions());
+        }
+        assertEquals("QUEUE_SATURATED:imagerie.20=1", alerts("QUEUE_SATURATED"));
+    }
+
+    @Test
+    @DisplayName("SEC-R04 : file saturée : les traitements de deux instances comptent ensemble, une seule alerte")
+    void saturatedQueueOfTwoInstances() throws Exception {
+        UUID tenant = platform.site();
+        try (TestPlatform.Instance other = platform.restarted()) {
+            submit(platform.api, tenant, 10);
+            submit(other.sessions(), tenant, 10);
+            clock.now = Instant.now().plus(Duration.ofMinutes(2)).plusSeconds(1);
+            watch();
+            watch(other.sessions());
+        }
+        assertEquals("QUEUE_SATURATED:imagerie.20=2", alerts("QUEUE_SATURATED"));
     }
 
     @Test

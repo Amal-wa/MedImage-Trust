@@ -7,7 +7,7 @@ import { bearerFrom, dicomSynthetique, direct, envoyer, importer, post, session 
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'
 
 /**
- * Export de recherche, vérification, extraction du lien et analyse d'une fuite contre le vrai serveur (phase 3b). Images
+ * Export de recherche, vérification, extraction du lien et analyse d'une fuite contre le vrai serveur. Images
  * fabriquées pendant le test, celle de 36 millions de pixels comprise : aucune image d'un autre scénario.
  */
 
@@ -88,7 +88,8 @@ test.describe.serial('Recherche, vérification, extraction et analyse contre le 
 
   test('préparation : image de 36 millions de pixels importée, validée et émise, pour la charge', async ({ page, context }) => {
     test.setTimeout(120_000)
-    await submit(page, { login: 'e2e-premier', recovery: account('e2e-premier').recoveryCodes[9]! })
+    // Compte réservé à la charge : e2e-premier a déjà fait 19 des 20 opérations d'import permises par minute.
+    await submit(page, { login: 'e2e-charge', totp: totp(account('e2e-charge').totpSecret, currentStep()) })
     await expectSession(page)
     const headers = await session(page, context)
     const importee = await importer(headers, Buffer.from(dicomSynthetique(6000, 6000).buffer))

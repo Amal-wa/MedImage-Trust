@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rotation des clés d'iam (prompt 13 ; dossier v2.6 §8.2 : tous les 30 jours) : clé de signature des jetons d'accès
+# Rotation des clés d'iam (dossier v2.6 §8.2 : tous les 30 jours) : clé de signature des jetons d'accès
 # (Ed25519, mit-sign-<activation>) et clé symétrique des codes d'autorisation et jetons de rafraîchissement
 # (AES 256 bits utilisée en PASETO v4.local, mit-local-<activation>).
 #
@@ -9,7 +9,6 @@
 #      accepte déjà la clé symétrique en déchiffrement ;
 #   2. à l'activation : elles deviennent les clés courantes ; l'ancienne clé de signature reste publiée 10 min (durée
 #      de vie d'un jeton + 5 min), l'ancienne clé symétrique reste acceptée 8 h 05 (famille de rafraîchissement).
-# Un magasin sans clé symétrique (créé avant iam sans état) en reçoit une active tout de suite.
 #
 # Audit : l'événement KEY_ROTATION est écrit par ce script (outil iam.cli.RecordKeyRotation), jamais déduit de la
 # mémoire d'une instance. Les clés sont ajoutées à une COPIE du magasin ; l'outil vérifie la copie et écrit
@@ -20,7 +19,7 @@
 # Usage : scripts/wildfly/iam-rotate-key.sh <magasin.p12> [--init]
 #   --init : crée le magasin (clé de signature et clé symétrique actives tout de suite, clé AES-256 du TOTP, clé
 #            HMAC-SHA256 des compteurs de ralentissement). Pas d'événement d'audit : à l'installation, la base peut ne
-#            pas exister encore (écart documenté). Un magasin plus ancien est complété par iam-migrate-keys.sh.
+#            pas exister encore (écart documenté).
 # Variables : MEDIMAGE_IAM_KEYSTORE_PASSWORD (obligatoire, jamais en argument), JBOSS_CLI (facultatif : rechargement
 # de la ressource Elytron medimage-iam-keys), JAVA_HOME (keytool, java).
 # Rotation (sans --init), pour l'audit : IAM_JDBC_URL, IAM_DB_USER (compte d'iam), IAM_DB_PASSWORD_FILE (fichier 600,
@@ -43,10 +42,10 @@ fi
 LEAD_SECONDS=600
 
 add_keys() {
-    local store="$1" sign_activation="$2" local_activation="$3"
-    "$KEYTOOL" -genkeypair -keyalg Ed25519 -alias "mit-sign-$sign_activation" -dname "CN=medimage-iam" \
+    local store="$1" activation="$2"
+    "$KEYTOOL" -genkeypair -keyalg Ed25519 -alias "mit-sign-$activation" -dname "CN=medimage-iam" \
         -validity 400 -storetype PKCS12 -keystore "$store" -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD
-    "$KEYTOOL" -genseckey -keyalg AES -keysize 256 -alias "mit-local-$local_activation" \
+    "$KEYTOOL" -genseckey -keyalg AES -keysize 256 -alias "mit-local-$activation" \
         -storetype PKCS12 -keystore "$store" -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD
 }
 
@@ -62,7 +61,7 @@ if [[ "$MODE" == "--init" ]]; then
         -storetype PKCS12 -keystore "$STORE" -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD
     "$KEYTOOL" -genseckey -keyalg HmacSHA256 -keysize 256 -alias mit-throttle-hmac \
         -storetype PKCS12 -keystore "$STORE" -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD
-    add_keys "$STORE" "$activation" "$activation"
+    add_keys "$STORE" "$activation"
     chmod 600 "$STORE"
 else
     if [[ ! -f "$STORE" ]]; then
@@ -80,17 +79,12 @@ else
         exit 1
     fi
     activation=$((now + LEAD_SECONDS))
-    local_activation="$activation"
-    aliases="$("$KEYTOOL" -list -storetype PKCS12 -keystore "$STORE" -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD)"
-    if ! grep -q '^mit-local-[0-9]\{10\},' <<< "$aliases"; then
-        local_activation="$now"
-    fi
 
     work="$(mktemp -d)"
     copy="$(mktemp "${STORE}.rotation.XXXXXX")"
     trap 'rm -rf "$work"; rm -f "$copy"' EXIT
     cp "$STORE" "$copy"
-    add_keys "$copy" "$activation" "$local_activation"
+    add_keys "$copy" "$activation"
 
     (cd "$work" && "$JAR" xf "$WAR" WEB-INF/classes WEB-INF/lib)
     IAM_DB_PASSWORD_FILE="$IAM_DB_PASSWORD_FILE" "$JAVA" \

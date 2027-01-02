@@ -5,6 +5,7 @@ import jakarta.data.repository.Query;
 import jakarta.data.repository.Repository;
 import org.hibernate.StatelessSession;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,4 +32,13 @@ public interface JobRepository {
     @Query("update ProcessingJob set state = :state, reason = :reason, finishedAt = :now "
             + "where id = :id and state = 'en_cours'")
     int finish(UUID id, String state, String reason, Instant now);
+
+    /**
+     * Traitements en cours créés depuis plus de {@code age}, tous établissements confondus : un nombre, rien d'autre. Un traitement
+     * hors délai n'est plus en cours : un arrêt du serveur en laisse, et ils lèveraient l'alerte sans fin.
+     */
+    default int waitingLongerThan(Duration age, Instant now) {
+        return session().createNativeQuery("SELECT processing_jobs_waiting(make_interval(secs => :age), :now)", Integer.class)
+                .setParameter("age", (double) age.toSeconds()).setParameter("now", now).getSingleResult();
+    }
 }

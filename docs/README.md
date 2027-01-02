@@ -38,6 +38,6 @@
 | Qui a le droit de faire quoi | [Matrice des droits](../middleware/api/docs/droits.md) |
 | Clés, chiffrement, export des clés | [Stockage](../middleware/api/docs/stockage.md), [cryptographie](../middleware/api/docs/crypto.md) |
 | Journal, ancrages, alertes | [Audit](../middleware/api/docs/audit.md), [schéma du journal](../middleware/api/docs/audit-schema.md) |
-| Constats et corrections, dans l'ordre du temps | [Revue de cohérence](revue-coherence.md) (historique) |
+| Mesures de charge, choix techniques et leurs raisons | [Mesures et décisions](mesures.md) |
 | Prompts donnés à l'IA | [Prompts](prompts/README.md) |
 | Auteurs, sources, usage de l'IA | [ATTRIBUTION.md](../ATTRIBUTION.md) |

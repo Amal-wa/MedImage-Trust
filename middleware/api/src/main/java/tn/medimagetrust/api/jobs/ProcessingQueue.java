@@ -5,9 +5,7 @@ import jakarta.enterprise.concurrent.ManagedExecutorService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.ServiceUnavailableException;
 
-import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -53,8 +51,6 @@ public class ProcessingQueue {
     /** Copies envoyées en même temps ; chacune est en mémoire jusqu'à la fin de l'envoi. */
     public static final int DOWNLOADS = 2;
 
-    /** Tâches en attente au plus ; même valeur que la file de {@code medimage-imaging} ({@code limits.imaging.queue}). */
-    public static final int QUEUED = 20;
     /** Durée d'un calcul, une fois sa place obtenue (SEC08). */
     public static final Duration TIME_LIMIT = Duration.ofSeconds(30);
 
@@ -64,11 +60,7 @@ public class ProcessingQueue {
 
     private static final ThreadLocal<Deadline> RUNNING = new ThreadLocal<>();
 
-    private final Clock clock;
     private final LongSupplier nanos;
-    private final Object state = new Object();
-    private int queued;
-    private Instant saturatedSince;
 
     private final Semaphore uploads = new Semaphore(UPLOADS);
     private final Semaphore computations = new Semaphore(COMPUTATIONS, true);
@@ -87,13 +79,12 @@ public class ProcessingQueue {
 
     /** Exécuteur donné (tests). */
     public ProcessingQueue(Executor executor) {
-        this(executor, Clock.systemUTC(), System::nanoTime);
+        this(executor, System::nanoTime);
     }
 
-    /** Exécuteur, horloge et chronomètre donnés (tests). */
-    public ProcessingQueue(Executor executor, Clock clock, LongSupplier nanos) {
+    /** Exécuteur et chronomètre donnés (tests). */
+    public ProcessingQueue(Executor executor, LongSupplier nanos) {
         this.given = executor;
-        this.clock = Objects.requireNonNull(clock, "clock");
         this.nanos = Objects.requireNonNull(nanos, "nanos");
     }
 
@@ -105,34 +96,10 @@ public class ProcessingQueue {
      */
     public void submit(Runnable task) {
         Objects.requireNonNull(task, "tâche");
-        moved(1, false);
         try {
-            (given != null ? given : managed).execute(() -> {
-                moved(-1, false);
-                task.run();
-            });
+            (given != null ? given : managed).execute(task);
         } catch (RejectedExecutionException e) {
-            moved(-1, true);
             throw busy();
-        }
-    }
-
-    /** File pleine ou tâche refusée : saturée, jusqu'à ce qu'elle soit redescendue à la moitié. */
-    private void moved(int change, boolean refused) {
-        synchronized (state) {
-            queued += change;
-            if (refused || queued >= QUEUED) {
-                saturatedSince = saturatedSince == null ? clock.instant() : saturatedSince;
-            } else if (queued <= QUEUED / 2) {
-                saturatedSince = null;
-            }
-        }
-    }
-
-    /** Depuis combien de temps la file est saturée ; zéro si elle ne l'est pas (SEC-R04). */
-    public Duration saturatedFor() {
-        synchronized (state) {
-            return saturatedSince == null ? Duration.ZERO : Duration.between(saturatedSince, clock.instant());
         }
     }
 

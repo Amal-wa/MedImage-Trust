@@ -2,11 +2,10 @@
 # Banc de bout en bout (scripts/ci/e2e-iam) : WildFly dans le conteneur « wildfly », par les fonctions réelles de
 # scripts/lib/common.sh (mêmes réglages qu'install-wildfly.sh dev et deploy.sh dev, environnement dev).
 #
-# Usage (dans le conteneur, lancé par run.sh) : wildfly.sh <prepare|keys|start|check-api|publish|check-load>
+# Usage (dans le conteneur, lancé par run.sh) : wildfly.sh <prepare|start|check-api|publish|check-load>
 #   prepare : distribution de l'image (version vérifiée), standalone.conf, module PostgreSQL (jar du build, somme
 #             SHA-256 vérifiée), magasin TLS de dev, secrets et magasin de clés d'iam, magasin des
 #             KEK et répertoire de données d'api, sites ;
-#   keys    : clés symétrique et HMAC du magasin d'iam (migrate_iam_keys, base déjà migrée) ;
 #   start   : démarrage, puis toute la configuration jboss-cli (configure_wildfly dev) ;
 #   check-load : après les scénarios (envois de taille maximale) : pic du tas sous 75 % du maximum, mémoire de
 #             WildFly, aucune mémoire épuisée ; objet hors liste refusé dans la JVM de WildFly ; ancrages quotidiens du
@@ -40,12 +39,10 @@ case "${1:-}" in
         prepare_tls dev
         tune_dev_trust "$HOME_WF" > /dev/null
         prepare_iam dev
+        check_iam_keys
         prepare_api "$HOME_WF"
         prepare_sites
         ln -sfn "$HOME_WF" "${MIT_BASE}/wildfly"
-        ;;
-    keys)
-        migrate_iam_keys "$HOME_WF" dev
         ;;
     start)
         start_wildfly "$HOME_WF"
@@ -135,6 +132,6 @@ case "${1:-}" in
         log "OK : ${anchors} chaînes du journal ancrées, identiques sur les deux volumes"
         ;;
     *)
-        die "usage : $0 <prepare|keys|start|check-api|publish|check-load>"
+        die "usage : $0 <prepare|start|check-api|publish|check-load>"
         ;;
 esac

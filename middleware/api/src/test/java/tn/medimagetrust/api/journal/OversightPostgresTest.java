@@ -444,7 +444,7 @@ class OversightPostgresTest {
     }
 
     @Test
-    @DisplayName("Constat 55 : chaîne historique, dont la genèse est à zéro, vérifiée et prolongée")
+    @DisplayName("Chaîne historique, antérieure au multi-tenant, dont la genèse est à zéro, vérifiée et prolongée")
     void legacyChain() throws Exception {
         UUID tenant = UUID.fromString(platform.value("SELECT id::text FROM tenant WHERE legacy_default"));
         platform.sql("UPDATE tenant SET legacy_chain = true WHERE id = ?", tenant);

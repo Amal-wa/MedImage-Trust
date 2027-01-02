@@ -16,6 +16,7 @@ import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.limit.RequestFamily;
 import tn.medimagetrust.common.limit.UsageLimits;
 import tn.medimagetrust.common.tenant.TenantIds;
+import tn.medimagetrust.common.watch.ServerErrors;
 import tn.medimagetrust.db.testsupport.PostgresSupport;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.data.IamPersistence;
@@ -104,6 +105,7 @@ class SignInAlertsPostgresTest {
         now = Instant.now().truncatedTo(ChronoUnit.MILLIS).minus(Duration.ofHours(12));
         tenant = site();
         sql("DELETE FROM security_counter");
+        sql("DELETE FROM server_error_minute");
         sql("DELETE FROM security_alert");
         sql("DELETE FROM audit_refusal_budget");
     }
@@ -417,13 +419,31 @@ class SignInAlertsPostgresTest {
         assertThrows(RuntimeException.class, () -> limits.takeImport(tenant, administrator, 1), "import : api seulement");
     }
 
+    @Tag("SEC-R04")
+    @Test
+    @DisplayName("SEC-R04 : droits d'iam : ses réponses 5xx sont comptées en base, à part de celles d'api, et lèvent l'alerte")
+    void serverErrorsOfIam() throws Exception {
+        Clock clock = Clock.fixed(now, java.time.ZoneOffset.UTC);
+        ServerErrors errors = new ServerErrors(new DataSessions(() -> unit), "iam", clock);
+        new ServerErrors(new DataSessions(() -> unit), "api", clock).count(500);
+        for (int i = 0; i < 4; i++) {
+            errors.count(503);
+        }
+        errors.watch();
+        assertEquals(List.of("0"), rows("SELECT count(*) FROM security_alert WHERE rule = 'SERVER_ERRORS'"));
+        errors.count(500);
+        errors.watch();
+        assertEquals(List.of("SERVER_ERRORS:iam.5"), rows("SELECT l.resource FROM security_alert a JOIN audit_log l "
+                + "ON l.tenant_id = a.tenant_id AND l.seq = a.seq WHERE a.rule = 'SERVER_ERRORS'"));
+    }
+
     @Test
     @DisplayName("Tables fermées aux comptes de l'application : ni lecture ni écriture directe par iam, compteurs lisibles par api seulement")
     void tablesAreClosed() throws Exception {
         for (String role : List.of("iam", "api", "admin")) {
             try (Connection c = db.dataSource(role).getConnection()) {
                 for (String statement : List.of("DELETE FROM security_alert", "UPDATE security_alert SET occurrences = 1",
-                        "SELECT * FROM security_counter", "DELETE FROM audit_refusal_budget",
+                        "SELECT * FROM security_counter", "SELECT * FROM server_error_minute", "DELETE FROM audit_refusal_budget",
                         "SELECT security_alert_raise(NULL, 'A1', NULL, '', 1, interval '1 hour', 1, '-', now())")) {
                     java.sql.SQLException e = assertThrows(java.sql.SQLException.class, () -> {
                         try (PreparedStatement ps = c.prepareStatement(statement)) {

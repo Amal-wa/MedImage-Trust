@@ -51,9 +51,9 @@ public enum AlertRule {
     EMISSION_LIMITED,
     /** Hausse des fichiers rejetés, tous établissements confondus (SEC-R04) ; chaîne de la plateforme, comme les trois suivantes. */
     REJECTIONS_SURGE,
-    /** Trop de réponses 5xx (SEC-R04) ; précision : {@code <application>.<erreurs>.<réponses>}. */
+    /** Trop de réponses 5xx (SEC-R04) ; précision : {@code <application>.<erreurs>}. */
     SERVER_ERRORS,
-    /** File de traitement pleine trop longtemps (SEC-R04) ; précision : {@code imagerie.<minutes>}. */
+    /** Trop de traitements en cours depuis trop longtemps (SEC-R04) ; précision : {@code imagerie.<traitements>}. */
     QUEUE_SATURATED,
     /** Aucun essai de restauration depuis plus de 30 jours (SEC-R04). */
     RESTORE_TEST_STALE

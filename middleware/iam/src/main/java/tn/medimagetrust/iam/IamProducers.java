@@ -4,9 +4,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import tn.medimagetrust.common.audit.AuditSink;
+import tn.medimagetrust.common.watch.ServerErrors;
 
 /**
- * Destination d'audit fournie aux filtres de core dans iam : la table {@code audit_log}.
+ * Destination d'audit fournie aux filtres de core dans iam, la table {@code audit_log}, et compteur de ses réponses 5xx.
  *
  * <p>Liste de révocation : iam n'en déclare <b>aucune</b>. Ses filtres utilisent le bean
  * {@code RepositoryTokenRevocationList} de core, comme api (lecture de {@code revoked_token} par l'unité
@@ -23,5 +24,10 @@ public class IamProducers {
     @ApplicationScoped
     public AuditSink auditSink() {
         return components.auditSink();
+    }
+
+    @Produces
+    public ServerErrors serverErrors() {
+        return components.serverErrors();
     }
 }

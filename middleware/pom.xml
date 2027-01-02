@@ -12,7 +12,7 @@
 
   <!--
     Trois modules applicatifs seulement (décision d'architecture) :
-    core (jar, commun aux deux WAR), api (war, tout le code développé), iam (war, authentification à venir).
+    core (jar, commun aux deux WAR), api (war, tout le code développé), iam (war, connexion, comptes et jetons).
     Plus un outil d'exploitation, hors des WAR : db (jar db-migrate, migrations Flyway des bases ; flyway-core,
     flyway-database-postgresql et pilote PostgreSQL seulement). Construit ici pour figurer dans le SBOM et dans la
     revue des dépendances, avec les versions épinglées plus bas, les mêmes que les tests.

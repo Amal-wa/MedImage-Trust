@@ -194,13 +194,13 @@ SELECT pg_temp.expect_fail('revocation_reader', '6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7
      VALUES ('6f1c2a9e-4b7d-4e10-9a3c-5d2f8e7b1a04', 'jti-par-api-0000000003', now())$q$,
   '42501', 'inscription d''un jti par api');
 
--- ============ Comptes de la phase 2 : toujours là, dans le tenant par défaut ============
+-- ============ Comptes antérieurs au multi-tenant : toujours là, dans le tenant par défaut ============
 DO $$ BEGIN
   IF pg_temp.q('iam_app', (SELECT id FROM tenant WHERE legacy_default),
        $q$SELECT count(*) FROM account WHERE login = 'compte-a'$q$) <> 1 THEN
-    RAISE EXCEPTION 'ECHEC : compte de la phase 2 introuvable dans le tenant par défaut';
+    RAISE EXCEPTION 'ECHEC : compte antérieur au multi-tenant introuvable dans le tenant par défaut';
   END IF;
-  RAISE NOTICE 'ok   compte de la phase 2 trouvé dans le tenant par défaut (le tid par défaut devient ce tenant)';
+  RAISE NOTICE 'ok   compte antérieur au multi-tenant trouvé dans le tenant par défaut (le tid par défaut devient ce tenant)';
 END $$;
 
 -- ============ Purge : tous les tenants, tenant de session de l'appelant rétabli ============

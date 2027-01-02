@@ -38,6 +38,7 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | `audit_refusal_budget` | refus déjà écrits au journal dans la fenêtre, refus à résumer | fonctions de V16 |
 | `usage_counter` | requêtes d'un compte par famille, dans la minute | `usage_take` |
 | `import_usage` | fichiers et octets importés dans la journée, par compte et par établissement | `import_take` |
+| `server_error_minute` | réponses 5xx par application et par minute ; table de la plateforme, sans tenant | `server_error_add` |
 | `analysis_result`, `analysis_accusation` | résultat, seuil ; destinataires au-dessus du seuil seulement ; ajout seul | api |
 
 Une image ne devient `marquable` qu'après une décision « valider » du **même** masque : contrôle fait par la base.
@@ -92,7 +93,15 @@ la seule voie. Aucun seuil n'est en base : ils viennent d'`AlertPolicy` et d'`Us
 | `tenant_quota_set(…)` | change un quota, avec son événement et l'alerte A5 | `api_app` |
 
 V20 ajoute trois règles d'exploitation à `security_alert` et l'alerte A5 à `kek_activate()` et `signing_key_revoke()`, dans la même
-transaction que le changement.
+transaction que le changement. Elle ajoute aussi trois fonctions, pour que ces alertes ne comptent rien dans l'application :
+
+| Fonction | Effet | Réservée à |
+|---|---|---|
+| `server_error_add(…)` | compte une réponse 5xx dans sa minute, retire les minutes trop anciennes | `api_app`, `iam_app` |
+| `server_error_count(…)` | réponses 5xx d'une application dans la fenêtre | `api_app`, `iam_app` |
+| `processing_jobs_waiting(…)` | nombre de traitements en cours depuis trop longtemps, tous établissements confondus | `api_app` |
+
+`processing_jobs_waiting` appartient à `platform_owner`, qui ne lit de `processing_job` que l'état et deux dates.
 
 A2, A3 et A4 n'ont pas de table : api compte les entrées récentes d'un compte dans `audit_log` (index `audit_log_by_actor`), puis appelle
 `security_alert`.

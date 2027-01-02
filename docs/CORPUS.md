@@ -25,13 +25,13 @@ ont été choisis au milieu de la liste renvoyée par l'API, non triée.
 
 La colonne « Statut attendu » fige le statut de chaque fichier dans le banc « Corpus réel » (critère 1,
 bloquant) : `marquable` si toutes les copies sont marquées, sinon le code de non-marquabilité (statut de lecture
-`Markability`, ou code de refus de l'embedding). Statuts mesurés au prompt 12 (profil 4 avec profondeur effective) ; un
+`Markability`, ou code de refus de l'embedding). Statuts mesurés avec le profil 4 et la profondeur effective ; un
 changement de statut, dans un sens ou dans l'autre, fait échouer le job `corpus` et doit être reporté ici, justifié.
 La colonne « B_eff » donne la profondeur effective de l'original, `max(8, ceil(log2(vmax − vmin + 1)))` hors
 remplissage, plafonnée à BitsStored : c'est elle qui fixe Δ, l'écart F et la dérive des pixels (voir
-`middleware/api/docs/embedding.md`). Changements du prompt 12 : CT GE et IRM Siemens deviennent marquables ; IRM GE
+`middleware/api/docs/embedding.md`). Changements dus à la profondeur effective : CT GE et IRM Siemens deviennent marquables ; IRM GE
 p20 et p35 passent de `GUARD_VIOLATION` à `FINAL_CHECK_FAILED:PADDING_PRODUCED` (le marquage produirait la valeur de
-remplissage 0 dans un fond voisin de 0 : copie refusée par le contrôle final). Changements du prompt 11 : CT GE
+remplissage 0 dans un fond voisin de 0 : copie refusée par le contrôle final). Changements dus au profil 4 : CT GE
 `PIXEL_PADDING_IN_RONI` → `GUARD_VIOLATION` (le remplissage n'est plus un motif de refus ; l'écart Δ(16) dépasse le
 contraste air-tissu), MG `GUARD_VIOLATION` → `EMBEDDING_RANGE_UNSUPPORTED` (RONI trouvée, mais la couche F sortirait de
 la plage 16 bits, où le mode signé est impossible). Détail : `middleware/api/docs/embedding.md`, « Profil 4 : corpus ».

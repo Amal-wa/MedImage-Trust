@@ -1,4 +1,4 @@
-# Déploiement continu (prompt 08). Correspondance exigence → job : docs/ci-cd.md.
+# Déploiement continu. Correspondance exigence → job : docs/ci-cd.md.
 #
 # deploy-dev : après une CI réussie sur main, sur chaque pull request interne (branche du dépôt, jamais un fork), ou
 # à la demande : WildFly 42 est installé dans le runner sur les ports 80 et 443 par les scripts du dépôt, les WAR sont
@@ -7,12 +7,12 @@
 # deploy-prod : après chaque deploy-dev réussi sur main (job en attente d'approbation), ou à la demande
 # (environment=prod) ; environnement GitHub « prod » (approbation manuelle, branche main). Les WAR testés en dev sont
 # livrés dans /opt/medimage/releases/<sha>/ du serveur (domaine Cloudflare, variable MIT_DOMAIN) ; SSH ouvert juste à
-# temps dans le NSG Azure pour l'adresse du runner, puis refermé. Sur le serveur, activate.sh applique d'abord les
-# migrations livrées avec la version, par l'outil de migration livré avec elle (db-migrate.jar, java du serveur :
-# validate puis migrate, propriétaire des migrations), puis la migration du
-# magasin de clés d'iam, et seulement ensuite bascule et redémarre ; une migration en échec arrête tout avant la
-# bascule. Retour arrière automatique (code seulement, la base reste) si un test de fumée échoue. S'arrête proprement avec « prod non configurée » tant que des valeurs manquent. Procédure complète :
-# docs/mise-en-production.md.
+# temps dans le NSG Azure pour l'adresse du runner, puis refermé. Sur le serveur, activate.sh contrôle d'abord le
+# magasin de clés d'iam (présent, lisible, complet), puis applique les migrations livrées avec la version, par l'outil
+# de migration livré avec elle (db-migrate.jar, java du serveur : validate puis migrate, propriétaire des migrations),
+# et seulement ensuite bascule et redémarre ; un échec arrête tout avant la bascule. Retour arrière automatique (code
+# seulement, la base reste) si un test de fumée échoue. S'arrête proprement avec « prod non configurée » tant que des
+# valeurs manquent. Procédure complète : docs/mise-en-production.md.
 name: CD
 
 on:
@@ -72,7 +72,7 @@ jobs:
         # Hors ligne (-o) : cache Maven commun avec la CI (.github/actions/maven-cache), préchargé.
         run: mvn -B -o -f middleware/pom.xml -DskipTests package
       - name: Sommes SHA-256 des WAR (livrés tels quels en prod)
-        # cli-lib : bibliothèques de l'outil de migration du magasin de clés d'iam (deploy.sh, migrate_iam_keys).
+        # cli-lib : bibliothèques des outils en ligne de commande (comptes, administration d'api, rotation des clés).
         # db/target : outil de migration des bases (activate.sh), jar et bibliothèques.
         run: |
           sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war \
@@ -86,7 +86,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Build de production de la PWA (même commit ; lint, tests et e2e déjà passés en CI)
-        # deploy.sh publie frontend/dist sur www et refuse de déployer sans lui (F-M1). Dépendances sans scripts.
+        # deploy.sh publie frontend/dist sur www et refuse de déployer sans lui : www servirait la page de remplacement. Dépendances sans scripts.
         working-directory: frontend
         run: |
           npm ci --ignore-scripts
@@ -240,7 +240,7 @@ jobs:
       NSG_RULE: github-runner-ssh-deploy
       NSG_PRIORITY: '310'
       MIT_DOMAIN: ${{ vars.MIT_DOMAIN }}
-      # Établissements proposés à la connexion (F-L8) : JSON [{"id":"<uuid>","libelle":"…"}], publié en
+      # Établissements proposés à la connexion : JSON [{"id":"<uuid>","libelle":"…"}], publié en
       # /etablissements.json par deploy.sh. Absent : « prod non configurée », aucun déploiement.
       MIT_ETABLISSEMENTS: ${{ vars.MIT_ETABLISSEMENTS }}
     steps:
@@ -367,34 +367,21 @@ jobs:
           done
           echo "::error::SSH injoignable après ouverture du NSG (clé d'hôte, règle NSG ou fail2ban ?)"
           exit 1
-      - name: Livraison dans /opt/medimage/releases/<sha> (WAR, outils d'iam, outil de migration, migrations)
+      - name: Livraison dans /opt/medimage/releases/<sha> (contenu assemblé puis contrôlé)
         if: steps.config.outputs.configured == 'true'
         run: |
           d="${REMOTE_BASE}/releases/${RELEASE_SHA}"
-          # Migrations et configuration Flyway du même commit que les WAR, vérifiées sur le serveur comme eux.
-          sha256sum middleware/db/flyway.conf middleware/db/roles.conf middleware/api/db/migration/*.sql \
-            middleware/iam/db/migration/*.sql > middleware/migrations.sha256
+          # Contenu exact de la version, sans les dossiers de scripts/ réservés à la CI et au poste ; contrôlé avant l'envoi.
+          bash scripts/ci/assemble-release.sh "$RUNNER_TEMP/release"
+          python3 scripts/ci/check-release.py "$RUNNER_TEMP/release"
           # Les variables des commandes distantes sont développées ici, côté runner, volontairement (valeurs vérifiées).
           # shellcheck disable=SC2029
           {
-            ssh prod "mkdir -p '$d/middleware/api/target' '$d/middleware/iam/target/cli-lib' '$d/middleware/db/target/lib' '$d/middleware/api/db/migration' '$d/middleware/iam/db/migration' '$d/frontend/security'"
-            scp -q -r scripts "prod:$d/"
-            scp -q middleware/api/target/api-1.0.war "prod:$d/middleware/api/target/"
-            scp -q middleware/iam/target/iam-1.0.war "prod:$d/middleware/iam/target/"
-            scp -q middleware/iam/target/cli-lib/*.jar "prod:$d/middleware/iam/target/cli-lib/"
-            scp -q middleware/db/target/db-migrate.jar "prod:$d/middleware/db/target/"
-            scp -q middleware/db/target/lib/*.jar "prod:$d/middleware/db/target/lib/"
-            scp -q middleware/db/flyway.conf middleware/db/roles.conf "prod:$d/middleware/db/"
-            scp -q middleware/api/db/migration/*.sql "prod:$d/middleware/api/db/migration/"
-            scp -q middleware/iam/db/migration/*.sql "prod:$d/middleware/iam/db/migration/"
-            scp -q middleware/wars.sha256 middleware/migrations.sha256 "prod:$d/middleware/"
-            # PWA (build testé en dev), en-têtes de www (gabarit @MIT_DOMAIN@) et liste des établissements de prod.
-            scp -q -r frontend/dist "prod:$d/frontend/"
-            scp -q frontend/security/www-headers.prod.cli "prod:$d/frontend/security/"
-            scp -q frontend/etablissements.json frontend-dist.sha256 "prod:$d/frontend/"
+            ssh prod "mkdir -p '$d'"
+            scp -q -r "$RUNNER_TEMP/release"/* "prod:$d/"
             ssh prod "cd '$d' && sha256sum --check --strict middleware/wars.sha256 && sha256sum --check --strict middleware/migrations.sha256 && cd frontend && sha256sum --check --strict frontend-dist.sha256"
           }
-      - name: Migrations, clés d'iam, bascule et deploy.sh prod (test de fumée sur le serveur)
+      - name: Contrôle des clés d'iam, migrations, bascule et deploy.sh prod (test de fumée sur le serveur)
         id: deploy
         if: steps.config.outputs.configured == 'true'
         run: |

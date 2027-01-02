@@ -32,7 +32,7 @@ import tn.medimagetrust.fingerprint.Prf;
 import tn.medimagetrust.fingerprint.TardosCodeGenerator;
 
 /**
- * Test du code de sortie de la section « Corpus réel » (prompt 10b) : chaque critère bloquant violé (1 à 5) donne le
+ * Test du code de sortie de la section « Corpus réel » : chaque critère bloquant violé (1 à 5) donne le
  * code 1 et une ligne {@code ::error::} qui le nomme ; le critère 6 ne produit qu'un {@code ::warning::}. Sur le modèle
  * de {@link AttackBenchCriteriaTest} : sections construites à la main, puis exécution réelle sur un corpus temporaire.
  */

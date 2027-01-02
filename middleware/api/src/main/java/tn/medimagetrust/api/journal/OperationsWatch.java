@@ -8,17 +8,16 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.event.Startup;
 import jakarta.inject.Inject;
 import tn.medimagetrust.api.data.AuditRepository_;
-import tn.medimagetrust.api.jobs.ProcessingQueue;
+import tn.medimagetrust.api.data.JobRepository_;
 import tn.medimagetrust.audit.AlertRule;
 import tn.medimagetrust.audit.EventType;
 import tn.medimagetrust.common.audit.AlertPolicy;
 import tn.medimagetrust.common.log.SafeLog;
 import tn.medimagetrust.common.tenant.TenantIds;
 import tn.medimagetrust.common.watch.SecurityAlerts;
-import tn.medimagetrust.common.watch.ServerErrorRate;
+import tn.medimagetrust.common.watch.ServerErrors;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -28,8 +27,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Surveillance de l'exploitation, chaque minute (SEC-R04) : part des réponses 5xx, file de traitement pleine, hausse des
- * fichiers rejetés. La vérification du journal et l'essai de restauration, lents, sont suivis par {@link DailyChecks}.
+ * Surveillance de l'exploitation, chaque minute (SEC-R04) : réponses 5xx, file de traitement saturée, hausse des
+ * fichiers rejetés. Tout est compté en base : un redémarrage n'efface rien, deux instances comptent ensemble. La vérification du
+ * journal et l'essai de restauration, lents, sont suivis par {@link DailyChecks}.
  *
  * <p>Alertes dans la chaîne de la plateforme, une par cas et par heure : elles ne concernent aucun établissement en particulier.
  * {@code api-admin.sh journal-verify} les montre, et le journal du serveur aussi.</p>
@@ -48,9 +48,7 @@ public class OperationsWatch {
     @Inject
     JournalService journal;
     @Inject
-    ProcessingQueue queue;
-    @Inject
-    ServerErrorRate errors;
+    ServerErrors errors;
 
     private volatile Future<?> planned;
 
@@ -60,9 +58,8 @@ public class OperationsWatch {
     }
 
     /** Dépendances données (tests). */
-    public OperationsWatch(JournalService journal, ProcessingQueue queue, ServerErrorRate errors, Clock clock) {
+    public OperationsWatch(JournalService journal, ServerErrors errors, Clock clock) {
         this.journal = Objects.requireNonNull(journal, "journal");
-        this.queue = Objects.requireNonNull(queue, "file");
         this.errors = Objects.requireNonNull(errors, "erreurs");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
@@ -81,7 +78,7 @@ public class OperationsWatch {
 
     /** Un passage. Ne lève aucune exception : un contrôle en échec n'arrête ni les autres ni la minuterie. */
     public void run() {
-        check(() -> errors.watch(journal.sessions(), "api"));
+        check(errors::watch);
         check(this::queue);
         check(this::rejections);
     }
@@ -95,9 +92,10 @@ public class OperationsWatch {
     }
 
     private void queue() {
-        Duration full = queue.saturatedFor();
-        if (full.compareTo(AlertPolicy.QUEUE_SATURATED_AFTER) > 0) {
-            raise(AlertRule.QUEUE_SATURATED, "imagerie", "imagerie." + full.toMinutes());
+        int waiting = journal.sessions().inTransaction(TenantIds.PLATFORM,
+                s -> new JobRepository_(s).waitingLongerThan(AlertPolicy.QUEUE_SATURATED_AFTER, clock.instant()));
+        if (waiting >= AlertPolicy.QUEUE_SATURATED_JOBS) {
+            raise(AlertRule.QUEUE_SATURATED, "imagerie", "imagerie." + waiting);
         }
     }
 

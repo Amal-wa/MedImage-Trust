@@ -81,4 +81,58 @@ DO $$ BEGIN
   RAISE NOTICE 'ok   SEC-R04 essai de restauration inscrit au journal';
 END $$;
 
+-- ============ SEC-R04 : réponses 5xx et file de traitement, comptées en base par fonctions seulement ============
+DO $$
+DECLARE f TEXT; r TEXT; v_owner TEXT; allowed TEXT[];
+BEGIN
+  FOR f, v_owner, allowed IN SELECT * FROM (VALUES
+      ('server_error_add(text,interval,timestamptz)', 'api_owner', ARRAY['api_app','iam_app']),
+      ('server_error_count(text,interval,timestamptz)', 'api_owner', ARRAY['api_app','iam_app']),
+      ('processing_jobs_waiting(interval,timestamptz)', 'platform_owner', ARRAY['api_app'])) v(f, o, a) LOOP
+    IF NOT (SELECT prosecdef AND 'search_path=pg_catalog, public' = ANY (proconfig) AND pg_get_userbyid(proowner) = v_owner
+              FROM pg_proc WHERE oid = f::regprocedure) THEN
+      RAISE EXCEPTION 'ECHEC : % doit être SECURITY DEFINER, à %, avec search_path fixé', f, v_owner;
+    END IF;
+    FOREACH r IN ARRAY ARRAY['api_app','api_admin','app_role','iam_app','iam_admin','iam_account_manager','revocation_reader'] LOOP
+      IF has_function_privilege(r, f, 'EXECUTE') <> (r = ANY (allowed)) THEN RAISE EXCEPTION 'ECHEC : droit de % sur %', r, f; END IF;
+    END LOOP;
+  END LOOP;
+  IF NOT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = 'server_error_minute'::regclass) THEN
+    RAISE EXCEPTION 'ECHEC : server_error_minute sans RLS forcée';
+  END IF;
+  FOREACH r IN ARRAY ARRAY['api_app','api_admin','app_role','iam_app','iam_admin'] LOOP
+    IF has_table_privilege(r, 'server_error_minute', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE') THEN
+      RAISE EXCEPTION 'ECHEC : server_error_minute accessible à %', r;
+    END IF;
+  END LOOP;
+  IF has_column_privilege('platform_owner', 'processing_job', 'subject', 'SELECT') OR has_column_privilege('platform_owner', 'processing_job', 'target_id', 'SELECT') THEN
+    RAISE EXCEPTION 'ECHEC : platform_owner lit plus que l''état et les dates d''un traitement';
+  END IF;
+  RAISE NOTICE 'ok   SEC-R04 décomptes lus et écrits par fonctions seulement';
+END $$;
+
+DO $$
+DECLARE t0 CONSTANT TIMESTAMPTZ := '2026-12-01 10:00:30+00'; v TEXT;
+BEGIN
+  SET LOCAL ROLE api_app;
+  PERFORM server_error_add('api', interval '1 hour', t0);
+  PERFORM server_error_add('api', interval '1 hour', t0 + interval '20 seconds');
+  PERFORM server_error_add('api', interval '1 hour', t0 + interval '4 minutes');
+  SET LOCAL ROLE iam_app;
+  PERFORM server_error_add('iam', interval '1 hour', t0);
+  v := concat_ws(',', server_error_count('api', interval '5 minutes', t0 + interval '5 minutes 29 seconds'),
+                 server_error_count('api', interval '5 minutes', t0 + interval '5 minutes 30 seconds'),
+                 server_error_count('api', interval '5 minutes', t0 + interval '10 minutes'),
+                 server_error_count('iam', interval '5 minutes', t0));
+  PERFORM server_error_add('iam', interval '1 hour', t0 + interval '2 hours');
+  RESET ROLE;
+  IF v <> '3,1,0,1' THEN RAISE EXCEPTION 'ECHEC : réponses 5xx comptées %', v; END IF;
+  IF (SELECT string_agg(application || errors, ',' ORDER BY application, minute) FROM server_error_minute) <> 'api2,api1,iam1' THEN
+    RAISE EXCEPTION 'ECHEC : minutes gardées';
+  END IF;
+  RAISE NOTICE 'ok   SEC-R04 réponses 5xx par application et par minute, anciennes minutes retirées';
+END $$;
+SELECT pg_temp.expect_fail('api_app', NULL, 'SELECT server_error_add(''autre'', interval ''1 hour'', now())', '23514', 'application hors liste');
+SELECT pg_temp.expect_fail('api_app', NULL, 'SELECT server_error_add(''api'', NULL, now())', '22023', 'durée absente');
+
 DO $$ BEGIN RAISE NOTICE 'TOUS LES TESTS DE V20 SONT PASSES'; END $$;

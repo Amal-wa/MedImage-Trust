@@ -180,7 +180,7 @@ class ArchitectureTest {
     /**
      * Règle 8 — java.util.Random interdit dans tout le code de production (api et core, donc aussi common :
      * empreinte anti-vol, identifiants de corrélation ; iam a la même règle) : seul SecureRandom est accepté. Étendue
-     * au-delà de crypto, fingerprint, watermark et stego (revue de cohérence, constat 13) : un aléa prévisible n'a sa
+     * au-delà de crypto, fingerprint, watermark et stego : un aléa prévisible n'a sa
      * place dans aucun package.
      */
     @ArchTest
@@ -257,7 +257,8 @@ class ArchitectureTest {
 
     /**
      * Règle 16 — le constructeur d'{@code AccessTokenVerifier} sans tenant ({@code Predicate<String>} : liste de
-     * révocation lue sans le {@code tid} du jeton) est réservé aux tests (constat 54 de {@code revue-coherence.md}).
+     * révocation lue sans le {@code tid} du jeton) est réservé aux tests : il ne
+     * verrait pas une révocation propre à un établissement.
      * Le code de production, core compris, construit un vérificateur par {@code AccessTokenVerifier.ofTenants} :
      * la liste de révocation est lue dans le tenant du jeton. Prouvée par {@code ArchitectureRuleSelfTest}.
      */
@@ -267,4 +268,13 @@ class ArchitectureTest {
                     Predicate.class, Clock.class)
             .because("une révocation est propre à son tenant : le code de production lit la liste de révocation "
                     + "dans le tenant du jeton (AccessTokenVerifier.ofTenants), jamais sans tenant");
+
+    /**
+     * Règle 17 — aucune classe {@code InMemory…} en production : clés, journal, alertes et compteurs en mémoire sont
+     * perdus à chaque arrêt. Ces doublures restent dans les sources de test. Prouvée par {@code ArchitectureRuleSelfTest}.
+     */
+    @ArchTest
+    static final ArchRule R17_PAS_DE_DOUBLURE_EN_MEMOIRE = noClasses().that().resideInAPackage(ROOT + "..")
+            .should().haveSimpleNameStartingWith("InMemory")
+            .because("une doublure en mémoire perd ses données à chaque arrêt : elle ne sert qu'aux tests");
 }

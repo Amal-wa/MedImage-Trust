@@ -596,7 +596,7 @@ class EmissionPostgresTest {
         // Quatre étapes d'une copie marquée : original lu, marquage, relecture, avant l'enregistrement.
         for (int step = 1; step <= 4; step++) {
             java.util.concurrent.atomic.AtomicInteger left = new java.util.concurrent.atomic.AtomicInteger(step);
-            http = calls(new ProcessingQueue(Runnable::run, Clock.systemUTC(),
+            http = calls(new ProcessingQueue(Runnable::run,
                     () -> left.getAndDecrement() > 0 ? 0 : Duration.ofSeconds(31).toNanos()), chain, Clock.systemUTC());
             cancelled(accepted(demand(image, recipient, false)), "delai_depasse");
             assertEquals(1, platform.storedFiles().size(), "étape " + step);

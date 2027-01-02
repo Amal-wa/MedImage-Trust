@@ -60,8 +60,7 @@ tn.medimagetrust.iam
 └── cli/        CreateAccount (scripts/iam/create-account.sh, scripts/prod/create-first-admin.sh et add-account.sh ;
                 --tenant ou --create-tenant ; refus précis), AccountAdmin (disable, enable, reset-mfa :
                 scripts/prod/disable-account.sh, reset-mfa.sh), RecordKeyRotation (KEY_ROTATION,
-                scripts/wildfly/iam-rotate-key.sh), MigrateKeyStore (migration idempotente du magasin,
-                scripts/wildfly/iam-migrate-keys.sh)
+                scripts/wildfly/iam-rotate-key.sh)
 ```
 
 ## Points d'accès
@@ -122,8 +121,7 @@ valeur d'une propriété déjà présente ; `deploy.sh` le réapplique et vérif
 
 ## Contrat avec la PWA
 
-Ce que la PWA envoie, ce qu'iam attend. iam est la référence. Les écarts trouvés puis corrigés sont dans la
-[revue de cohérence](../../../docs/revue-coherence.md), section 15. Au retour, la PWA contrôle `state`, puis `iss` (RFC 9207).
+Ce que la PWA envoie, ce qu'iam attend. iam est la référence. Au retour, la PWA contrôle `state`, puis `iss` (RFC 9207).
 
 | Élément | La PWA envoie | iam attend (référence) |
 |---|---|---|
@@ -586,25 +584,10 @@ signature est publiée tout de suite et active ensuite ; l'ancienne reste publi�
 5 min). La clé symétrique est acceptée au déchiffrement dès son ajout ; l'ancienne reste acceptée 8 h 05 après son
 remplacement (durée d'une famille de rafraîchissement + 5 min).
 
-**Migration d'un magasin antérieur** (`scripts/wildfly/iam-migrate-keys.sh`, outil `iam.cli.MigrateKeyStore`). Un
-magasin créé avant iam sans état n'a ni clé symétrique ni clé HMAC : iam répondrait 503 et le test de fumée échouerait.
-La migration est appelée par `install-wildfly.sh` et par `deploy.sh` (donc par `scripts/prod/activate.sh`), avant le
-test de fumée, par la fonction `migrate_iam_keys` de `scripts/lib/common.sh`. Elle est **idempotente** :
-
-- magasin complet (cas normal, et tout magasin créé par `--init` depuis iam sans état) : rien n'est fait, aucun
-  fichier n'est écrit, la base n'est pas contactée ;
-- sinon : seules les clés manquantes sont ajoutées (`mit-local-<maintenant>`, active tout de suite ;
-  `mit-throttle-hmac`), les clés de signature et la clé du TOTP sont recopiées telles quelles et contrôlées (mêmes
-  alias, mêmes clés publiques) ; un événement `KEY_ROTATION` (acteur `cli:<utilisateur>`, ressource = alias ajouté, motif
-  `key_migration`) est écrit par clé ajoutée ; le magasin complété, écrit dans une copie (600) et relu, remplace
-  l'ancien par un renommage atomique. Audit impossible (base injoignable, droits) : magasin inchangé, déploiement
-  arrêté avant le test de fumée (échec fermé ; le retour arrière garde l'ancien magasin, que l'ancienne version lit).
-
-Le compte et l'URL de la base viennent de `<env>.properties` : en dev, `db.url`, `db.iam.user` et le mot de passe
-de `$MIT_BASE/iam/db-iam.pass` ; en prod, `db.url`, `db.admin.user` (`medimage_admin`) et le mot de passe de
-`db.admin.password-file` (`/etc/medimage/db-admin.pass`, 600, deploy, créé par `scripts/prod/bootstrap-postgres.sh`).
-Le pilote vient du module `org.postgresql` de WildFly ; l'outil a besoin du WAR et de
-`iam/target/cli-lib`, livrés avec chaque version (`cd.yml`, sommes SHA-256 vérifiées sur le serveur).
+**Contrôle du magasin.** `check_iam_keys` (`scripts/lib/common.sh`) lit le magasin sans rien y écrire ni contacter la base : présent,
+lisible avec son mot de passe, et complet (`mit-sign-…`, `mit-local-…`, `mit-totp-aes`, `mit-throttle-hmac`). Il est appelé par
+`scripts/prod/activate.sh` avant les migrations et la bascule, par `install-wildfly.sh` et par `deploy.sh`. Un défaut arrête le
+déploiement : sans une de ces clés, iam répondrait 503.
 
 **Audit de la rotation.** L'événement `KEY_ROTATION` (acteur `cli:<utilisateur>`, ressource `mit-sign-<activation>`, motif
 `key_scheduled`) est écrit par le script, par l'outil `iam.cli.RecordKeyRotation` : les clés sont ajoutées à une
@@ -635,7 +618,7 @@ d'un ou deux groupes. `roles.conf` est la seule liste ; `scripts/prod/bootstrap-
 
 | Rôle | Sorte | Droits |
 |---|---|---|
-| `medimage_owner` | Flyway seulement, `NOLOGIN` hors fenêtre de migration | propriétaire de la base ; `USAGE, CREATE` sur `public` (schéma possédé par `platform_owner`) ; membre de `audit_owner`, `platform_owner`, `iam_owner`, `api_owner` **pendant la fenêtre seulement** (`medimage-db-window open`/`close`, constat 62) ; applique les migrations |
+| `medimage_owner` | Flyway seulement, `NOLOGIN` hors fenêtre de migration | propriétaire de la base ; `USAGE, CREATE` sur `public` (schéma possédé par `platform_owner`) ; membre de `audit_owner`, `platform_owner`, `iam_owner`, `api_owner` **pendant la fenêtre seulement** (`medimage-db-window open`/`close`) ; applique les migrations |
 | `audit_owner`, `platform_owner`, `iam_owner`, `api_owner` | groupe | propriétaires du journal, du registre, des tables d'iam et des tables d'api |
 | `api_app`, `api_admin` | groupe | données métier d'api : WildFly, outils ([schéma](../../api/docs/schema.md)) |
 | `app_role` | groupe | api : écriture de l'audit (insertion seulement) |
@@ -647,7 +630,7 @@ d'un ou deux groupes. `roles.conf` est la seule liste ; `scripts/prod/bootstrap-
 | `migration_reader` | groupe | lecture de `flyway_schema_history` (commande `info` hors fenêtre) |
 | `medimage_api` | connexion, WildFly (`MedImageDS`) | `revocation_reader`, `api_app`, `app_role` |
 | `medimage_iam` | connexion, WildFly (`MedImageIamDS`) | `iam_app`, `iam_account_manager`, `app_role` |
-| `medimage_admin` | connexion, outils seulement | `iam_admin`, `api_admin`, `app_role`, `migration_reader` (`CreateAccount`, `ApiAdmin`, `MigrateKeyStore`, `iam-rotate-key.sh`, `info` des migrations) |
+| `medimage_admin` | connexion, outils seulement | `iam_admin`, `api_admin`, `app_role`, `migration_reader` (`CreateAccount`, `ApiAdmin`, `iam-rotate-key.sh`, `info` des migrations) |
 
 Tous les comptes de connexion sont `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` ; ils héritent
 des seuls groupes de `roles.conf` (toute autre appartenance est retirée à chaque passage du script). `PUBLIC` n'a aucun droit sur la base ni sur le schéma `public`. Les privilèges
@@ -739,13 +722,12 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `AttemptLimitTest` | `/reauth`, `/mfa/enroll`, `/mfa/confirm`, à travers les ressources, une origine par essai : frein par compte pour le mot de passe et le code TOTP ; 24 essais simultanés sur deux instances, 5 vérifiés ; un code TOTP accepté une seule fois, puis refusé partout |
 | `AttemptLimitPostgresTest` (groupe `postgres`) | mêmes règles avec les vrais verrous de PostgreSQL 18, 16 essais simultanés sur deux instances |
 | `ThrottleKeyHashTest` | clé des lignes de `login_throttle` : HMAC-SHA256 déterministe (référence JCA), différent du SHA-256 simple de l'adresse, dépend de la clé ; clé absente ou de 16 octets refusée |
-| `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe ; clés symétriques `mit-local-*` (k4.lid, clé suivante acceptée, magasin sans clé symétrique : refus) |
+| `KeysTest` | publication avant activation, retrait après 10 min ; PKCS#12 créé par keytool et lu par la JCA ; refus sans mot de passe ; clés symétriques `mit-local-*` (k4.lid, clé suivante acceptée, magasin sans clé symétrique : refus) ; connexion : 503 si la clé symétrique ou la clé HMAC manque |
 | `PasetoGrantTokensTest` | codes et jetons de rafraîchissement `v4.local` : aller-retour, contenu chiffré, liaison au client et à la `redirect_uri`, types séparés, `tid` = UUID canonique d'un établissement seulement (« default », plateforme, majuscules refusés), altération de chaque partie, autre clé, rotation (ancienne clé 8 h 05) |
 | `InterchangeabilityTest` | deux instances indépendantes (objets distincts, mêmes données et clés) : code émis par A échangé sur B ; rafraîchissement émis par B utilisé sur A ; rejeu sur l'une détecté par l'autre ; ralentissement partagé ; durées du rafraîchissement (15 min d'inactivité, 8 h au total) sur les deux instances |
 | `StatelessBypassAttemptsTest` | alertes CodeQL 20 à 22 : en-tête `Authorization` et cookie de rafraîchissement absents, vides, en double, mal formés, tronqués, d'un autre client ou d'une autre clé, expirés : rien révoqué ni accordé ; valides : `jti` et famille inscrits (famille gardée au-delà de la purge) ; code et jeton de rafraîchissement : un seul usage, rejeu (même après la purge du `jti`) : famille révoquée |
 | `NoHttpSessionTest` | chaque point d'accès sans `getSession` ni cookie `JSESSIONID` (liste comparée par réflexion aux méthodes de ressource) ; `NoHttpSessionFilter` |
 | `RecordKeyRotationTest` | événement `KEY_ROTATION` (acteur, ressource, motif) ; audit impossible : exception ; copie du magasin vérifiée ; options et fichier du mot de passe |
-| `MigrateKeyStoreTest` | magasin ancien format : 503 ; migration (clé symétrique et clé HMAC, un `KEY_ROTATION` par clé, clés de signature et du TOTP inchangées) ; 303 puis 200 ; seconde exécution : fichier identique, aucun événement ; audit impossible : magasin inchangé ; seule la clé manquante ajoutée |
 | `WebXmlTest` | filtre de rôles RESTEasy ; filtre sans session sur `/*`, configuration de session minimale |
 | `EndToEndTest` | chaîne complète et tous les refus génériques (redirection avec `error`, `state` fixe : réponses identiques) ; compte inconnu et mauvais mot de passe : un Argon2id chacun, temps médians < 1,5 ; 130 caractères et 1 Mio refusés sans Argon2id ; « password » et « 123456 » envoyés directement (client contourné) refusés |
 | `AllowedOriginsTest` | `dev.properties` et `prod.properties` (MIT_DOMAIN remplacé) : `medimage.iam.allowed-origins` vaut exactement `https://www.<domaine>` ; www permise ; admin, domaine nu, api, iam, `http://www` et un suffixe étranger refusés par le contrôle d'origine ; `iam-properties.cli` remplace une valeur déjà présente |
@@ -758,7 +740,7 @@ Versions, relevées dans les POM de WildFly 42.0.0.Final sur Maven Central :
 | `SchemaValidationTest` (groupe `postgres`) | unités `iam` et `revocation` validées contre le schéma SQL (`validate`) ; une entité fautive fait échouer la validation |
 | `PersistenceXmlTest` | `persistence.xml` d'iam et d'api : unités, JTA, sources JNDI, réglages identiques à `IamPersistence` ; toute `@Entity` du code de production est déclarée |
 | `NoDatabaseAtStartupTest` | base absente : unités construites sans connexion, puis magasin, audit et révocation refusent |
-| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13, 14, 15 (aucune session HTTP) et 16 (vérificateur de jetons par tenant) d'iam |
+| `IamArchitectureTest`, `IamArchitectureRuleSelfTest` | règles ArchUnit 1, 6, 7, 8, 13, 14, 15 (aucune session HTTP), 16 (vérificateur de jetons par tenant) et 17 (aucune classe `InMemory…`) d'iam |
 | `CreateAccountTest` | outil de création : `--tenant` inconnu ou suspendu refusé (rien écrit) ; `--create-tenant` crée un tenant actif et le compte dedans (10 codes de secours) ; nom de tenant déjà pris refusé (code 3, rien écrit) ; plateforme refusée ; options exclusives et canoniques ; sans terminal interactif : refus ; `--db-password-file` : fichier vide, illisible ou lisible par le groupe ou les autres refusé, mot de passe jamais dans le message ; sur PostgreSQL (groupe `postgres`, rôle `iam_admin`) : registre réel, plateforme active refusée, nom en double refusé, droits suffisants |
 | `AccountResourceTest`, `ActivationResourceTest`, `ActivationCodeTest` | comptes : rôles, ré-authentification, audit avant changement, refus ; activation : usage unique, expiration, refus identiques, sessions fermées, aucun secret au journal |
 | `AccountContractTest` | ressources et contrat de la PWA : mêmes opérations, chemins, rôles, ré-authentification et champs |

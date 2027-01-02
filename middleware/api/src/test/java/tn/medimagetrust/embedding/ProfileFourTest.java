@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * Profil 4 (prompt 11) : décision de la RONI par blocs, masque stable (SEC-M01), remplissage exclu sans refus.
+ * Profil 4 : décision de la RONI par blocs, masque stable (SEC-M01), remplissage exclu sans refus.
  *
  * <p>Stabilité vérifiée de deux façons : le masque recalculé sur la copie avec le seuil et la coupe de l'original
  * ({@link RoniDetector#profileAt}) est <em>identique</em> à celui de l'original, et il figure parmi les candidats du

@@ -7,7 +7,7 @@ import { bearer, call, dicomSynthetique, direct, importer, post, session } from 
 import { ETAB_2, ETAB_3, account, currentStep, expectSession, sql, submit, totp } from './comptes'
 
 /**
- * Émission et réception contre le vrai serveur (phase 3a), entre deux établissements : marquage, dépôt chiffré avec la
+ * Émission et réception contre le vrai serveur, entre deux établissements : marquage, dépôt chiffré avec la
  * clé du destinataire, mode dégradé, charge. Après images-iam.spec.ts, qui attend l'établissement 2 encore vide et confirme
  * le TOTP de e2e-autre. Images fabriquées pendant le test, sans aucune donnée réelle.
  */
