@@ -97,7 +97,7 @@ db_check_info() {
     db_tool "$1" info
 }
 
-# --- Fenêtre de migration (constat 62) ---------------------------------------------------------------------------------
+# --- Fenêtre de migration ----------------------------------------------------------------------------------------------
 # Au repos, le propriétaire des migrations ne peut ni se connecter ni prendre les rôles propriétaires. Le déploiement
 # ouvre la fenêtre juste avant les migrations et la referme juste après, par le seul script root
 # /usr/local/sbin/medimage-db-window (sudo limité à « open » et « close », installé par bootstrap-postgres.sh).

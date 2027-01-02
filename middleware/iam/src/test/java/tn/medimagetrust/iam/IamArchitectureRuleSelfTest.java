@@ -109,4 +109,16 @@ class IamArchitectureRuleSelfTest {
                 .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
                 .importPackages("tn.medimagetrust"));
     }
+
+    @Test
+    @DisplayName("Règle 17 : une classe InMemory… est détectée ; le code de production n'en a aucune")
+    void inMemoryClassIsDetected() {
+        JavaClasses fixture = new ClassFileImporter().importClasses(tn.medimagetrust.iam.testsupport.InMemoryIamStore.class);
+        AssertionError e = assertThrows(AssertionError.class,
+                () -> IamArchitectureTest.R17_PAS_DE_DOUBLURE_EN_MEMOIRE.check(fixture));
+        assertTrue(e.getMessage().contains("InMemoryIamStore"), e.getMessage());
+        IamArchitectureTest.R17_PAS_DE_DOUBLURE_EN_MEMOIRE.check(new ClassFileImporter()
+                .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests())
+                .importPackages("tn.medimagetrust"));
+    }
 }

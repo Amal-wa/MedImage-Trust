@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Complète au besoin le magasin de clés d'iam (migrate_iam_keys, idempotent ; en prod, activate.sh l'a déjà fait avant
-# la bascule, rien à faire ici), déploie les deux WAR et la PWA sur l'instance WildFly active, recharge, puis lance le
-# test de fumée (en prod : base active, locale, migrations à jour, appel public qui lit la base).
+# Contrôle le magasin de clés d'iam (check_iam_keys, lecture seule ; en prod, activate.sh l'a déjà fait avant la bascule),
+# déploie les deux WAR et la PWA sur l'instance WildFly active, recharge, puis lance le test de fumée (en prod :
+# base active, locale, migrations à jour, appel public qui lit la base).
 #
 # Usage : scripts/deploy.sh <dev|prod>
 #
 # Variables : MIT_BASE (défaut /opt/medimage), MIT_WILDFLY_HOME (défaut $MIT_BASE/wildfly), MIT_DOMAIN (prod),
 # MIT_API_WAR et MIT_IAM_WAR (défaut : middleware/api/target/api-1.0.war et middleware/iam/target/iam-1.0.war),
-# MIT_IAM_CLI_LIB (défaut : middleware/iam/target/cli-lib, outil de migration du magasin de clés d'iam),
 # MIT_FRONTEND_DIST (défaut : frontend/dist ; build de production de la PWA, obligatoire),
 # MIT_ETABLISSEMENTS_FILE (liste des établissements proposés à la connexion, publiée en /etablissements.json ;
 # défaut : scripts/dev/etablissements.json en dev, frontend/etablissements.json de la version livrée en prod, écrit
@@ -164,8 +163,8 @@ check_www_headers() {
     log "OK : www : CSP (frame-ancestors 'none', Trusted Types, sans unsafe-inline), Referrer-Policy, COOP, CORP"
 }
 
-# La vraie PWA est servie sur www (F-M1), et non la page de remplacement : point de montage React, script du build,
-# service worker ; la liste des établissements publiée est celle du déploiement, valide (F-L8).
+# La vraie PWA est servie sur www, et non la page de remplacement : point de montage React, script du build,
+# service worker ; la liste des établissements publiée est celle du déploiement, valide : sans elle, aucune connexion.
 check_pwa() {
     local body served code
     body="$(curl -fsS "${CURL_TLS[@]}" --max-time 10 "${WWW_ORIGIN}/")" || fail "${WWW_ORIGIN}/ ne répond pas"
@@ -210,7 +209,7 @@ check_iam_origins() {
     log "OK : iam : origine ${WWW_ORIGIN} seule permise (admin.${DOMAIN} : 403)"
 }
 
-# CORS de la PWA sur api et iam (F-M2, scripts/wildfly/cors.cli) : le préflight d'un upload depuis www passe (2xx,
+# CORS de la PWA sur api et iam (scripts/wildfly/cors.cli) : le préflight d'un upload depuis www passe (2xx,
 # origine exacte, cookies, repr-digest autorisé ; retry-after, x-correlation-id et www-authenticate exposés) ; depuis une
 # autre origine (admin, sous-domaine voisin, site étranger), aucun en-tête CORS : le navigateur refuse.
 check_cors() {
@@ -237,7 +236,7 @@ check_cors() {
     log "OK : CORS : préflight d'upload depuis ${WWW_ORIGIN} accepté sur api et iam ; autres origines refusées"
 }
 
-# Jeu de clés publiques d'iam (prompt 13), sur l'hôte iam.<domaine> : 200, au moins une clé Ed25519 dont le kid
+# Jeu de clés publiques d'iam, sur l'hôte iam.<domaine> : 200, au moins une clé Ed25519 dont le kid
 # est un identifiant PASERK k4.pid, aucune partie privée (champ « d »), Cache-Control: public, max-age=300.
 check_jwks() {
     local url="${ISSUER_EXPECTED}/.well-known/jwks.json" body_file result code headers
@@ -430,8 +429,7 @@ check_prod_only() {
 main() {
     [[ -x "${HOME_WF}/bin/jboss-cli.sh" ]] || die "WildFly introuvable : $HOME_WF (lancer d'abord install-wildfly.sh)"
     log "déploiement ${ENV_NAME} sur $HOME_WF (domaine ${DOMAIN})"
-    # Magasin de clés d'iam au format d'iam sans état avant le test de fumée (idempotent ; rien à faire en général).
-    migrate_iam_keys "$HOME_WF" "$ENV_NAME"
+    check_iam_keys
     check_frontend_inputs
     # Serveur en cours de démarrage ou de rechargement (retour arrière après un échec) : attendu avant toute écriture.
     wait_running "$HOME_WF"

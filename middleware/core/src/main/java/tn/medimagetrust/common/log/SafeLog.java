@@ -62,10 +62,6 @@ public final class SafeLog {
         }
     }
 
-    public static void debug(String message, Object... args) {
-        log(System.Logger.Level.DEBUG, message, null, args);
-    }
-
     public static void info(String message, Object... args) {
         log(System.Logger.Level.INFO, message, null, args);
     }

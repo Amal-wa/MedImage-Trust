@@ -7,7 +7,7 @@ import { bearerFrom, dicomSynthetique, direct, envoyer, importer, post, session 
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'
 
 /**
- * Export de recherche, vérification, extraction du lien et analyse d'une fuite contre le vrai serveur (phase 3b). Après
+ * Export de recherche, vérification, extraction du lien et analyse d'une fuite contre le vrai serveur. Après
  * reception-iam.spec.ts, dont la copie de 36 millions de pixels sert à la charge. Images fabriquées pendant le test.
  */
 

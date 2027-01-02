@@ -5,7 +5,7 @@ import { bearer, call, dicomSynthetique, direct } from './api'
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'
 
 /**
- * Import et RONI contre le vrai serveur (phase 2) : PWA, api, magasin des KEK, PostgreSQL, fichier chiffré. Images
+ * Import et RONI contre le vrai serveur : PWA, api, magasin des KEK, PostgreSQL, fichier chiffré. Images
  * fabriquées pendant le test, sans aucune donnée réelle.
  */
 

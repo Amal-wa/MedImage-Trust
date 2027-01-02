@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# CI (job « update-wildfly ») et poste : contrôles du test de fumée et filtre de désérialisation, sans serveur, quelques secondes.
+# CI (job « update-wildfly ») et poste : contrôles du test de fumée, magasin de clés d'iam et filtre de désérialisation, sans
+# serveur, quelques secondes.
 #   whoami : pc_check_whoami (lib/prod-checks.sh) n'accepte que 401 en application/problem+json, sans trace ; 404 est un échec ;
+#   clés   : check_iam_keys (lib/common.sh) accepte un magasin créé par iam-rotate-key.sh --init, et refuse un magasin absent,
+#            illisible (mot de passe faux ou absent, fichier coupé) ou privé d'une des quatre clés ; rien n'est écrit ;
 #   filtre : liste de wildfly/serial-filter.txt valide et fermée ; bloc de standalone.conf idempotent, relu par le shell comme au
 #            démarrage de WildFly ; vrai java : objet hors liste refusé, limites tenues ; absence ou différence du filtre dans la JVM
 #            en service vue par serial_filter_active.
@@ -58,6 +61,52 @@ whoami_case "401 avec une trace d'appel" refusé 401 application/problem+json '{
 whoami_case "aucune réponse" refusé "" "" ""
 unset -f curl
 
+# --- magasin de clés d'iam ------------------------------------------------------------------------------------------
+
+MIT_IAM_DIR="$WORK/iam"
+if command -v cygpath > /dev/null 2>&1; then
+    MIT_IAM_DIR="$(cygpath -m "$MIT_IAM_DIR")"
+fi
+KS="${MIT_IAM_DIR}/iam-keys.p12"
+mkdir -p "$MIT_IAM_DIR"
+openssl rand -hex 24 > "${MIT_IAM_DIR}/keystore.pass"
+MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")"
+export MEDIMAGE_IAM_KEYSTORE_PASSWORD
+bash "${MIT_CLI_DIR}/iam-rotate-key.sh" "$KS" --init > /dev/null 2>&1 || die "magasin d'essai non créé"
+cp "$KS" "$WORK/complet.p12"
+cp "${MIT_IAM_DIR}/keystore.pass" "$WORK/bon.pass"
+
+# check_iam_keys refuse, avec le message $2, et n'écrit rien ; le bon magasin est remis ensuite.
+keys_refused() {
+    local before
+    before="$(find "$MIT_IAM_DIR" -type f -exec sha256sum {} +)"
+    if ( check_iam_keys ) 2> "$WORK/cles.log"; then die "magasin de clés ${1} : accepté"; fi
+    grep -qF "$2" "$WORK/cles.log" || die "magasin de clés ${1} : message $(cat "$WORK/cles.log")"
+    [[ "$(find "$MIT_IAM_DIR" -type f -exec sha256sum {} +)" == "$before" ]] || die "magasin de clés ${1} : fichiers modifiés"
+    ok "magasin de clés ${1} : refusé"
+    cp "$WORK/complet.p12" "$KS"
+    cp "$WORK/bon.pass" "${MIT_IAM_DIR}/keystore.pass"
+}
+
+( check_iam_keys ) 2> "$WORK/cles.log" || die "magasin complet refusé : $(cat "$WORK/cles.log")"
+cmp -s "$KS" "$WORK/complet.p12" || die "magasin complet modifié"
+ok "magasin de clés complet : accepté, inchangé"
+rm "$KS"
+keys_refused "absent" "magasin de clés d'iam absent"
+rm "${MIT_IAM_DIR}/keystore.pass"
+keys_refused "sans mot de passe" "mot de passe du magasin de clés d'iam absent"
+echo faux > "${MIT_IAM_DIR}/keystore.pass"
+keys_refused "illisible (mot de passe faux)" "magasin de clés d'iam illisible"
+head -c 200 "$WORK/complet.p12" > "$KS"
+keys_refused "illisible (fichier coupé)" "magasin de clés d'iam illisible"
+while read -r entry; do
+    keytool -delete -alias "$entry" -storetype PKCS12 -keystore "$KS" \
+        -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD > /dev/null 2>&1 || die "clé d'essai non retirée : ${entry}"
+    keys_refused "incomplet (sans ${entry%-[0-9]*})" "incomplet (${KS}) : ${entry%-[0-9]*} absente(s)"
+done < <(keytool -list -storetype PKCS12 -keystore "$WORK/complet.p12" \
+    -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD 2> /dev/null | grep -oE '^mit-[a-z0-9-]+')
+unset MEDIMAGE_IAM_KEYSTORE_PASSWORD
+
 # --- filtre de désérialisation --------------------------------------------------------------------------------------
 
 FILTER="$(serial_filter)"
@@ -112,4 +161,4 @@ jboss_cli() { return 1; }
 if serial_filter_active "$WORK/wildfly"; then die "serveur injoignable pris pour un filtre actif"; fi
 ok "filtre absent, différent ou illisible dans la JVM en service : signalé"
 
-log "CONTROLES DU TEST DE FUMEE ET FILTRE : TOUS LES TESTS SONT PASSES"
+log "CONTROLES DU TEST DE FUMEE, MAGASIN DE CLES ET FILTRE : TOUS LES TESTS SONT PASSES"

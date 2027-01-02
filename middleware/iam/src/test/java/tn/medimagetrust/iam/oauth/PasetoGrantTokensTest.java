@@ -103,7 +103,7 @@ class PasetoGrantTokensTest {
     }
 
     @Test
-    @DisplayName("Tenant : seul un UUID canonique d'établissement est accepté ; « default » (phase 2), plateforme, "
+    @DisplayName("Tenant : seul un UUID canonique d'établissement est accepté ; « default » (avant le multi-tenant), plateforme, "
             + "majuscules et texte libre refusés")
     void tenantOnly() {
         for (String tid : new String[] {Tenant.DEFAULT, "autre-tenant", "00000000-0000-0000-0000-000000000000",

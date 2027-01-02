@@ -1,4 +1,4 @@
-# Clés d'iam dans Elytron (prompt 13) : ressource key-store PKCS#12 sur le magasin des clés de signature Ed25519
+# Clés d'iam dans Elytron : ressource key-store PKCS#12 sur le magasin des clés de signature Ed25519
 # (alias mit-sign-<secondes Unix>) et de la clé AES-256 du TOTP (alias mit-totp-aes).
 #
 # Pourquoi un key-store PKCS#12 et pas un credential-store : l'opération generate-key-pair du credential-store

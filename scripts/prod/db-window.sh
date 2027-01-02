@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fenêtre de migration de la base (constat 62 de docs/revue-coherence.md). Installé par scripts/prod/bootstrap-postgres.sh
+# Fenêtre de migration de la base. Installé par scripts/prod/bootstrap-postgres.sh
 # dans /usr/local/sbin/medimage-db-window (root:root, 755, hors de releases/, non modifiable par deploy), avec sa
 # configuration /usr/local/lib/medimage/db-window.conf (root:root, 644). deploy ne peut le lancer que par sudo, avec
 # exactement « open » ou « close » (/etc/sudoers.d/medimage-db-window) : aucun autre droit de superutilisateur.

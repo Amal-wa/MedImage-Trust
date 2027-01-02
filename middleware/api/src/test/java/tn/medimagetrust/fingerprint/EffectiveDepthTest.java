@@ -18,7 +18,7 @@ import tn.medimagetrust.embedding.Photometric;
 import tn.medimagetrust.embedding.PixelImage;
 
 /**
- * Profondeur effective B_eff (prompt 12) : définition, remplissage ignoré, bornes ; B_eff vient du registre, et une
+ * Profondeur effective B_eff : définition, remplissage ignoré, bornes ; B_eff vient du registre, et une
  * valeur fausse fournie par l'appelant fait échouer l'attribution.
  */
 @Tag("SEC-D04")

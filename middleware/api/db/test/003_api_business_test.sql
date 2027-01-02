@@ -335,7 +335,7 @@ SELECT pg_temp.run('api_app', pg_temp.u('A'), format($q$
   UPDATE processing_job SET state = 'termine', finished_at = now()$q$, pg_temp.u('job'), pg_temp.u('A'), pg_temp.u('compte-A')));
 SELECT pg_temp.expect_fail('api_app', pg_temp.u('A'), 'UPDATE processing_job SET state = ''echec'', reason = ''delai''', '23514', 'traitement terminé modifié');
 
--- ============ Genèse des chaînes (constat 55) ============
+-- ============ Genèse des chaînes (à zéro pour la chaîne antérieure au multi-tenant) ============
 DO $$
 DECLARE d UUID := (SELECT id FROM tenant WHERE legacy_default);
 BEGIN

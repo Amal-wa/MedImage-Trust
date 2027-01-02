@@ -67,7 +67,7 @@ Les fichiers temporaires de plus d'une heure sont supprimés au démarrage d'api
 Un arrêt brutal entre les deux laisse un fichier chiffré sans ligne. Contrôle quotidien (`DailyChecks`) : les fichiers complets de plus de
 24 heures que ni une image, ni une émission, ni une réception ne désigne sont comptés (`ORPHANS_CHECKED`, `orphans:<contrôlés>.<orphelins>`)
 et chaque nouveau est inscrit une seule fois avec son identifiant (`ORPHAN_FILE`, 100 par jour au plus). Alerte `ORPHAN_FILES` tant qu'il
-en reste. **Aucun n'est supprimé.** Un fichier plus récent est ignoré : un import peut être en cours. Aucune suppression ni durée de conservation en v1 : écart noté dans `docs/revue-coherence.md`, section 16.
+en reste. **Aucun n'est supprimé.** Un fichier plus récent est ignoré : un import peut être en cours. Aucune suppression ni durée de conservation en v1, par décision.
 
 ## Mémoire et file
 
@@ -84,7 +84,7 @@ en reste. **Aucun n'est supprimé.** Un fichier plus récent est ignoré : un im
 
 - Aperçus et masques : 2 rendus en même temps ; au-delà, 5 s d'attente, puis même 503.
 
-Le banc échoue si le pic du tas dépasse 75 %. Mesures : `docs/revue-coherence.md`, sections 17.4, 18.4 et 19.4. Partage de la
+Le banc échoue si le pic du tas dépasse 75 %. Mesures : [mémoire et charge](../../../docs/mesures.md#mémoire-et-charge). Partage de la
 VM avec PostgreSQL : `docs/mise-en-production.md`, « Mémoire d'une VM de 8 Go ».
 
 ## Mode dégradé

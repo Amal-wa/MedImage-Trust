@@ -17,7 +17,7 @@
 #      déconnexions, des échecs d'authentification et du DDL, réglages pour une VM de 8 Go partagée avec WildFly ;
 #      pg_hba.conf réécrit en entier (aucun « trust », un compte par base, local seulement) ;
 #   3. rôles NOLOGIN des migrations et comptes de connexion (middleware/db/roles.conf), base possédée par le
-#      propriétaire des migrations, droits de PUBLIC retirés ; fenêtre de migration (constat 62) : au repos, le
+#      propriétaire des migrations, droits de PUBLIC retirés ; fenêtre de migration : au repos, le
 #      propriétaire des migrations est NOLOGIN et n'est membre d'aucun rôle propriétaire ; script root
 #      /usr/local/sbin/medimage-db-window (open, close), seule commande que deploy peut lancer par sudo pour la base
 #      (/etc/sudoers.d/medimage-db-window), fermeture au démarrage (medimage-db-window-boot.service) ;
@@ -66,7 +66,7 @@ FILES_BACKUP_DIR="/var/backups/medimage-files"
 FILES_BACKUP_SCRIPT="/usr/local/lib/medimage/files-backup.sh"
 FILES_BACKUP_UNIT="medimage-files-backup"
 OBSOLETE_PASSWORDS=("${MIT_IAM_DIR}/db-api.pass" "${MIT_IAM_DIR}/db-iam.pass")
-# Fenêtre de migration (constat 62 de docs/revue-coherence.md) : script root hors de releases/, sa configuration, la
+# Fenêtre de migration : script root hors de releases/, sa configuration, la
 # seule règle sudo de deploy pour la base, la fermeture au démarrage du serveur.
 WINDOW_SOURCE="${MIT_REPO}/scripts/prod/db-window.sh"
 WINDOW_SCRIPT="/usr/local/sbin/medimage-db-window"
@@ -471,7 +471,7 @@ SELECT format('REVOKE %I FROM %I', g.rolname, '${login}') FROM pg_auth_members m
     log "OK : rôles de roles.conf, base ${DB_NAME} (propriétaire ${OWNER}), droits de PUBLIC retirés"
 }
 
-# --- 3 bis. Fenêtre de migration (constat 62) ------------------------------------------------------------------------
+# --- 3 bis. Fenêtre de migration -------------------------------------------------------------------------------------
 
 # Rôles propriétaires (« oui » de roles.conf), séparés par des virgules.
 owner_groups() {

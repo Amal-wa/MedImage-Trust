@@ -202,8 +202,8 @@ class DicomTrapTest {
     }
 
     /**
-     * Les pièges du prompt 10 restent couverts. Le prompt 10 comptait 44 fichiers piégés (47 tests avec les trois
-     * acceptations) : 43 restent rejetés, le piège {@code <script>} est devenu « accepté et signalé »
+     * Les pièges d'origine restent couverts : ils étaient 44 fichiers (47 tests avec les trois
+     * acceptations). 43 restent rejetés, le piège {@code <script>} est devenu « accepté et signalé »
      * ({@link #neutralizedTexts()}), et quatre pièges de caractères de contrôle ont été ajoutés aux rejets.
      */
     @Test
@@ -222,7 +222,7 @@ class DicomTrapTest {
 
     static Stream<Neutralized> neutralizedTexts() {
         return Stream.of(
-                new Neutralized("<script> dans un attribut texte (piège du prompt 10)", "alert",
+                new Neutralized("<script> dans un attribut texte (piège d'origine)", "alert",
                         f -> f.str(0x00080080, "LO", "<script>alert(1)</script>")),
                 new Neutralized("balise img onerror dans un nom (PN)", "onerror",
                         f -> f.str(0x00100010, "PN", "<img src=x onerror=alert(2)>")),

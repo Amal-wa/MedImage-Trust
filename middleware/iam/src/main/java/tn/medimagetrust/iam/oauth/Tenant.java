@@ -8,8 +8,8 @@ package tn.medimagetrust.iam.oauth;
 public final class Tenant {
 
     /**
-     * Valeur unique du {@code tid} pendant la phase 2 (avant le multi-tenant). Elle est désormais <b>refusée</b> : les
-     * comptes de la phase 2 appartiennent au tenant par défaut créé par la migration
+     * Valeur unique du {@code tid} avant le multi-tenant. Elle est désormais <b>refusée</b> : les
+     * comptes de cette époque appartiennent au tenant par défaut créé par la migration
      * ({@code api/db/migration/V2__audit_log_multi_tenant.sql}), dont l'identifiant est un UUID ; les jetons émis avec cette
      * valeur ne s'ouvrent plus.
      */

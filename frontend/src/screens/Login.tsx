@@ -10,7 +10,7 @@ import { useEtablissements } from '../ui/useEtablissements'
 
 /**
  * CU01 : établissement, identifiant, mot de passe (envoyé tel que saisi, en POST, sous TLS : SEC02) et TOTP ou code
- * de secours. Au montage, tout transit PKCE resté d'une connexion abandonnée est effacé (F-L1).
+ * de secours. Au montage, tout transit PKCE resté d'une connexion abandonnée est effacé : il ne doit pas servir à une autre.
  */
 interface LoginState {
   erreur?: 'refused' | 'state' | 'busy' | 'unavailable'

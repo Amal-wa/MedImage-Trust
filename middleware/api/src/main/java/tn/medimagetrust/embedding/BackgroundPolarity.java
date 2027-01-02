@@ -11,9 +11,4 @@ public enum BackgroundPolarity {
     boolean isBackground(int q, int threshold) {
         return this == DARK ? q <= threshold : q > threshold;
     }
-
-    /** Distance au seuil, comptée positivement du côté du fond. */
-    int guardDistance(int q, int threshold) {
-        return this == DARK ? threshold - q : q - threshold;
-    }
 }

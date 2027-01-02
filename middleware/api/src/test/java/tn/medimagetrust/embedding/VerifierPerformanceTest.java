@@ -29,7 +29,7 @@ import tn.medimagetrust.dicom.DicomReader;
 class VerifierPerformanceTest {
     private static final Pattern ROW = Pattern.compile("^\\| ([a-z0-9-]+\\.dcm) \\|", Pattern.MULTILINE);
     private static final List<String> REPORT = new ArrayList<>();
-    /** Seuil au-delà duquel l'optimisation est demandée (prompt 12). */
+    /** Seuil au-delà duquel la vérification doit être optimisée. */
     static final double TARGET_SECONDS = 10.0;
 
     record Timing(String name, double detect, double containWorst, double candidatesAll, int distinct) {}

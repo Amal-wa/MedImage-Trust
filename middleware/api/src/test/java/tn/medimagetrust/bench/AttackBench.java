@@ -51,7 +51,7 @@ import tn.medimagetrust.fingerprint.TardosCodeGenerator;
  * <p>Pour chaque fantôme (8 bits et 12 bits), N copies sont marquées (N = 20 par défaut, propriété
  * {@code -Dbench.copies=N}), chacune pour un destinataire parmi 64. Scénarios : sans attaque ; JPEG qualité 0,75
  * (passage en 8 bits dans la fenêtre de la dynamique réelle de l'original, {@code [vmin, vmin + 2^B_eff − 1]},
- * compression, décompression, retour à l'échelle d'origine ; prompt 12, voir {@link #jpeg(PixelImage, int, int)}) ;
+ * compression, décompression, retour à l'échelle d'origine ; voir {@link #jpeg(PixelImage, int, int)}) ;
  * le même JPEG dans l'ancienne fenêtre fixe {@code [0, 2^BitsStored − 1]}, rapporté sans bloquer ({@link #JPEG_FIXED}) ; redimensionnement à 75 % puis retour à la taille d'origine, en bilinéaire (l'analyste connaît
  * les dimensions de l'émission). Tout passe par ImageIO et Java 2D, sans dépendance externe.</p>
  *
@@ -90,7 +90,7 @@ public final class AttackBench {
     static final String JPEG = "JPEG Q75";
     /**
      * Scénario JPEG informatif, non bloquant : ancienne fenêtre fixe sur toute la plage stockée,
-     * {@code [0, 2^BitsStored − 1]} (prompts 08 à 11). Rapporté avec les mêmes colonnes, hors code de sortie.
+     * {@code [0, 2^BitsStored − 1]}. Rapporté avec les mêmes colonnes, hors code de sortie.
      */
     static final String JPEG_FIXED = "JPEG Q75, fenêtre fixe (informatif)";
 
@@ -349,10 +349,10 @@ public final class AttackBench {
     }
 
     /**
-     * JPEG qualité 0,75 dans la fenêtre {@code [lo, lo + 2^bits − 1]} (prompt 12 : dynamique réelle de l'original,
+     * JPEG qualité 0,75 dans la fenêtre {@code [lo, lo + 2^bits − 1]} (dynamique réelle de l'original,
      * {@code lo} = plus petite valeur hors remplissage, {@code bits} = B_eff du registre, comme le fenêtrage par défaut
      * d'un visualiseur) : passage en 8 bits, compression, décompression, retour à l'échelle. Une valeur hors de la
-     * fenêtre est rendue au bord. Avec {@code lo = 0} et {@code bits = BitsStored}, c'est la fenêtre fixe du prompt 08.
+     * fenêtre est rendue au bord. Avec {@code lo = 0} et {@code bits = BitsStored}, c'est l'ancienne fenêtre fixe.
      */
     static int[] jpeg(PixelImage img, int lo, int bits) {
         int rows = img.rows();

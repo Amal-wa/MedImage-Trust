@@ -154,7 +154,7 @@ Audit écrit **avant** l'envoi : journal indisponible, 503 et aucun octet. Fichi
 
 Deux émissions calculées à la fois, les autres attendent ; deux copies envoyées à la fois, puis 503. Une tâche en file ne
 garde que des identifiants. Une émission garde deux images au plus en mémoire : la copie est chiffrée au fil de l'écriture,
-puis relue sans l'original. Mesures : `docs/revue-coherence.md`, section 19.4.
+puis relue sans l'original. Mesures : [mémoire et charge](../../../docs/mesures.md#mémoire-et-charge).
 
 ## Tests
 

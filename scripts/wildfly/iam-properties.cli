@@ -1,4 +1,4 @@
-# Propriétés système d'iam (prompt 13), lues par tn.medimagetrust.iam.oauth.OAuthSettings.
+# Propriétés système d'iam, lues par tn.medimagetrust.iam.oauth.OAuthSettings.
 # Valeurs dans <env>.properties : medimage.iam.client-id, medimage.iam.redirect-uris (liste exacte, séparée par
 # des virgules), medimage.iam.allowed-origins. Durées par défaut (5 min, 15 min, 8 h) et mandataires de confiance
 # (aucun) : non définis ici, voir middleware/README.md pour les changer. medimage.iam.cookie-domain : attribut

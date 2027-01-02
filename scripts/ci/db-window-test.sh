@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI (job « iam (PostgreSQL) ») et poste : fenêtre de migration (constat 62 de docs/revue-coherence.md), avec le vrai
+# CI (job « iam (PostgreSQL) ») et poste : fenêtre de migration, avec le vrai
 # script root (scripts/prod/db-window.sh, en mode test : sans root ni minuteur systemd) et le vrai chemin du
 # déploiement (db_migrate_in_window de scripts/lib/db.sh, outil db-migrate), sur une base neuve préparée comme par
 # scripts/prod/bootstrap-postgres.sh (rôles de middleware/db/roles.conf, propriétaire des migrations NOLOGIN).

@@ -4,7 +4,7 @@ import { API, bearer, bearerFrom, call, dicomSynthetique, direct, importer, post
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'
 
 /**
- * Journal, alertes, réglages, registre des clés et version des rôles contre le vrai serveur (phase 4b). Avant
+ * Journal, alertes, réglages, registre des clés et version des rôles contre le vrai serveur. Avant
  * verification-iam.spec.ts, qui exporte et vérifie donc avec la clé renouvelée ici.
  */
 test.describe.serial('Surveillance contre le vrai serveur', () => {
