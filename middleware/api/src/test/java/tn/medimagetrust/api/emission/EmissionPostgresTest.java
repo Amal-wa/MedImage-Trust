@@ -160,8 +160,9 @@ class EmissionPostgresTest {
 
     @Tag("SEC-F05")
     @Tag("BF03")
+    @Tag("F09")
     @Test
-    @DisplayName("CU03, CU15 : copie marquée, re-chiffrée pour le destinataire, vérifiable par lui, jamais l'original")
+    @DisplayName("F09, CU03, CU15 : copie marquée, re-chiffrée pour le destinataire, vérifiable par lui, jamais l'original")
     void markedCopy() throws Exception {
         byte[] file = DicomPipelineSupport.fichierNomme(PipelineSupport.normalImage(), "NOMSYNTHETIQUE", "DESCRIPTION-X");
         String image = markable(file);
@@ -309,10 +310,37 @@ class EmissionPostgresTest {
 
     // ---------------------------------------------------------------------------------------------- mode dégradé
 
+    @Tag("RM05")
+    @Tag("AC09")
+    @Tag("F09")
+    @Test
+    @DisplayName("RM05 AC09 F09 : image non marquable, aucun réglage changé : copie clinique permise avec accord, journalisée, alerte")
+    void notMarkableAllowedByDefault() throws Exception {
+        String image = notMarkable();
+        MockHttpResponse unconfirmed = http.emit(demand(image, recipient, false));
+        assertEquals(409, unconfirmed.getStatus(), "jamais sans accord explicite");
+        assertEquals("about:blank", json(unconfirmed).getString("type"));
+
+        JsonObject emission = accepted(demand(image, recipient, true));
+        String id = emission.getString("id");
+        assertEquals("emise_degradee", emission.getString("etat"));
+        List<String> trail = platform.trail(clinician.tid());
+        assertEquals(List.of("COPY_ISSUED_DEGRADED EMISSION:" + id + " SUCCESS", "ALERT_RAISED DEGRADED_EMISSION SUCCESS"),
+                trail.subList(trail.size() - 2, trail.size()));
+        assertTrue(json(http.as(specialist).get("/reception/" + id)).getBoolean("degradee"), "le destinataire est averti");
+        assertEquals(200, http.get("/reception/" + id + "/copie").getStatus());
+        assertEquals("non_marquable", json(http.as(clinician).get("/images/" + image)).getString("etat"), "statut inchangé");
+
+        // Changer un autre réglage ne retire pas la permission.
+        platform.admin(clinician.tid(), "second-person", "--active", "on");
+        assertEquals("emise_degradee", accepted(demand(image, recipient, true)).getString("etat"));
+    }
+
     @Tag("SEC-D08")
     @Test
     @DisplayName("SEC-D08 : copie non marquée seulement avec accord explicite et politique active ; alerte, et A4 à la quatrième")
     void degraded() throws Exception {
+        platform.admin(clinician.tid(), "policy", "--degraded", "off");
         String image = notMarkable();
         assertEquals("about:blank", json(http.emit(demand(image, recipient, false))).getString("type"));
         MockHttpResponse forbidden = http.emit(demand(image, recipient, true));
@@ -349,8 +377,10 @@ class EmissionPostgresTest {
 
     @Tag("SEC07")
     @Tag("SEC-D08")
+    @Tag("RM05")
+    @Tag("F09")
     @Test
-    @DisplayName("A4 : trois copies non marquées, redémarrage d'api, la quatrième en 24 h lève l'alerte ; la suivante la compte")
+    @DisplayName("RM05 F09 A4 : trois copies non marquées, redémarrage d'api, la quatrième en 24 h lève l'alerte ; la suivante la compte")
     void degradedAlertSurvivesRestart() throws Exception {
         platform.admin(clinician.tid(), "policy", "--degraded", "on");
         String image = notMarkable();
@@ -396,10 +426,6 @@ class EmissionPostgresTest {
         String seen = json(http.post(DicomPipelineSupport.fichier(PipelineSupport.normalImage()))).getString("id");
         assertEquals("non_marquable", json(http.decide(seen, "{\"decision\":\"refuser\",\"motif\":\"texte_incruste\"}"))
                 .getString("etat"));
-        for (String image : List.of(declared, seen)) {
-            refused(demand(image, recipient, true, "urgence"), "urn:medimage:problem:degraded-mode-forbidden");
-        }
-        platform.admin(clinician.tid(), "policy", "--degraded", "on");
         for (String image : List.of(declared, seen)) {
             refused(demand(image, recipient, true), forbidden);
             refused(demand(image, recipient, true, "urgence"), forbidden);

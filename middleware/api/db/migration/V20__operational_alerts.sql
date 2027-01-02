@@ -1,6 +1,6 @@
 -- =============================================================================
 -- MedImage-Trust : changements du registre des clés notifiés, alertes d'exploitation.
--- Après V18__alerte_qualification.sql. PostgreSQL 18.
+-- Après V19__emission_degradee_permise.sql. PostgreSQL 18.
 -- Exigences SEC-K05 et SEC-R04. Voir middleware/api/docs/audit.md.
 --
 --   1. kek_activate() et signing_key_revoke() : mêmes règles qu'en V14, plus l'alerte A5 du responsable sécurité ;
@@ -15,8 +15,8 @@
 
 DO $$
 BEGIN
-  IF to_regclass('public.alerte_qualification') IS NULL THEN
-    RAISE EXCEPTION 'V19__operational_alerts : V18__alerte_qualification.sql absente' USING ERRCODE = '55000';
+  IF to_regprocedure('public.tenant_issuer_default_policy()') IS NULL THEN
+    RAISE EXCEPTION 'V20__operational_alerts : V19__emission_degradee_permise.sql absente' USING ERRCODE = '55000';
   END IF;
 END
 $$;

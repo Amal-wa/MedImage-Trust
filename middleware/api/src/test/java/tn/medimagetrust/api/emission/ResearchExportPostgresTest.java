@@ -33,7 +33,9 @@ import tn.medimagetrust.crypto.CryptoService;
 import tn.medimagetrust.dicom.DicomImage;
 import tn.medimagetrust.dicom.DicomPipelineSupport;
 import tn.medimagetrust.dicom.ResearchHeader;
+import tn.medimagetrust.embedding.Photometric;
 import tn.medimagetrust.embedding.PipelineSupport;
+import tn.medimagetrust.embedding.PixelImage;
 import tn.medimagetrust.watermark.FlowType;
 import tn.medimagetrust.watermark.VerificationResult;
 import tn.medimagetrust.watermark.WatermarkService;
@@ -228,6 +230,25 @@ class ResearchExportPostgresTest {
         assertEquals(200, http.decide(reported, "{\"decision\":\"refuser\",\"motif\":\"texte_incruste\"}").getStatus());
         assertEquals(409, export(demand(reported, laboratory, protocol)).getStatus());
         assertEquals("0", platform.value("SELECT count(*) FROM processing_job WHERE tenant_id = ?", clinician.tid()));
+    }
+
+    @org.junit.jupiter.api.Tag("RM05")
+    @org.junit.jupiter.api.Tag("AC09")
+    @Test
+    @DisplayName("RM05 AC09 : image sans capacité suffisante, émission dégradée permise : export de recherche refusé, rien n'est créé")
+    void notMarkableRefused() throws Exception {
+        JsonObject small = json(http.as(clinician).post(DicomPipelineSupport.fichier(
+                PixelImage.fromInts(64, 64, 12, Photometric.MONOCHROME2, new int[64 * 64], false, false))));
+        assertEquals("non_marquable", small.getString("etat"));
+        assertEquals("capacite_insuffisante", small.getString("motifNonMarquable"));
+        String image = small.getString("id");
+        String good = demand(image, laboratory, protocol);
+        assertEquals(409, export(good).getStatus());
+        // L'accord du flux clinique n'existe pas ici.
+        assertEquals(400, export(good.replace("}", ",\"modeDegradeAccepte\":true}")).getStatus());
+        assertTrue(platform.trail(clinician.tid()).getLast().startsWith("RESEARCH_EXPORT_REFUSED "), "refus journalisé");
+        assertEquals("0", platform.value("SELECT count(*) FROM processing_job WHERE tenant_id = ?", clinician.tid()));
+        assertEquals("{\"copies\":[]}", http.as(researcher).get("/reception").getContentAsString());
     }
 
     @Test

@@ -2,7 +2,7 @@
 
 Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql`,
 `V10__api_unmarked_copies_analysis.sql`, `V14__api_admin_keys_audit.sql`, `V15__api_platform_key_orphans_exports.sql`,
-`V16__security_alerts.sql`, `V17__usage_limits.sql` et `V19__operational_alerts.sql`. Tests SQL : `db/test/003` à `010`.
+`V16__security_alerts.sql`, `V17__usage_limits.sql` et `V20__operational_alerts.sql`. Tests SQL : `db/test/003` à `012`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
@@ -90,7 +90,7 @@ la seule voie. Aucun seuil n'est en base : ils viennent d'`AlertPolicy` et d'`Us
 | `import_take(…)` | réserve un import dans les quatre quotas, ou aucun | `api_app` |
 | `tenant_quota_set(…)` | change un quota, avec son événement et l'alerte A5 | `api_app` |
 
-V19 ajoute trois règles d'exploitation à `security_alert` et l'alerte A5 à `kek_activate()` et `signing_key_revoke()`, dans la même
+V20 ajoute trois règles d'exploitation à `security_alert` et l'alerte A5 à `kek_activate()` et `signing_key_revoke()`, dans la même
 transaction que le changement.
 
 A2, A3 et A4 n'ont pas de table : api compte les entrées récentes d'un compte dans `audit_log` (index `audit_log_by_actor`), puis appelle

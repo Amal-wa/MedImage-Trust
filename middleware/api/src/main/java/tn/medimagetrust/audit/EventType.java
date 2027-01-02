@@ -2,7 +2,7 @@ package tn.medimagetrust.audit;
 
 /**
  * Types d'événements journalisés (SEC07). Liste fermée : aucun type libre. C'est la seule liste des types de la chaîne :
- * le {@code CHECK} de {@code audit_log} (V1, remplacé par V9, V10, V14, V15, V16 et V19) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
+ * le {@code CHECK} de {@code audit_log} (V1, remplacé par V9, V10, V14, V15, V16 et V20) la recopie ({@code AuditSchemaSyncTest}), et chaque type commun de
  * core ({@code AuditEventType}) y a une image fixée et testée ({@code AuditChainSink}, {@code AuditAdaptersTest}).
  */
 public enum EventType {

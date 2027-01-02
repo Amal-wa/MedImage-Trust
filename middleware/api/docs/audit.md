@@ -30,7 +30,7 @@ ancrage     = "MIT-LOG-v1" ‖ 0x00 ‖ 0x01 ‖ kid(2) ‖ jour(4) ‖ lastSeq(
 | Deux volumes | `api.journal.AnchorVolumes` | `<données>/anchors/<tenant>` ; copie : `medimage.anchors.copy.path`, sinon `<données>/anchors-copy/<tenant>` ; 700 et 600 |
 | Vérification, ancrage | `api.journal.JournalService` | à la demande (`POST /journal/verification`, une à la fois, sinon 503) et chaque jour |
 | Tâches quotidiennes | `api.journal.DailyChecks` | passage toutes les heures ; chaque contrôle une fois par jour (UTC), d'après le journal lui-même |
-| Alertes sur les comptes et les limites | base : V16, V17, V19 | compteurs partagés par toutes les instances |
+| Alertes sur les comptes et les limites | base : V16, V17, V20 | compteurs partagés par toutes les instances |
 | Alertes d'exploitation | `api.journal.OperationsWatch`, `iam.ServerErrorWatch` | passage chaque minute ; chaîne de la plateforme |
 | Outil | `ApiAdmin`, `journal-verify` | toutes les chaînes, code 3 en cas d'anomalie |
 
@@ -70,7 +70,7 @@ comptés dans le journal. Tests : `OperationsWatchPostgresTest`, `ServerErrorRat
 
 ## Alertes sur les comptes et les limites
 
-Levées et comptées par la base (V16, V17, V19). Seuils : `AlertPolicy` et `UsagePolicy` de core, et nulle part ailleurs.
+Levées et comptées par la base (V16, V17, V20). Seuils : `AlertPolicy` et `UsagePolicy` de core, et nulle part ailleurs.
 
 | Alerte | Cause | Gravité |
 |---|---|---|

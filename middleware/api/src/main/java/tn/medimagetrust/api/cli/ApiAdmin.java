@@ -56,7 +56,7 @@ public final class ApiAdmin {
                 + "et enregistre la date de l'export.", "--file"),
         KEY_RESTORE("key-restore", "Remet dans le magasin les KEK d'un export, contrôlées par le registre des clés.",
                 "--file"),
-        POLICY("policy", "Autorise (on) ou interdit (off) l'émission dégradée.", "--tenant", "--degraded"),
+        POLICY("policy", "Autorise (on, par défaut) ou interdit (off) l'émission dégradée.", "--tenant", "--degraded"),
         SECOND_PERSON("second-person", "Exige (on) ou non (off) que la RONI soit validée par une autre personne que celle "
                 + "qui a importé l'image.", "--tenant", "--active"),
         BURNED_IN("burned-in", "Autorise (on) ou interdit (off) une copie non marquée d'une image à texte incrusté, avec un "

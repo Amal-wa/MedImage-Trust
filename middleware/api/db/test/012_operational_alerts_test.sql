@@ -1,4 +1,4 @@
--- Tests de V19__operational_alerts.sql (SEC-K05, SEC-R04), sur la base laissée par 009. Base JETABLE, superutilisateur ;
+-- Tests de V20__operational_alerts.sql (SEC-K05, SEC-R04), sur la base laissée par 011. Base JETABLE, superutilisateur ;
 -- lancé par db/test/run.sh.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
@@ -81,4 +81,4 @@ DO $$ BEGIN
   RAISE NOTICE 'ok   SEC-R04 essai de restauration inscrit au journal';
 END $$;
 
-DO $$ BEGIN RAISE NOTICE 'TOUS LES TESTS DE V19 SONT PASSES'; END $$;
+DO $$ BEGIN RAISE NOTICE 'TOUS LES TESTS DE V20 SONT PASSES'; END $$;
