@@ -3,7 +3,7 @@ package tn.medimagetrust.audit;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Collecte les alertes en mémoire (tests, mode démo). */
+/** Collecte les alertes en mémoire (tests). */
 public final class InMemoryAlertSink implements AlertSink {
 
     private final List<Alert> alerts = new ArrayList<>();

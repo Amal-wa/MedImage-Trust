@@ -34,6 +34,7 @@
 
   <persistence-unit name="api" transaction-type="JTA">
     <jta-data-source>java:jboss/datasources/MedImageDS</jta-data-source>
+    <class>tn.medimagetrust.api.data.AlertQualificationRow</class>
     <class>tn.medimagetrust.api.data.AnalysisAccusationRow</class>
     <class>tn.medimagetrust.api.data.AnalysisResultRow</class>
     <class>tn.medimagetrust.api.data.AuditLogRow</class>

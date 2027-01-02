@@ -7,7 +7,7 @@ import { previewHeaders, type Origins } from './security/headers.ts'
 import { MANIFEST_ICONS } from './src/pwa/icons.ts'
 import { isNetworkOnly, PRECACHE_GLOBS } from './src/sw/policy.ts'
 
-/** Ports fixes : la CSP de `vite preview` nomme les origines api et iam déduites de l'hôte (https, F-L9). */
+/** Ports fixes : la CSP de `vite preview` nomme les origines api et iam déduites de l'hôte, en https seulement. */
 export const PREVIEW_PORT = 4173
 export const MOCK_PREVIEW_PORT = 4174
 

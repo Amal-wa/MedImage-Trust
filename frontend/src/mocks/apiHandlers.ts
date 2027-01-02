@@ -11,10 +11,11 @@ import type {
   MotifRevocation,
   Parametre,
   Protocole,
+  Qualification,
   Role,
   Verification,
 } from '../api/types'
-import { MOTIFS_REFUS_RONI } from '../api/types'
+import { COMMENTAIRE_MAX, MOTIFS_REFUS_RONI, STATUTS } from '../api/types'
 import { readClaims, type Claims } from '../auth/claims'
 import { PREVIEW_PNG_BASE64, RONI_MASK_PNG_BASE64 } from './images'
 
@@ -94,6 +95,8 @@ interface Db {
   emissions: Map<string, Emission & { cible: 'emise' | 'emise_degradee' }>
   verifications: Map<string, Verification>
   analyses: Map<string, Analyse>
+  /** Dernière qualification par numéro d'alerte, pour la session simulée (BF10). */
+  qualifications: Map<string, Qualification>
   parametres: Parametre[]
   cles: ClePublique[]
 }
@@ -183,6 +186,7 @@ function freshDb(): Db {
     emissions: new Map(),
     verifications: new Map(),
     analyses: new Map(),
+    qualifications: new Map(),
     parametres: [
       { cle: 'emission_degradee', valeur: 'oui', description: 'Autoriser l’émission d’une copie non marquée quand le marquage est impossible' },
       { cle: 'deuxieme_personne', valeur: 'non', description: 'Exiger que la RONI soit validée par une autre personne que celle qui a importé l’image' },
@@ -258,7 +262,7 @@ const RECUES: (CopieRecue & { pour: Role })[] = [
   },
 ]
 
-const ALERTES: Alerte[] = [
+const ALERTES: Omit<Alerte, 'qualification'>[] = [
   { id: '41', regle: 'DEGRADED_EMISSION', horodatage: '2026-12-03T08:00:00Z', gravite: 'moyenne', acteur: 'psd-clin-h1', correlationId: 'corr-j1' },
   { id: '39', regle: 'A1', horodatage: '2026-12-03T07:59:00Z', gravite: 'moyenne', acteur: 'psd-inconnu', occurrences: 7, derniereFois: '2026-12-03T08:03:00Z', correlationId: 'corr-j2' },
 ]
@@ -644,7 +648,33 @@ export function createApiHandlers(apiOrigin: string, opts: ApiMockOptions = {}) 
       if ('response' in g) return g.response
       const q = new URL(request.url).searchParams
       const regle = q.get('regle')
-      return journalPage(regle ? ALERTES.filter((a) => a.regle === regle) : ALERTES, q)
+      const statut = q.get('statut')
+      if (statut !== null && !['aucun', ...STATUTS].includes(statut)) return problem(400)
+      const alertes: Alerte[] = ALERTES.map((a) => ({ ...a, qualification: db.qualifications.get(a.id) ?? null }))
+      return journalPage(
+        alertes.filter((a) => (!regle || a.regle === regle) && (statut === null || (a.qualification?.statut ?? 'aucun') === statut)),
+        q,
+      )
+    }),
+
+    http.post(u('/alertes/:id/qualification'), async ({ request, params }) => {
+      const g = guard(request, RS, opts)
+      if ('response' in g) return g.response
+      const b = (await request.json().catch(() => null)) as Record<string, unknown> | null
+      const statut = STATUTS.find((s) => s === b?.statut)
+      const commentaire = b?.commentaire ?? ''
+      if (!b || !statut || typeof commentaire !== 'string' || [...commentaire].length > COMMENTAIRE_MAX) return problem(400)
+      if (Object.keys(b).some((k) => k !== 'statut' && k !== 'commentaire')) return problem(400)
+      const alerte = ALERTES.find((a) => a.id === params.id)
+      if (!alerte) return notFound()
+      const qualification: Qualification = {
+        statut,
+        commentaire: commentaire.trim() === '' ? null : commentaire,
+        auteur: g.claims.sub,
+        horodatage: new Date(opts.now?.() ?? Date.now()).toISOString(),
+      }
+      db.qualifications.set(alerte.id, qualification)
+      return ok(qualification, 201)
     }),
 
     http.get(u('/journal'), ({ request }) => {

@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tn.medimagetrust.api.data.AuditLogRow;
+import tn.medimagetrust.api.journal.AlertStatus;
 import tn.medimagetrust.api.journal.JournalSearch;
 import tn.medimagetrust.api.journal.JournalService;
 import tn.medimagetrust.api.keys.KeyRegistryService;
@@ -64,7 +65,7 @@ class OversightResourceTest {
         }
 
         @Override
-        public Alerts alerts(UUID tenant, JournalSearch search) {
+        public Alerts qualifiedAlerts(UUID tenant, JournalSearch search, AlertStatus status) {
             reached.add(search);
             return new Alerts(List.of(
                     new RaisedAlert(row(9, "ALERT_RAISED", "SUCCESS", "A1"), AlertRule.A1, Optional.of("u-9")),
@@ -120,7 +121,7 @@ class OversightResourceTest {
     @DisplayName("Curseur et filtres valides : transmis tels quels")
     void validFilters() {
         journal.lireJournal(OFFICER, "AUTH_FAILURE", "corr-1", "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", "8", "10");
-        alerts.listerAlertes(OFFICER, "A1B", null, null, "9007199254740991", "100");
+        alerts.listerAlertes(OFFICER, "A1B", null, null, "9007199254740991", "100", null);
         assertEquals(List.of(new JournalSearch(8, 10, EventType.AUTH_FAILURE, null, "corr-1",
                         Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2026-12-02T00:00:00Z")),
                 new JournalSearch(9007199254740991L, 100, EventType.ALERT_RAISED, AlertRule.A1B, null, Instant.EPOCH,
@@ -134,7 +135,7 @@ class OversightResourceTest {
     @DisplayName("Curseur piégé : 400 net, aucune lecture")
     void trappedCursor(String cursor) {
         assertThrows(BadRequestException.class, () -> journal.lireJournal(OFFICER, null, null, null, null, cursor, null));
-        assertThrows(BadRequestException.class, () -> alerts.listerAlertes(OFFICER, null, null, null, cursor, null));
+        assertThrows(BadRequestException.class, () -> alerts.listerAlertes(OFFICER, null, null, null, cursor, null, null));
         assertEquals(List.of(), reached);
     }
 
@@ -147,7 +148,7 @@ class OversightResourceTest {
         assertThrows(BadRequestException.class, () -> journal.lireJournal(OFFICER, value, null, null, null, null, null));
         assertThrows(BadRequestException.class, () -> journal.lireJournal(OFFICER, null, null, value, null, null, null));
         assertThrows(BadRequestException.class, () -> journal.lireJournal(OFFICER, null, null, null, value, null, null));
-        assertThrows(BadRequestException.class, () -> alerts.listerAlertes(OFFICER, value, null, null, null, null));
+        assertThrows(BadRequestException.class, () -> alerts.listerAlertes(OFFICER, value, null, null, null, null, null));
         assertThrows(BadRequestException.class, () -> journal.lireJournal(OFFICER, null, null, null, null, null, value));
         if (!value.matches("[A-Za-z0-9-]+")) {
             assertThrows(BadRequestException.class,
@@ -159,7 +160,7 @@ class OversightResourceTest {
     @Test
     @DisplayName("Alertes : règle, gravité, précision ; acteur absent s'il est inconnu")
     void alertRows() {
-        JsonObject page = json(alerts.listerAlertes(OFFICER, null, null, null, null, null));
+        JsonObject page = json(alerts.listerAlertes(OFFICER, null, null, null, null, null, null));
         assertFalse(page.containsKey("suivant"));
         JsonObject first = page.getJsonArray("elements").getJsonObject(0);
         assertEquals("A1", first.getString("regle"));

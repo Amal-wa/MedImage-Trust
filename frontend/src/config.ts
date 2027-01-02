@@ -2,7 +2,7 @@
  * Configuration d'exécution. Les origines api et iam se déduisent du nom d'hôte de la PWA (www.<domaine> →
  * api.<domaine>, iam.<domaine>), comme dans scripts/wildfly/*.properties ; un build peut les fixer par
  * VITE_API_ORIGIN et VITE_IAM_ORIGIN ('self' = origine de la PWA, utilisé par les mocks).
- * Hors du mode mock, les origines sont toujours en https: (F-L9) : une origine http: est refusée.
+ * Hors du mode mock, les origines sont toujours en https: une origine http: est refusée, le jeton y circulerait en clair.
  */
 export interface AppConfig {
   readonly apiOrigin: string

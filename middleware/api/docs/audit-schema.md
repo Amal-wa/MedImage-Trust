@@ -22,7 +22,7 @@ fixes → `entry_hash` attendu) est recalculé par `AuditHashVectorsTest` (Java,
 `001_audit_log_test.sql` (PostgreSQL, le trigger refuse tout hash différent). Un changement d'un seul côté fait échouer
 l'un des deux tests.
 
-**Garde-fou `DELETE` (revue de cohérence, constat 1).** L'ancienne version ne testait que le drapeau
+**Garde-fou `DELETE`.** L'ancienne version ne testait que le drapeau
 `medimage.audit_purge` : un `SET LOCAL medimage.audit_purge = 'on'` suffisait au propriétaire de la table ou au
 superutilisateur pour effacer la tête, ou tout le journal. Le trigger exige maintenant aussi
 `current_user = propriétaire de audit_purge_through()`. Ce propriétaire est `audit_owner`, rôle `NOLOGIN` créé par le
@@ -64,7 +64,7 @@ sont jamais dans le dépôt. Aucun compte de l'application n'est membre de `audi
 `/usr/local/sbin/medimage-db-window`) : au repos, il est `NOLOGIN` et membre d'aucun rôle, et le schéma `public`
 appartient à `platform_owner`, pas à lui. Pendant la fenêtre (quelques secondes, 15 min au plus), il garde ses droits
 sur la chaîne d'audit : risque restant, journalisé (journal système, DDL), que l'ancrage quotidien de la chaîne
-peut détecter. Voir la [revue de cohérence](../../../docs/revue-coherence.md), constat 62.
+peut détecter. Essai : `scripts/ci/db-window-test.sh`.
 
 ## Côté Java
 

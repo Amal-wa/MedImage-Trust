@@ -52,10 +52,10 @@ dans l'[état d'avancement](etat-avancement.md).
 |---|---|---|
 | Agrafage OCSP (§7.1) | Retiré ; contrôle de la chaîne, du nom, de la durée, de CAA et de DNSSEC | Let's Encrypt a arrêté OCSP en 2025 ([CI/CD](ci-cd.md#fin-de-locsp-chez-lets-encrypt)) |
 | Domaine chez deSEC (SEC04) | Zone DNS chez Cloudflare, sans son mandataire | Défi DNS-01 pour le certificat ; TLS se termine sur WildFly |
-| Rien sur la version de HTTP | HTTP/1.1 seulement | En HTTP/2, l'envoi d'une grande image se bloquait ([mesures](revue-coherence.md#183-http2--mesures)) |
+| Rien sur la version de HTTP | HTTP/1.1 seulement | En HTTP/2, l'envoi d'une grande image se bloquait ([mesures](mesures.md#http2)) |
 | PWA d'administration sur l'hôte `admin` (§7.1) | Un écran de la PWA sur `www` ; `admin` sert une page de remplacement | Une seule application à livrer. Un hôte séparé reste possible |
 | Limite de 20 opérations sensibles par minute et par compte (SEC08) | Même valeur, par famille ; 60 pour l'administration, 300 pour la lecture | La PWA suit une émission chaque seconde ([limites](../middleware/api/docs/limites.md)) |
-| Tas de 2 Gio, 4 traitements ensemble (SEC08) | Tas de 2,5 Gio ; 2 calculs lourds et 3 envois à la fois | Mesures de charge ([revue](revue-coherence.md#194-mesures-mémoire-avant-et-après)) |
+| Tas de 2 Gio, 4 traitements ensemble (SEC08) | Tas de 2,5 Gio ; 2 calculs lourds et 3 envois à la fois | Mesures de charge ([mesures](mesures.md#mémoire-et-charge)) |
 | Partition dédiée de 30 Go pour les fichiers | Répertoire réservé au compte du service, sur le disque du serveur | Une seule machine. Un disque plein touche donc aussi le système |
 | Désérialisation Java refusée en entier, `jdk.serialFilter` à `!*` (SEC-A03) | Tout refusé, sauf trois classes du JDK, avec des limites de taille | Mesuré : le magasin des mots de passe de la base les désérialise à l'ouverture. Avec `!*` seul, WildFly ne joint plus la base ([scripts](../scripts/README.md#filtre-de-désérialisation)) |
 | JPA (§7.2) | Dépôts Jakarta Data sur Hibernate | Requêtes vérifiées à la compilation ; aucun JDBC écrit à la main |

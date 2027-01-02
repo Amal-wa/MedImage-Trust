@@ -31,8 +31,8 @@ import tn.medimagetrust.embedding.PixelImage;
 public final class StegoService {
     /**
      * Version du format du jeton S. Elle n'est écrite en clair ni dans S ni dans W (W n'a aucun champ libre) : elle
-     * entre seulement dans l'AAD. À la lecture, l'appelant la fournit ; pour l'instant c'est cette constante, à
-     * remplacer par la valeur du registre d'émission à l'intégration (prompt 14, voir {@code docs/watermark.md}).
+     * entre seulement dans l'AAD. L'émission l'inscrit au registre ; à la lecture, l'appelant fournit la valeur du
+     * registre.
      */
     public static final int TOKEN_S_VERSION = CryptoService.TOKEN_FORMAT_VERSION;
     /** Taille de la référence de dossier. */
@@ -123,8 +123,7 @@ public final class StegoService {
      * @param emissionId identifiant d'émission fourni par l'appelant (registre), 16 octets
      * @param issuerId   émetteur de l'émission, fourni par l'appelant
      * @param kid        version de clé du jeton, fournie par l'appelant (lue dans W)
-     * @param version    version du format du jeton, fournie par l'appelant (registre d'émission ;
-     *                   {@link #TOKEN_S_VERSION} en attendant)
+     * @param version    version du format du jeton, fournie par l'appelant (registre d'émission)
      * @throws StegoException pour toute anomalie, sans détail
      */
     public Token extract(PixelImage copy, Partitions partitions, byte[] emissionId, int issuerId, int kid,

@@ -30,7 +30,7 @@ import tn.medimagetrust.fingerprint.TardosCodeGenerator;
  * scénarios que les fantômes (sans attaque, JPEG Q75, redimensionnement à 75 %, et le JPEG à fenêtre fixe, informatif),
  * extraction avec le B_eff du registre.
  *
- * <p>Critères bloquants (prompts 10b et 12), appliqués par {@link #exitCode} :</p>
+ * <p>Critères bloquants, appliqués par {@link #exitCode} :</p>
  * <ol>
  *   <li>{@value #C1}</li>
  *   <li>{@value #C2}</li>

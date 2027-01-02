@@ -8,7 +8,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * KEK en mémoire, pour le développement et les tests : 32 octets aléatoires par kid. Toutes les autres clés en sont
+ * KEK en mémoire, pour les tests : 32 octets aléatoires par kid. Toutes les autres clés en sont
  * dérivées ({@code KeyDerivation}). En production : {@code api.keys.TenantKeyProvider}.
  */
 public final class InMemoryKeyProvider implements KeyProvider {

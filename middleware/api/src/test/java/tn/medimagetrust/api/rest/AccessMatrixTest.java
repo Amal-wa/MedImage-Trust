@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tn.medimagetrust.api.data.AlertQualificationRow;
 import tn.medimagetrust.api.data.ImageRow;
 import tn.medimagetrust.api.data.Page;
 import tn.medimagetrust.api.data.ReceptionRow;
@@ -35,6 +36,7 @@ import tn.medimagetrust.api.emission.ReceptionService;
 import tn.medimagetrust.api.images.ImageService;
 import tn.medimagetrust.api.images.RoniDecision;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
+import tn.medimagetrust.api.journal.AlertStatus;
 import tn.medimagetrust.api.journal.JournalSearch;
 import tn.medimagetrust.api.journal.JournalService;
 import tn.medimagetrust.api.keys.KeyRegistryService;
@@ -98,7 +100,7 @@ class AccessMatrixTest {
     private record Operation(String id, String method, String path, Set<String> roles, boolean reauth,
                              boolean isPublic) {
         String uri() {
-            return "http://localhost" + path.replace("{kid}", "1002").replace("{cle}", "emission_degradee").replaceAll("\\{[^}]+}", "11111111-2222-4333-8444-555555555555");
+            return "http://localhost" + path.replace("{kid}", "1002").replace("/alertes/{id}", "/alertes/41").replace("{cle}", "emission_degradee").replaceAll("\\{[^}]+}", "11111111-2222-4333-8444-555555555555");
         }
     }
 
@@ -135,7 +137,7 @@ class AccessMatrixTest {
         for (Operation o : contract()) {
             contract.put(o.id(), o);
         }
-        assertEquals(38, contract.size(), "opérations du contrat");
+        assertEquals(39, contract.size(), "opérations du contrat");
         assertTrue(contract.keySet().containsAll(HOSTED_BY_IAM));
         contract.keySet().removeAll(HOSTED_BY_IAM);
 
@@ -177,7 +179,7 @@ class AccessMatrixTest {
                 played++;
             }
         }
-        assertEquals(31 * 6, played, "30 opérations du contrat sur api et whoami, 6 rôles");
+        assertEquals(32 * 6, played, "31 opérations du contrat sur api et whoami, 6 rôles");
     }
 
     @Test
@@ -429,8 +431,18 @@ class AccessMatrixTest {
             }
 
             @Override
-            public Alerts alerts(UUID tenant, JournalSearch search) {
+            public Alerts qualifiedAlerts(UUID tenant, JournalSearch search, AlertStatus status) {
                 return new Alerts(List.of(), OptionalLong.empty());
+            }
+
+            @Override
+            public Optional<AlertQualificationRow> qualify(UUID tenant, long alert, AlertStatus status, String comment,
+                                                           String author) {
+                AlertQualificationRow row = new AlertQualificationRow();
+                row.status = status.code();
+                row.author = author;
+                row.qualifiedAt = NOW;
+                return Optional.of(row);
             }
 
             @Override
@@ -513,10 +525,10 @@ class AccessMatrixTest {
         return out;
     }
 
-    /** Réponse d'une opération admise : 201 pour un import ou une nouvelle clé, 202 pour un traitement, sinon 200. */
+    /** Réponse d'une opération admise : 201 pour un import, une nouvelle clé ou une qualification, 202 pour un traitement, sinon 200. */
     private static boolean admitted(Operation o, int status) {
         return status == switch (o.id()) {
-            case "importerImage", "creerCle", "renouvelerCle" -> 201;
+            case "importerImage", "creerCle", "renouvelerCle", "qualifierAlerte" -> 201;
             case "emettreClinique", "exporterRecherche", "verifier", "analyser" -> 202;
             default -> 200;
         };
@@ -535,6 +547,9 @@ class AccessMatrixTest {
                         .header("Repr-Digest", ImageCalls.digest(file));
             } else if (uri.endsWith("/decision-roni")) {
                 request.content("{\"decision\":\"refuser\",\"motif\":\"autre\"}".getBytes(StandardCharsets.UTF_8))
+                        .header("Content-Type", "application/json");
+            } else if (uri.endsWith("/qualification")) {
+                request.content("{\"statut\":\"examinee\"}".getBytes(StandardCharsets.UTF_8))
                         .header("Content-Type", "application/json");
             } else if (uri.endsWith("/revocation")) {
                 request.content("{\"motif\":\"autre\"}".getBytes(StandardCharsets.UTF_8))

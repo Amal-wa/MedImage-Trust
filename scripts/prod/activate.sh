@@ -12,13 +12,13 @@
 #   /opt/medimage/current           lien vers la version active
 #   /opt/medimage/previous          lien vers la version active avant la dernière bascule (retour arrière)
 #
-# 1. vérifie que la version est complète et que le script est lancé depuis cette version ;
+# 1. vérifie que la version est complète, que le script est lancé depuis cette version, et que le magasin de clés d'iam
+#    est présent, lisible et complet (lecture seule). Échec : arrêt, ni migration ni bascule ;
 # 2. base, AVANT la bascule, par l'outil de migration livré avec la version (java du serveur) : validate puis migrate
 #    avec le propriétaire des migrations (/etc/medimage/flyway-<base>.conf), toutes les migrations en attente dans une
 #    transaction, puis info, dans la fenêtre de migration (sudo medimage-db-window open, puis close dans tous les
-#    cas : le propriétaire ne peut se connecter que pendant ce temps) ; puis migration du
-#    magasin de clés d'iam (iam-migrate-keys.sh). Échec : arrêt, rien n'est basculé, la version active reste en
-#    service et la base est inchangée (transaction annulée) ;
+#    cas : le propriétaire ne peut se connecter que pendant ce temps). Échec : arrêt, rien n'est basculé, la version
+#    active reste en service et la base est inchangée (transaction annulée) ;
 # 3. « previous » ← ancienne version active (si elle diffère), « current » ← <sha> (bascule atomique) ;
 # 4. deploy.sh prod de cette version (test de fumée inclus). Échec : la version est marquée FAILED, le script
 #    s'arrête en erreur ; le job lance alors rollback.sh <sha> : retour arrière du CODE seulement, la base garde
@@ -67,7 +67,7 @@ prune() {
 }
 
 # Migrations de la version, avant la bascule, par son outil de migration : validate, migrate, info, dans la fenêtre
-# de migration (constat 62) : le propriétaire des migrations ne peut se connecter et prendre les rôles propriétaires
+# de migration : le propriétaire des migrations ne peut se connecter et prendre les rôles propriétaires
 # que pendant ces trois commandes. Fenêtre refermée dans tous les cas (db_migrate_in_window : fin, piège, minuteur).
 migrate_database() {
     logger -t medimage-activate -p auth.notice -- "migrations de la version ${SHA} : ouverture de la fenêtre" || true
@@ -97,11 +97,10 @@ main() {
     # sinon, arrêt ici, base et version active inchangées.
     api_prepared "${MIT_BASE}/wildfly" \
         || die "serveur non préparé pour api : lancer d'abord ${TARGET}/scripts/prod/prepare-api.sh"
+    check_iam_keys
 
     # Base d'abord : un échec ici arrête tout avant la bascule (version active inchangée, base inchangée).
     migrate_database
-    MIT_IAM_WAR="$iam_war" MIT_IAM_CLI_LIB="${TARGET}/middleware/iam/target/cli-lib" \
-        migrate_iam_keys "${MIT_BASE}/wildfly" prod
 
     old="$(readlink -f "$CURRENT" 2>/dev/null || true)"
     if [[ -n "$old" && "$old" != "$TARGET" ]]; then

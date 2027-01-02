@@ -271,7 +271,7 @@ public final class PostgresSupport implements AutoCloseable {
         return migration;
     }
 
-    /** Tenant par défaut créé par la migration (celui des données de la phase 2). */
+    /** Tenant par défaut créé par la migration (celui des données antérieures au multi-tenant). */
     public java.util.UUID defaultTenant() throws SQLException {
         try (Connection c = admin(); Statement st = c.createStatement();
              java.sql.ResultSet rs = st.executeQuery("SELECT id FROM tenant WHERE legacy_default")) {

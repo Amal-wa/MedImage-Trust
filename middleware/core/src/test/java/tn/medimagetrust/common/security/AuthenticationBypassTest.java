@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Tentatives de contournement de l'authentification (revue de cohérence, ligne 19 ; alerte CodeQL
+ * Tentatives de contournement de l'authentification (alerte CodeQL
  * java/user-controlled-bypass). Chaque tentative doit donner 401 : soit le filtre refuse lui-même, soit il installe un
  * contexte anonyme et une méthode {@code @RolesAllowed} est refusée en 401 (filtre de rôles puis
  * {@link WebApplicationExceptionMapper}). Le filtre ne lit jamais le chemin : aucune forme de chemin ne change sa

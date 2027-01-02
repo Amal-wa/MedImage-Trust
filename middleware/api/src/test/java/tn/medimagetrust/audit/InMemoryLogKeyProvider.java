@@ -7,7 +7,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import tn.medimagetrust.crypto.Ed25519;
 
-/** K_log en mémoire (développement, tests). Rotation : les anciens kid restent vérifiables. */
+/** K_log en mémoire (tests). Rotation : les anciens kid restent vérifiables. */
 public final class InMemoryLogKeyProvider implements LogKeyProvider {
 
     private final Map<Integer, KeyPair> keys = new ConcurrentHashMap<>();

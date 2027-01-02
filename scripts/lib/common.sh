@@ -13,7 +13,7 @@ MIT_BASE="${MIT_BASE:-/opt/medimage}"
 MIT_LOG_DIR="${MIT_BASE}/logs"
 MIT_TLS_DIR="${MIT_BASE}/tls"
 MIT_SITES_DIR="${MIT_BASE}/sites"
-# Secrets et magasin de clés d'iam (prompt 13) : dossier 700, fichiers 600, hors dépôt.
+# Secrets et magasin de clés d'iam : dossier 700, fichiers 600, hors dépôt.
 MIT_IAM_DIR="${MIT_BASE}/iam"
 # Magasin des KEK d'api (dossier 700, fichiers 600) et fichiers DICOM chiffrés (700), hors de releases/ et des sites.
 MIT_API_DIR="${MIT_BASE}/api"
@@ -110,7 +110,7 @@ apply_web_config() {
     rm -rf "$tmpdir"
 }
 
-# Liste des établissements (F-L8) : mêmes règles que la PWA (frontend/src/config/etablissements.ts) : tableau de 1 à
+# Liste des établissements proposés à la connexion : mêmes règles que la PWA (frontend/src/config/etablissements.ts) : tableau de 1 à
 # 500 entrées, id UUID canonique en minuscules et unique, libellé de 1 à 120 caractères sans caractère de contrôle,
 # aucun autre champ. Code de sortie 0 si valide ; sinon le motif sur la sortie standard. Utilisée par deploy.sh et par
 # le job deploy-prod (variable MIT_ETABLISSEMENTS).
@@ -164,7 +164,7 @@ jboss_cli() {
 # --- Démarrage, rechargement et arrêt : seul l'état réel du serveur fait foi ------------------------------------------
 #
 # WildFly ferme sa console en rechargeant ou en s'arrêtant : jboss-cli perd parfois la réponse et sort en erreur alors que
-# l'opération a lieu (constats 241 et 242). Aucun script ne lit donc la réponse d'un rechargement ou d'un arrêt, et aucun
+# l'opération a lieu. Aucun script ne lit donc la réponse d'un rechargement ou d'un arrêt, et aucun
 # n'envoie « :reload » ou « :shutdown » lui-même : tous passent par les fonctions ci-dessous.
 
 # Délai maximal, en secondes, d'un démarrage, d'un rechargement ou d'un arrêt.
@@ -619,8 +619,8 @@ EOF
 # mot de passe du magasin (aléatoire) ; en dev seulement, mots de passe des comptes de base (aléatoires, sans base dans
 # le job CD) ; en prod, aucun : scripts/prod/bootstrap-postgres.sh les tire sur le serveur et les met dans le magasin
 # d'identifiants Elytron des sources de données ; iam.env, lu par bin/standalone.conf ; puis le magasin PKCS#12
-# (première clé Ed25519 active, clé AES du TOTP) s'il n'existe pas (magasin existant : complété ensuite par
-# migrate_iam_keys). Rien de tout cela n'est écrit dans le dépôt.
+# (iam-rotate-key.sh --init : toutes les clés) s'il n'existe pas ; check_iam_keys le contrôle ensuite. Rien de tout cela
+# n'est écrit dans le dépôt.
 prepare_iam() {
     local env="$1" ks="${MIT_IAM_DIR}/iam-keys.p12" name old_umask
     old_umask="$(umask)"
@@ -636,7 +636,7 @@ prepare_iam() {
     printf 'MEDIMAGE_IAM_KEYSTORE_PASSWORD=%s\nexport MEDIMAGE_IAM_KEYSTORE_PASSWORD\n' \
         "$(cat "${MIT_IAM_DIR}/keystore.pass")" > "${MIT_IAM_DIR}/iam.env"
     if [[ ! -f "$ks" ]]; then
-        log "iam : magasin de clés ${ks} (première clé de signature, clé AES du TOTP)"
+        log "iam : magasin de clés ${ks} (première clé de signature, clé symétrique, clé du TOTP, clé HMAC)"
         MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" \
             bash "${MIT_CLI_DIR}/iam-rotate-key.sh" "$ks" --init >&2
     fi
@@ -644,32 +644,24 @@ prepare_iam() {
     umask "$old_umask"
 }
 
-# Migration idempotente du magasin de clés d'iam (iam sans état, wildfly/iam-migrate-keys.sh) pour l'instance $1 et
-# l'environnement $2 : clé symétrique mit-local-… et clé HMAC des compteurs ajoutées si elles manquent, avec un
-# événement d'audit ; magasin complet : rien n'est fait, la base n'est pas contactée. Appelée par activate.sh (avant
-# la bascule), install-wildfly.sh et deploy.sh. Échec (base injoignable, WAR ou bibliothèques absents) : arrêt, magasin
-# inchangé. Compte de base : dev, celui d'iam ; prod, celui de l'outil d'administration (db.admin.user, mot de passe
-# dans db.admin.password-file : les mots de passe d'iam ne sont que dans le magasin Elytron de WildFly).
-migrate_iam_keys() {
-    local home="$1" env="$2" ks="${MIT_IAM_DIR}/iam-keys.p12" version url user password_file
+# Contrôle du magasin de clés d'iam, en lecture seule (aucun fichier écrit, base non contactée) : présent, lisible avec
+# son mot de passe, et complet, soit au moins une clé de signature et une clé symétrique, la clé du TOTP et la clé HMAC
+# des compteurs. Sinon iam répondrait 503 : arrêt. Appelé par activate.sh (avant les migrations et la bascule),
+# install-wildfly.sh et deploy.sh. Seuls des noms de clés sont affichés.
+check_iam_keys() {
+    local ks="${MIT_IAM_DIR}/iam-keys.p12" aliases key missing=()
     [[ -f "$ks" ]] || die "magasin de clés d'iam absent (${ks}) : lancer d'abord install-wildfly.sh"
     [[ -s "${MIT_IAM_DIR}/keystore.pass" ]] || die "mot de passe du magasin de clés d'iam absent"
-    version="$(read_prop "${MIT_CLI_DIR}/versions.properties" POSTGRESQL_JDBC_VERSION)"
-    url="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.url)"
-    if [[ "$env" == "dev" ]]; then
-        user="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.iam.user)"
-        password_file="${MIT_IAM_DIR}/db-iam.pass"
-    else
-        user="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.admin.user)"
-        password_file="$(read_prop "${MIT_CLI_DIR}/${env}.properties" db.admin.password-file)"
-    fi
-    MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" \
-        IAM_JDBC_URL="$url" IAM_DB_USER="$user" IAM_DB_PASSWORD_FILE="$password_file" \
-        PG_JDBC_JAR="${home}/modules/org/postgresql/main/postgresql-${version}.jar" \
-        IAM_WAR="${MIT_IAM_WAR:-${MIT_REPO}/middleware/iam/target/iam-1.0.war}" \
-        IAM_CLI_LIB="${MIT_IAM_CLI_LIB:-${MIT_REPO}/middleware/iam/target/cli-lib}" \
-        bash "${MIT_CLI_DIR}/iam-migrate-keys.sh" "$ks" >&2 \
-        || die "migration du magasin de clés d'iam en échec (magasin inchangé)"
+    aliases="$(MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" \
+        "${JAVA_HOME:+${JAVA_HOME}/bin/}keytool" -list -storetype PKCS12 -keystore "$ks" \
+        -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD 2> /dev/null)" \
+        || die "magasin de clés d'iam illisible (${ks}) : fichier abîmé ou mot de passe faux"
+    # Une ligne par clé : son alias, puis une virgule, quelle que soit la langue.
+    for key in 'mit-sign-[0-9]{10}' 'mit-local-[0-9]{10}' 'mit-totp-aes' 'mit-throttle-hmac'; do
+        grep -Eq "^${key}," <<< "$aliases" || missing+=("${key%%-\[*}")
+    done
+    (( ${#missing[@]} == 0 )) || die "magasin de clés d'iam incomplet (${ks}) : ${missing[*]} absente(s)"
+    log "OK : magasin de clés d'iam complet"
 }
 
 # Prépare le magasin TLS PKCS#12 de l'environnement $1 et son mot de passe (fichier 600, hors dépôt) : install-wildfly.sh,

@@ -102,6 +102,7 @@ public final class AccessMatrix {
             rule(READ, "lireAnalyse", "GET", "/analyses/{traitementId}", RESPONSABLE_SECURITE),
 
             rule(READ, "listerAlertes", "GET", "/alertes", RESPONSABLE_SECURITE),
+            rule(CHECK, "qualifierAlerte", "POST", "/alertes/{id}/qualification", RESPONSABLE_SECURITE),
             rule(READ, "lireJournal", "GET", "/journal", RESPONSABLE_SECURITE),
             rule(CHECK, "verifierChaine", "POST", "/journal/verification", RESPONSABLE_SECURITE),
 

@@ -217,7 +217,7 @@ class TenantIsolationTest {
         cases.put("tenant absent", authorize(null, aliceA, verifier()));
         cases.put("tenant inconnu", authorize(UUID.randomUUID().toString(), aliceA, verifier()));
         cases.put("tenant suspendu (identifiants justes)", authorize(suspended.toString(), carol, verifier()));
-        cases.put("« default » de la phase 2", authorize(Tenant.DEFAULT, aliceA, verifier()));
+        cases.put("« default » d'avant le multi-tenant", authorize(Tenant.DEFAULT, aliceA, verifier()));
         cases.put("tenant plateforme", authorize(TenantIds.PLATFORM.toString(), aliceA, verifier()));
         cases.put("tenant en majuscules", authorize(tenantA.toString().toUpperCase(Locale.ROOT), aliceA, verifier()));
         cases.put("tenant vide", authorize("", aliceA, verifier()));

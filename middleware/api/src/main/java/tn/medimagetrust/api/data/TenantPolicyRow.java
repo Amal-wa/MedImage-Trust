@@ -7,8 +7,9 @@ import jakarta.persistence.Table;
 
 import java.util.UUID;
 
-/** Politique de l'établissement ; aucune ligne : émission dégradée interdite, deuxième personne non exigée, copies
- * non marquées acceptées à la réception. */
+/** Politique de l'établissement. La base crée la ligne à sa déclaration : émission dégradée permise (RM05, V19). Aucune
+ * ligne, établissement non déclaré : émission dégradée interdite, deuxième personne non exigée, copies non marquées
+ * acceptées à la réception. */
 @Entity(name = "TenantPolicy")
 @Table(name = "tenant_policy")
 public class TenantPolicyRow {

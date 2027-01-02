@@ -104,7 +104,7 @@ describe('politique « deuxième personne » de l’établissement', () => {
 })
 
 describe('T-SEC-D08 T-SEC-M04 statut « non marquable » affiché tel quel, sans moyen de le forcer', () => {
-  it('motif affiché ; aucun bouton de décision ni de forçage', async () => {
+  it('RM05 AC09 motif affiché ; aucun bouton de décision ni de forçage', async () => {
     await loginAs('clinicien')
     renderAt(`/images/${IDS.imgNonMarquable}/roni`)
     const notice = await screen.findByTestId('non-marquable')

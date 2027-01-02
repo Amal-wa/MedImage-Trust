@@ -4,11 +4,32 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tn.medimagetrust.common.security.Roles;
 import tn.medimagetrust.common.token.Base64Url;
 import tn.medimagetrust.common.token.JwkSet;
 import tn.medimagetrust.common.token.Paserk;
+import tn.medimagetrust.iam.IamComponents;
+import tn.medimagetrust.iam.mfa.Totp;
+import tn.medimagetrust.iam.mfa.TotpSecretCipher;
+import tn.medimagetrust.iam.oauth.PasetoGrantTokens;
+import tn.medimagetrust.iam.oauth.Pkce;
+import tn.medimagetrust.iam.password.PasswordHasher;
+import tn.medimagetrust.iam.password.PasswordPolicy;
+import tn.medimagetrust.iam.rest.OAuthResource;
+import tn.medimagetrust.iam.store.Account;
+import tn.medimagetrust.iam.store.data.RepositoryThrottleStore;
+import tn.medimagetrust.iam.testsupport.IamFixture;
+import tn.medimagetrust.iam.testsupport.InMemoryThrottleStore;
 import tn.medimagetrust.iam.testsupport.TestSigningKeyProvider;
+import tn.medimagetrust.iam.testsupport.TestSupport;
+import tn.medimagetrust.iam.throttle.ThrottlePolicy;
+import tn.medimagetrust.iam.throttle.ThrottleStore;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.nio.CharBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.PublicKey;
@@ -20,6 +41,8 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -160,6 +183,77 @@ class KeysTest {
                 Map.of(KeyStoreSigningKeyProvider.PATH_PROPERTY, without.toString())::get, env(password)::get, clock);
         assertThrows(IllegalStateException.class, () -> none.currentLocal(T0), "aucune clé symétrique : refus");
         assertEquals(1, none.published(T0).size(), "les clés de signature restent lisibles");
+    }
+
+    @ParameterizedTest(name = "{0} : {3}")
+    @DisplayName("Connexion avec les bons facteurs : 303 si le magasin est complet, 503 s'il manque la clé symétrique "
+            + "ou la clé HMAC")
+    @CsvSource({"complet, true, true, 303", "sans clé symétrique, false, true, 503", "sans clé HMAC, true, false, 503"})
+    void missingKeyAnswers503(String label, boolean local, boolean hmac, int expected, @TempDir Path dir)
+            throws Exception {
+        byte[] r = new byte[24];
+        new SecureRandom().nextBytes(r);
+        String password = Base64Url.encode(r);
+        Map<String, String> env = Map.of("KS_PASS", password);
+        Path ks = dir.resolve("iam-keys.p12");
+        long activation = T0.minus(Duration.ofDays(1)).getEpochSecond();
+        keytool(env, "-genkeypair", "-keyalg", "Ed25519", "-alias", "mit-sign-" + activation, "-dname", "CN=iam-test",
+                "-validity", "30", "-storetype", "PKCS12", "-keystore", ks.toString(), "-storepass:env", "KS_PASS");
+        secretKey(env, ks, "AES", KeyStoreSigningKeyProvider.TOTP_ALIAS);
+        if (local) {
+            secretKey(env, ks, "AES", "mit-local-" + activation);
+        }
+        if (hmac) {
+            secretKey(env, ks, KeyStoreSigningKeyProvider.THROTTLE_ALGORITHM, KeyStoreSigningKeyProvider.THROTTLE_ALIAS);
+        }
+        assertEquals(expected, signIn(ks, password), label);
+    }
+
+    private static void secretKey(Map<String, String> env, Path ks, String algorithm, String alias) throws Exception {
+        keytool(env, "-genseckey", "-keyalg", algorithm, "-keysize", "256", "-alias", alias, "-storetype", "PKCS12",
+                "-keystore", ks.toString(), "-storepass:env", "KS_PASS");
+    }
+
+    /** Statut de {@code POST /oauth/authorize}, bon mot de passe et bon TOTP, pour iam assemblé sur ce magasin. */
+    private static int signIn(Path ks, String password) {
+        IamFixture f = new IamFixture(new PasswordHasher.Params(1024, 1, 1));
+        KeyStoreSigningKeyProvider keys = new KeyStoreSigningKeyProvider(
+                Map.of(KeyStoreSigningKeyProvider.PATH_PROPERTY, ks.toString())::get, env(password)::get, f.clock);
+        IamComponents components = IamComponents.of(IamComponents.assemble(new IamComponents.Dependencies(f.settings,
+                f.store, keyedThrottle(keys), keys,
+                new PasetoGrantTokens(keys, IamFixture.CLIENT_ID, f.clock, f.random), f.revocations, f.revocations,
+                f.hasher, () -> Optional.of(f.audit), f.clock, f.random)));
+        UUID id = UUID.randomUUID();
+        char[] accountPassword = f.randomPassword();
+        byte[] totp = Totp.newSecret(f.random);
+        f.store.createAccount(new Account(f.tenant, id, "medecin-h1",
+                f.hasher.hash(PasswordPolicy.hashInput(CharBuffer.wrap(accountPassword))),
+                new TotpSecretCipher(keys::totpKey, f.random).seal(id, totp), true, null, 0,
+                List.of(Roles.CLINICIEN), "H1", ThrottlePolicy.State.CLEAR));
+        byte[] verifier = new byte[32];
+        f.random.nextBytes(verifier);
+        return new OAuthResource(components, f.clock).authorize(TestSupport.form("response_type", "code",
+                "client_id", IamFixture.CLIENT_ID, "redirect_uri", IamFixture.REDIRECT,
+                "state", "etat-" + UUID.randomUUID(), "code_challenge", Pkce.challengeOf(Base64Url.encode(verifier)),
+                "code_challenge_method", "S256", "tenant", f.tenant.toString(), "username", "medecin-h1",
+                "password", new String(accountPassword), "totp", Totp.code(totp, Totp.step(f.clock.instant()))),
+                TestSupport.connection("198.51.100.20")).getStatus();
+    }
+
+    /** Compteurs en mémoire qui calculent d'abord la clé de ligne de la base : clé HMAC absente, exception. */
+    private static ThrottleStore keyedThrottle(KeyStoreSigningKeyProvider keys) {
+        InMemoryThrottleStore delegate = new InMemoryThrottleStore();
+        return (ThrottleStore) Proxy.newProxyInstance(KeysTest.class.getClassLoader(),
+                new Class<?>[] {ThrottleStore.class}, (proxy, method, args) -> {
+                    if (args != null && args.length > 1 && args[0] instanceof ThrottleStore.Scope scope) {
+                        RepositoryThrottleStore.keyHash(keys.throttleKey(), scope, (String) args[1]);
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     private static Map<String, String> env(String password) {

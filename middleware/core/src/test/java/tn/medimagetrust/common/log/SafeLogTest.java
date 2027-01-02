@@ -138,7 +138,7 @@ class SafeLogTest {
         assertEquals("[corr=none] a {1} {x} {", SafeLog.format("a {1} {x} {", null, "seul"));
     }
 
-    /** Caractères dangereux et leur forme échappée attendue (revue de cohérence, ligne 18). */
+    /** Caractères dangereux et leur forme échappée attendue : ils couperaient ou réordonneraient une ligne du journal. */
     static Stream<Arguments> dangerousCharacters() {
         return Stream.of(
                 Arguments.of(0x000D, "\\r", "CR"),

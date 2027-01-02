@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import tn.medimagetrust.common.audit.AuditEventType;
 
 /**
- * Listes blanches des identifiants d'audit (revue de cohérence, constat 15) : une seule définition par champ, recopiée
+ * Listes blanches des identifiants d'audit : une seule définition par champ, recopiée
  * à l'identique dans core ({@code common.audit.AuditEvent}), dans la chaîne d'api ({@link AuditEvent}) et dans le
  * {@code CHECK} de {@code db/migration/V1__audit_log.sql}. Toute divergence fait échouer ce test. Le package audit ne peut pas
  * dépendre de core (règle ArchUnit 4) : l'égalité est donc prouvée ici, dans les sources de test.

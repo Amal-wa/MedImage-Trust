@@ -62,7 +62,7 @@ class AuditEventTest {
 
     @Test
     void arobaseRefuseeDansActeurEtRessourceEtPonctuationDansCorrelation() {
-        // Listes de core (constat 15) : jamais une adresse comme acteur, corrélation [A-Za-z0-9-] seulement.
+        // Mêmes listes que core : jamais une adresse comme acteur, corrélation [A-Za-z0-9-] seulement.
         assertThrows(IllegalArgumentException.class, () -> withActor("dr.martin@chu.example"));
         assertThrows(IllegalArgumentException.class,
                 () -> new AuditEvent(T, EventType.AUTH_FAILURE, "u", "a@b", Result.FAILURE, "c"));

@@ -101,7 +101,6 @@ up() {
     log "migrations Flyway"
     in_tools migrate
     watch_usage
-    in_wildfly keys
     log "WildFly : démarrage et configuration (configure_wildfly dev)"
     in_wildfly start
     log "comptes de test (CreateAccount)"

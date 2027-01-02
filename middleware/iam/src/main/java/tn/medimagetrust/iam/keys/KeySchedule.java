@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  *       disparaît : un jeton qu'elle a signé est alors refusé (401).</li>
  * </ol>
  *
- * <p>Le dossier v2.6 (§8.2) prévoit une nouvelle clé tous les 30 jours ({@link #ROTATION_PERIOD}).</p>
+ * <p>Le dossier v2.6 (§8.2) prévoit une nouvelle clé tous les 30 jours.</p>
  */
 public final class KeySchedule {
 
@@ -37,8 +37,6 @@ public final class KeySchedule {
     public static final Duration GRACE = AccessTokenVerifier.MAX_LIFETIME.plus(Duration.ofMinutes(5));
     /** Délai entre publication et activation : durée du cache de {@code jwks.json} ({@code max-age=300}). */
     public static final Duration PUBLICATION_LEAD = Duration.ofMinutes(5);
-    /** Période de rotation (dossier v2.6 §8.2). */
-    public static final Duration ROTATION_PERIOD = Duration.ofDays(30);
 
     /** Clé du calendrier. */
     public record Entry(String paserkId, PublicKey publicKey, PrivateKey privateKey, Instant activeFrom) {

@@ -201,12 +201,12 @@ class ApiPostgresTest {
     }
 
     @Test
-    @DisplayName("Politique et habilitation : fausses par défaut, écrites par l'outil, relues par api")
+    @DisplayName("Émission dégradée permise par défaut (RM05), habilitation fausse ; écrites par l'outil, relues par api")
     void policyAndCapability() {
         Site site = site("Site politique");
-        assertTrue(directory(site, r -> r.policy(site.tenant())).isEmpty());
+        assertTrue(directory(site, r -> r.policy(site.tenant())).orElseThrow().degradedEmissionAllowed);
         assertEquals(0, capabilities(site, site.clinician(), "export_recherche"));
-        for (boolean value : new boolean[] {true, false, true}) {
+        for (boolean value : new boolean[] {false, true, false}) {
             admin.inTransaction(site.tenant(), s -> {
                 DirectoryRepository r = new DirectoryRepository_(s);
                 r.savePolicy(site.tenant(), value);

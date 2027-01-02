@@ -11,7 +11,7 @@ async function chooseDest() {
 }
 
 describe('T-SEC-D08 émission clinique : mode dégradé avec avertissement explicite', () => {
-  it('image non marquable : avertissement et confirmation obligatoires', async () => {
+  it('RM05 AC09 F09 image non marquable : avertissement et confirmation obligatoires', async () => {
     await loginAs('clinicien')
     let body: unknown = null
     server.events.on('request:start', async ({ request }) => {

@@ -1,5 +1,5 @@
-# CORS des hôtes api et iam pour la PWA (F-M2). Les filtres et filter-ref sont créés par default-host.cli et
-# add-api.cli (copies des scripts fournis) ; ce script ne fait que remplacer leurs valeurs, sans toucher à ces scripts,
+# CORS des hôtes api et iam pour la PWA : sans lui, le navigateur bloque l'envoi d'une image. Les filtres et filter-ref
+# sont créés par default-host.cli et add-api.cli (copies des scripts fournis) ; ce script ne fait que remplacer leurs valeurs, sans toucher à ces scripts,
 # comme hsts.cli. Idempotent (write-attribute seulement) : appliqué par install-wildfly.sh après add-api.cli, et par
 # deploy.sh à chaque déploiement, pour qu'un serveur déjà installé reçoive aussi ces valeurs.
 #  - Access-Control-Allow-Headers : repr-digest en plus (empreinte SHA-256 de l'upload DICOM, RFC 9530).

@@ -10,7 +10,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
-/** Stockage en mémoire pour le développement et les tests : la chaîne d'un tenant. Thread-safe. */
+/** Stockage en mémoire pour les tests : la chaîne d'un tenant. Thread-safe. */
 public class InMemoryAuditStore implements AuditStore, AuditPurgeStore {
 
     protected final TreeMap<Long, AuditEntry> entries = new TreeMap<>();
