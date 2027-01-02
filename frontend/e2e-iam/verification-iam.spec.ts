@@ -7,8 +7,8 @@ import { bearerFrom, dicomSynthetique, direct, envoyer, importer, post, session 
 import { ETAB_2, account, currentStep, expectSession, sql, submit, totp } from './comptes'
 
 /**
- * Export de recherche, vérification, extraction du lien et analyse d'une fuite contre le vrai serveur (phase 3b). Après
- * reception-iam.spec.ts, dont la copie de 36 millions de pixels sert à la charge. Images fabriquées pendant le test.
+ * Export de recherche, vérification, extraction du lien et analyse d'une fuite contre le vrai serveur (phase 3b). Images
+ * fabriquées pendant le test, celle de 36 millions de pixels comprise : aucune image d'un autre scénario.
  */
 
 const LIGNES = 512
@@ -23,6 +23,7 @@ async function verifier(page: Page, buffer: Buffer): Promise<void> {
 
 test.describe.serial('Recherche, vérification, extraction et analyse contre le vrai serveur', () => {
   let image = ''
+  let grande = ''
   let exportId = ''
   let original: Buffer
   let copie: Buffer
@@ -85,6 +86,24 @@ test.describe.serial('Recherche, vérification, extraction et analyse contre le 
       WHERE i.id = '${image}' AND a.type LIKE 'EXTRACTION%'`)).toBe('EXTRACTION_PERFORMED,EXTRACTION_DENIED')
   })
 
+  test('préparation : image de 36 millions de pixels importée, validée et émise, pour la charge', async ({ page, context }) => {
+    test.setTimeout(120_000)
+    await submit(page, { login: 'e2e-premier', recovery: account('e2e-premier').recoveryCodes[9]! })
+    await expectSession(page)
+    const headers = await session(page, context)
+    const importee = await importer(headers, Buffer.from(dicomSynthetique(6000, 6000).buffer))
+    expect(importee.etat).toBe('roni_proposee')
+    expect((await post(headers, `/images/${importee.id}/decision-roni`, { decision: 'valider', aucunTexteIncruste: true })).status).toBe(200)
+    // Une copie émise est nécessaire : sans elle, l'analyse n'a aucun destinataire à comparer et répond « impossible » sans calcul.
+    const destinataire = (JSON.parse((await direct('GET', '/destinataires?flux=clinique', headers)).body.toString('utf8')) as { id: string }[])[0]!.id
+    const demande = await post(headers, '/emissions', { imageId: importee.id, destinataireId: destinataire, modeDegradeAccepte: false })
+    expect(demande.status).toBe(202)
+    const emission = (JSON.parse(demande.body.toString('utf8')) as { id: string }).id
+    const etat = async () => (JSON.parse((await direct('GET', `/emissions/${emission}`, headers)).body.toString('utf8')) as { etat: string }).etat
+    await expect.poll(etat, { timeout: 60_000, intervals: [1000] }).toBe('emise')
+    grande = importee.id
+  })
+
   test('P4 : vérification et analyse par le responsable sécurité', async ({ page, context }) => {
     test.setTimeout(120_000)
     await submit(page, { login: 'e2e-securite', recovery: account('e2e-securite').recoveryCodes[0]! })
@@ -117,7 +136,6 @@ test.describe.serial('Recherche, vérification, extraction et analyse contre le 
 
     // Charge : trois analyses de 36 millions de pixels ensemble, dans les trois places des envois.
     const headers = await session(page, context, (await (await analyse).allHeaders())['authorization'])
-    const grande = sql(`SELECT id FROM image WHERE pixel_rows = 6000 AND state = 'marquable' LIMIT 1`)
     const debut = performance.now()
     const reponses = await Promise.all(
       Array.from({ length: 3 }, () =>
