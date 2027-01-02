@@ -78,7 +78,7 @@ jobs:
           sha256sum middleware/api/target/api-1.0.war middleware/iam/target/iam-1.0.war \
             middleware/iam/target/cli-lib/*.jar middleware/db/target/db-migrate.jar \
             middleware/db/target/lib/*.jar > middleware/wars.sha256
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           # engines : node >= 24.15 (frontend/package.json, engine-strict=true).
           node-version: '24'
