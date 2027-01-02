@@ -18,6 +18,8 @@ export type ApiErrorKind =
   | 'recipient_limit'
   | 'burned_in_forbidden'
   | 'unmarked_reason_required'
+  | 'unmarked_forbidden'
+  | 'attestation_required'
   | 'login_taken'
   | 'roles_forbidden'
   | 'own_account'
@@ -40,8 +42,10 @@ export const GENERIC_MESSAGES: Record<ApiErrorKind, string> = {
   second_person_required: "Votre établissement demande qu'une autre personne valide cette image.",
   degraded_forbidden: 'Votre établissement interdit l’émission de copies non marquées.',
   recipient_limit: 'Cette image a déjà le nombre maximal de destinataires.',
-  burned_in_forbidden: 'Votre établissement interdit l’émission d’une image qui contient du texte incrusté.',
-  unmarked_reason_required: 'Un texte est incrusté dans cette image : indiquez la raison de l’émission.',
+  burned_in_forbidden: 'Votre établissement n’autorise pas la copie non marquée de cette image : elle peut montrer du texte ou une zone utile masquée.',
+  unmarked_reason_required: 'Indiquez la raison de l’émission de cette copie non marquée.',
+  unmarked_forbidden: 'Aucune copie non marquée n’est possible pour cette image. Importez-la de nouveau.',
+  attestation_required: 'Regardez l’aperçu et attestez qu’aucun texte n’y est visible.',
   login_taken: 'Cet identifiant est déjà pris dans votre établissement.',
   roles_forbidden: 'Un administrateur ne peut avoir aucun autre rôle.',
   own_account: 'Vous ne pouvez pas modifier votre propre compte.',
@@ -102,6 +106,8 @@ const KIND_BY_TYPE: Record<string, { status: number; kind: ApiErrorKind }> = {
   'urn:medimage:problem:recipient-limit': { status: 409, kind: 'recipient_limit' },
   'urn:medimage:problem:burned-in-forbidden': { status: 409, kind: 'burned_in_forbidden' },
   'urn:medimage:problem:unmarked-reason-required': { status: 409, kind: 'unmarked_reason_required' },
+  'urn:medimage:problem:unmarked-copy-forbidden': { status: 409, kind: 'unmarked_forbidden' },
+  'urn:medimage:problem:attestation-required': { status: 409, kind: 'attestation_required' },
   'urn:medimage:problem:rate-limited': { status: 429, kind: 'rate_limited' },
   'urn:medimage:problem:import-quota-exceeded': { status: 429, kind: 'import_quota' },
   'urn:medimage:problem:login-taken': { status: 409, kind: 'login_taken' },

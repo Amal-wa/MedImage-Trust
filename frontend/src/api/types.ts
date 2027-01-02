@@ -16,6 +16,7 @@ export type MotifNonMarquable =
   | 'roi_insuffisante'
   | 'roni_refusee'
   | 'controle_copie_echec'
+  | 'marquage_impossible'
 
 export interface Image {
   id: string
@@ -82,7 +83,7 @@ export type MotifEmission =
   | 'refusee_par_destinataire'
   | 'texte_incruste_interdit'
 
-/** Raison d'une émission sans marque d'une image à texte incrusté. */
+/** Raison d'une émission sans marque soumise au réglage de l'établissement. */
 export type MotifNonMarquee = 'urgence' | 'avis_diagnostique' | 'continuite_soins'
 
 export interface Emission {

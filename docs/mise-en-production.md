@@ -522,7 +522,7 @@ sudo -u postgres psql -d medimage -Atc "SELECT tenant_id, id FROM account WHERE 
 | 2 | serveur, deploy | `prepare-api.sh` : magasin des KEK, répertoire de données, tas mémoire, HTTP/2 désactivé, filtre de désérialisation | `activate.sh` s'arrête avant la migration |
 | 3 | poste | déploiement (étape 2) : V7 à V17, puis bascule | V11 refuse un compte qui cumule `administrateur` et un autre rôle : base inchangée. Sans V12 et V13, les nouveaux WAR refusent tout jeton (échec fermé) |
 | 4 | serveur, deploy | `api-admin.sh` : `platform-key-new` une fois, `issuer` et `key-new` pour chaque établissement, puis un seul `key-export` | sans KEK d'établissement : import et émission refusés en 503 « service non configuré », avec audit et alerte ; sans KEK de plateforme : alerte `ANCHOR_FAILURE` chaque jour ; sans export : alerte `KEY_NOT_EXPORTED` chaque jour |
-| 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires, protocoles, habilitations | aucun destinataire proposé ; copie non marquée, export de recherche et extraction du lien interdits |
+| 5 | serveur, deploy | `api-admin.sh` : politiques, relations d'échange, destinataires, protocoles, habilitations | aucun destinataire proposé ; export de recherche et extraction du lien interdits |
 
 À la bascule qui apporte V13, chaque session déjà ouverte est refusée une fois : son jeton n'a pas de version des rôles. Les
 utilisateurs rechargent la page ou se reconnectent. Prévenir, et choisir une heure creuse.
@@ -594,8 +594,8 @@ bash $a exchange --tenant <émetteur> --to <destinataire> --flow clinique --acti
 bash $a recipient-add --tenant <émetteur> --to <destinataire> --login <identifiant> --flow clinique \
     --label "<libellé pseudonyme>" --institution "<établissement>"
 bash $a second-person --tenant <uuid> --active on   # RONI validée par une autre personne ; désactivé par défaut
-bash $a policy --tenant <uuid> --degraded on        # copie non marquée permise ; interdite par défaut
-bash $a burned-in --tenant <uuid> --active on       # même si du texte est incrusté dans l'image ; interdit par défaut
+bash $a policy --tenant <uuid> --degraded on        # copie non marquée, selon la cause ; permise à la déclaration
+bash $a burned-in --tenant <uuid> --active on       # aussi, avec un motif : annotation, overlay, zone utile trop petite, RONI refusée ; interdit par défaut
 bash $a unmarked-copies --tenant <uuid> --accept off   # chez le destinataire : refuser toute copie non marquée
 ```
 

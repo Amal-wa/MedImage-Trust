@@ -64,6 +64,31 @@ aussi des objets morts, pas encore ramassés : il change d'un passage à l'autre
 
 Partage de la machine avec PostgreSQL et le système : [Mémoire d'une VM de 8 Go](mise-en-production.md#mémoire-dune-vm-de-8-go).
 
+## Essai de marquage à l'import
+
+Temps ajouté à l'analyse par l'[essai de marquage](../middleware/api/docs/images.md#essai-de-marquage). Médianes, sur un poste de
+développement :
+
+| Image | Zone seule | Zone et essai | Temps ajouté |
+|---|---|---|---|
+| corpus, scanner et IRM (25 images, 512 × 512 au plus) | 1 à 2 ms | 1 à 22 ms | 0 à 21 ms, 5 ms le plus souvent |
+| corpus, mammographie (3 000 × 1 500) | 19 ms | 36 ms | 16 ms |
+| fantôme de 36 millions de pixels | 158 ms | 577 ms | 419 ms |
+
+Chaque image du corpus a été essayée 50 fois, avec 50 clés et 50 destinataires différents : toujours la même conclusion. 20 images
+marquables, 3 `capacite_insuffisante`, 3 `marquage_impossible`. Rejouer : `-Dgroups=perf`, `MarkingTrialPerformanceTest`.
+
+**Banc complet**, un passage avant et deux après : import seul de 72 Mo, 1,4 s puis 1,9 et 1,8 s ; pic de l'ancienne génération,
+1 472 Mio puis 1 499 et 1 657 Mio. Ces pics restent dans l'intervalle des cinq passages ci-dessus.
+
+**Pics du banc**, en opérations par minute. Limite : 20 imports et 20 émissions par compte, inchangée. Les scénarios de charge utilisent
+maintenant `e2e-charge` :
+
+| Compte | Imports avant | Imports après | Émissions avant | Émissions après |
+|---|---|---|---|---|
+| `e2e-premier` | 19 | 10 | 7 | 6 |
+| `e2e-charge` | 2 | 13 | 1 | 5 |
+
 ## Désérialisation Java
 
 Classes vues par l'enregistreur de la JVM (`jdk.Deserialization`) :

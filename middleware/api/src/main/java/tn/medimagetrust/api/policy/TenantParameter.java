@@ -13,7 +13,8 @@ public enum TenantParameter {
     SECOND_PERSON("deuxieme_personne", "second_person_required", p -> p.secondPersonRequired,
             "Exiger que la RONI soit validée par une autre personne que celle qui a importé l'image"),
     BURNED_IN("texte_incruste", "burned_in_emission_allowed", p -> p.burnedInEmissionAllowed,
-            "Autoriser, avec un motif, une copie non marquée d'une image à texte incrusté (exige aussi l'émission dégradée)"),
+            "Autoriser, avec un motif à chaque demande, une copie non marquée si l'image porte une annotation ou un overlay, si sa zone utile est "
+                    + "trop petite ou si sa RONI a été refusée (exige aussi l'émission dégradée)"),
     REJECT_UNMARKED("refus_copies_non_marquees", "reject_unmarked_copies", p -> p.rejectUnmarkedCopies,
             "Refuser les copies non marquées envoyées à l'établissement");
 

@@ -44,7 +44,8 @@ dans l'[état d'avancement](etat-avancement.md).
 | Liste d'attributs à retirer pour la recherche (SEC-D06) | Liste d'attributs autorisés ; tout le reste est supprimé | Un attribut inconnu ne sort jamais |
 | Copie identique à l'original, hors pixels marqués (SEC-D07) | En-tête différent : nouvel identifiant, référence à la source, type d'image « dérivé » | Exigé par SEC-M06 ; les pixels hors marques restent identiques |
 | Analyse de la zone après l'import | Analyse pendant l'import | Un seul décodage ; aucune image oubliée après un arrêt |
-| Mode dégradé ouvert (SEC-D08) | Interdit par défaut ; l'établissement l'autorise, le destinataire peut le refuser | Une copie sans marque ne part jamais par défaut ([émission](../middleware/api/docs/emission.md)) |
+| Mode dégradé ouvert (SEC-D08) | Permis si l'image ne peut pas être marquée, avec une attestation « aucun texte visible ». Interdit par défaut pour les autres causes ; l'établissement peut l'autoriser, avec un motif. Le destinataire peut tout refuser | Les soins passent avant la marque, mais une copie qui peut montrer un nom ne part pas par défaut ([émission](../middleware/api/docs/emission.md#règle-par-cause)) |
+| Marquage contrôlé à l'émission seulement | Essai de marquage dès l'import, en plus | La personne sait tout de suite si l'image est marquable ([import](../middleware/api/docs/images.md#essai-de-marquage)) |
 
 ## Serveur et livraison
 

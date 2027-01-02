@@ -1,20 +1,23 @@
 import { useCallback, useId, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router'
-import { apiJson } from '../api/client'
+import { apiJson, apiPath } from '../api/client'
+import { regleCopie } from '../api/copieNonMarquee'
 import { ApiError } from '../api/errors'
 import type { Destinataire, Emission as EmissionT, Image, MotifNonMarquee } from '../api/types'
 import { withRecentAuth } from '../auth/reauth'
 import { ErrorNotice } from '../ui/ErrorNotice'
 import { MOTIF_NON_MARQUABLE, MOTIF_NON_MARQUEE } from '../ui/libelles'
 import { Notice } from '../ui/Notice'
+import { PreviewImage } from '../ui/PreviewImage'
 import { useApi } from '../ui/useApi'
 import { EmissionResult, suivreEmission } from './emissionCommon'
 import { ImageSelect } from './ImageSelect'
 
 /**
  * CU03 : émission clinique. Image non marquable : avertissement explicite et confirmation obligatoire du mode
- * dégradé (RM05, SEC-D08) ; le statut lui-même ne peut pas être modifié. Texte incrusté : une raison, prise dans une
- * liste fermée, est demandée en plus ; le serveur refuse par défaut une telle émission. Action critique : ré-authentification
+ * dégradé (RM05, SEC-D08) ; le statut lui-même ne peut pas être modifié. Selon la cause (`regleCopie`) : attestation « aucun
+ * texte visible » après l'aperçu, ou raison prise dans une liste fermée si l'établissement l'autorise, ou aucune copie. Le
+ * serveur contrôle tout. Action critique : ré-authentification
  * au-delà de 5 min (SEC02).
  */
 export function Emission() {
@@ -24,7 +27,8 @@ export function Emission() {
   const [image, setImage] = useState<Image | null>(null)
   const [destId, setDestId] = useState('')
   const [degradeOk, setDegradeOk] = useState(false)
-  const [texteIncruste, setTexteIncruste] = useState(false)
+  const [aucunTexte, setAucunTexte] = useState(false)
+  const [apercuVu, setApercuVu] = useState('')
   const [raison, setRaison] = useState<MotifNonMarquee | ''>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -33,11 +37,15 @@ export function Emission() {
   const choisir = useCallback((i: Image | null) => {
     setImage(i)
     setDegradeOk(false)
-    setTexteIncruste(i?.motifNonMarquable === 'annotation_incrustee')
+    setAucunTexte(false)
+    setApercuVu('')
     setRaison('')
   }, [])
   const degraded = image?.etat === 'non_marquable'
-  const canSubmit = !!image && !!destId && (!degraded || (degradeOk && (!texteIncruste || !!raison))) && !busy
+  const regle = regleCopie(image?.motifNonMarquable)
+  const apercu = image ? apiPath`/images/${image.id}/apercu` : ''
+  const copieOk = degradeOk && (regle === 'permise' ? aucunTexte : regle === 'reglage' && !!raison)
+  const canSubmit = !!image && !!destId && (!degraded || copieOk) && !busy
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -53,15 +61,14 @@ export function Emission() {
             imageId: image.id,
             destinataireId: destId,
             modeDegradeAccepte: degraded && degradeOk,
-            ...(texteIncruste && raison ? { motifNonMarquee: raison } : {}),
+            ...(degraded && regle === 'reglage' && raison ? { motifNonMarquee: raison } : {}),
+            ...(degraded && regle === 'permise' && aucunTexte ? { attestationAucunTexteVisible: true } : {}),
           },
         }),
       )
       setResult(created)
       setResult(await suivreEmission(created.id))
     } catch (err) {
-      // Texte incrusté vu par la personne qui a refusé la RONI : seul le serveur le sait.
-      if (err instanceof ApiError && err.kind === 'unmarked_reason_required') setTexteIncruste(true)
       setError(err)
     } finally {
       setBusy(false)
@@ -86,7 +93,15 @@ export function Emission() {
               ))}
           </select>
         </div>
-        {degraded && (
+        {degraded && regle === 'interdite' && (
+          <Notice kind="avertissement" title="Image non marquable : aucune copie possible" testId="copie-interdite">
+            <p>
+              Motif : {image.motifNonMarquable ? MOTIF_NON_MARQUABLE[image.motifNonMarquable] : 'non précisé'}.
+            </p>
+            <p>Importez de nouveau l’image : le système refait son analyse et donne une cause à jour.</p>
+          </Notice>
+        )}
+        {degraded && regle !== 'interdite' && (
           <Notice kind="avertissement" title="Image non marquable : émission en mode dégradé" testId="avertissement-degrade">
             <p>
               Motif : {image.motifNonMarquable ? MOTIF_NON_MARQUABLE[image.motifNonMarquable] : 'non précisé'}.
@@ -96,10 +111,11 @@ export function Emission() {
               chiffré, ni code destinataire. Sa provenance ne pourra pas être vérifiée et une fuite ne pourra pas être
               attribuée. L’émission est journalisée et une alerte est levée.
             </p>
-            {texteIncruste && (
+            {regle === 'reglage' && (
               <div className="field">
                 <p>
-                  Du texte est incrusté dans l’image. Il peut contenir l’identité du patient et partira avec la copie.
+                  L’image peut montrer du texte, comme l’identité du patient, et il partirait avec la copie. Cette copie est
+                  refusée, sauf si votre établissement l’autorise. Une raison est alors obligatoire.
                 </p>
                 <label htmlFor={`${id}-raison`}>Raison de l’émission</label>
                 <select
@@ -115,6 +131,26 @@ export function Emission() {
                   ))}
                 </select>
               </div>
+            )}
+            {regle === 'permise' && (
+              <>
+                <PreviewImage
+                  path={apercu}
+                  alt="Aperçu de l’image à examiner avant l’attestation"
+                  onShown={setApercuVu}
+                />
+                <div className="attestation">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={aucunTexte}
+                      disabled={apercuVu !== apercu}
+                      onChange={(e) => setAucunTexte(e.target.checked)}
+                    />{' '}
+                    J’atteste avoir regardé l’aperçu : aucun texte n’y est visible.
+                  </label>
+                </div>
+              </>
             )}
             <label>
               <input type="checkbox" checked={degradeOk} onChange={(e) => setDegradeOk(e.target.checked)} /> Je

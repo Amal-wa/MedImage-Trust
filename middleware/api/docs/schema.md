@@ -3,7 +3,7 @@
 Migrations `V7__api_core.sql`, `V8__api_emission_exchange.sql`, `V9__api_policy_deposit.sql`,
 `V10__api_unmarked_copies_analysis.sql`, `V14__api_admin_keys_audit.sql`, `V15__api_platform_key_orphans_exports.sql`,
 `V16__security_alerts.sql`, `V17__usage_limits.sql`, `V18__alerte_qualification.sql`, `V19__emission_degradee_permise.sql` et
-`V20__operational_alerts.sql`. Tests SQL : `db/test/003` à `012`.
+`V21__copie_non_marquee_par_cause.sql`. Tests SQL : `db/test/003` à `013`.
 Journal d'audit : [`audit-schema.md`](audit-schema.md).
 
 ## Règles communes
@@ -20,7 +20,7 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | Table | Contenu | Écrite par |
 |---|---|---|
 | `tenant_issuer` | numéro d'émetteur de W, libellé | outil |
-| `tenant_policy` | émission dégradée autorisée, texte incrusté autorisé sans marque, copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout. Quotas d'import, bornés ; vides : valeurs par défaut | outil, `tenant_policy_set`, `tenant_quota_set` |
+| `tenant_policy` | émission dégradée autorisée, copie non marquée avec motif autorisée (`burned_in_emission_allowed`), copies non marquées refusées à la réception, deuxième personne exigée pour valider la RONI ; pas de ligne : non partout. Quotas d'import, bornés ; vides : valeurs par défaut | outil, `tenant_policy_set`, `tenant_quota_set` |
 | `kek_key` | kid (unique sur la plateforme), tenant, actif ou retiré ; jamais un octet de clé | outil, `kek_activate` |
 | `signing_key` | registre des clés publiques (W, ancrages), validité, révocation | outil, `kek_activate`, `signing_key_revoke` |
 | `platform_kek` | KEK de la plateforme : kid, clé publique d'ancrage, active ou retirée, date du dernier export ; jamais un octet de clé | outil |
@@ -30,7 +30,7 @@ Journal d'audit : [`audit-schema.md`](audit-schema.md).
 | `recipient`, `protocol`, `capability` | annuaire, protocoles, habilitations | outil |
 | `processing_job` | traitements, avec échéance ; lus par leur demandeur | api |
 | `tenant_exchange` | relations d'échange autorisées ; pas de ligne : aucun dépôt | outil |
-| `emission` | copies émises : destinataire, empreintes, paramètres de marquage, dégradé oui ou non ; ajout seul | api |
+| `emission` | copies émises : destinataire, empreintes, paramètres de marquage, dégradé oui ou non, motif ou attestation d'une copie non marquée ; ajout seul | api |
 | `reception` | copies reçues | `deposit_reception` seulement |
 | `verification_result` | verdict, motif, empreinte du fichier contrôlé ; ajout seul | api |
 | `security_counter` | connexions refusées récentes, par compte et par origine ; clés HMAC, ni adresse ni identifiant | fonctions de V16 |
@@ -91,6 +91,9 @@ la seule voie. Aucun seuil n'est en base : ils viennent d'`AlertPolicy` et d'`Us
 | `usage_take(…)` | compte une requête ; rend l'attente si elle est refusée | `api_app`, `iam_app` |
 | `import_take(…)` | réserve un import dans les quatre quotas, ou aucun | `api_app` |
 | `tenant_quota_set(…)` | change un quota, avec son événement et l'alerte A5 | `api_app` |
+
+V21 ajoute la cause `marquage_impossible` et `unmarked_copy_rule()`, la [règle par cause](emission.md#règle-par-cause) d'une copie non
+marquée. `emission_check_insert()` l'applique, et `deposit_reception()` écrit l'attestation au journal.
 
 V20 ajoute trois règles d'exploitation à `security_alert` et l'alerte A5 à `kek_activate()` et `signing_key_revoke()`, dans la même
 transaction que le changement. Elle ajoute aussi trois fonctions, pour que ces alertes ne comptent rien dans l'application :

@@ -21,9 +21,13 @@ public final class Problems {
     public static final String SECOND_PERSON_REQUIRED = "urn:medimage:problem:second-person-required";
     /** URN : mode dégradé interdit par la politique de l'établissement (409). */
     public static final String DEGRADED_MODE_FORBIDDEN = "urn:medimage:problem:degraded-mode-forbidden";
-    /** URN : copie non marquée d'une image à texte incrusté, interdite par la politique de l'établissement (409). */
+    /** URN : copie non marquée interdite pour cette cause, quel que soit le réglage (409). */
+    public static final String UNMARKED_COPY_FORBIDDEN = "urn:medimage:problem:unmarked-copy-forbidden";
+    /** URN : copie non marquée sans l'attestation « aucun texte visible » (409). */
+    public static final String ATTESTATION_REQUIRED = "urn:medimage:problem:attestation-required";
+    /** URN : copie non marquée soumise au réglage de l'établissement, qui l'interdit (409). */
     public static final String BURNED_IN_FORBIDDEN = "urn:medimage:problem:burned-in-forbidden";
-    /** URN : image à texte incrusté, un motif de la liste est exigé pour une copie non marquée (409). */
+    /** URN : copie non marquée permise par le réglage de l'établissement, mais sans motif de la liste (409). */
     public static final String UNMARKED_REASON_REQUIRED = "urn:medimage:problem:unmarked-reason-required";
     /** URN : nombre maximal de destinataires atteint pour cette image (409). */
     public static final String RECIPIENT_LIMIT = "urn:medimage:problem:recipient-limit";
@@ -45,7 +49,9 @@ public final class Problems {
             Map.entry(SERVICE_NOT_CONFIGURED, "Service non configuré"),
             Map.entry(SECOND_PERSON_REQUIRED, "Validation par une autre personne exigée"),
             Map.entry(DEGRADED_MODE_FORBIDDEN, "Mode dégradé interdit"),
-            Map.entry(BURNED_IN_FORBIDDEN, "Copie non marquée interdite pour une image à texte incrusté"),
+            Map.entry(UNMARKED_COPY_FORBIDDEN, "Copie non marquée impossible pour cette image"),
+            Map.entry(ATTESTATION_REQUIRED, "Attestation exigée pour une copie non marquée"),
+            Map.entry(BURNED_IN_FORBIDDEN, "Copie non marquée interdite par l'établissement pour cette image"),
             Map.entry(UNMARKED_REASON_REQUIRED, "Motif exigé pour une copie non marquée"),
             Map.entry(RECIPIENT_LIMIT, "Nombre maximal de destinataires atteint"),
             Map.entry(RATE_LIMITED, "Trop de requêtes pour ce compte"),

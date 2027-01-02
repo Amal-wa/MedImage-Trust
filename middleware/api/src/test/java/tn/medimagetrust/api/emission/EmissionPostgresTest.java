@@ -108,7 +108,7 @@ class EmissionPostgresTest {
 
     private static String demand(String image, UUID recipient, boolean degraded) {
         return "{\"imageId\":\"" + image + "\",\"destinataireId\":\"" + recipient + "\",\"modeDegradeAccepte\":"
-                + degraded + "}";
+                + degraded + (degraded ? ",\"attestationAucunTexteVisible\":true}" : "}");
     }
 
     /** Image importée et validée. */
@@ -325,7 +325,7 @@ class EmissionPostgresTest {
         String id = emission.getString("id");
         assertEquals("emise_degradee", emission.getString("etat"));
         List<String> trail = platform.trail(clinician.tid());
-        assertEquals(List.of("COPY_ISSUED_DEGRADED EMISSION:" + id + " SUCCESS", "ALERT_RAISED DEGRADED_EMISSION SUCCESS"),
+        assertEquals(List.of("COPY_ISSUED_DEGRADED EMISSION:" + id + ":atteste SUCCESS", "ALERT_RAISED DEGRADED_EMISSION SUCCESS"),
                 trail.subList(trail.size() - 2, trail.size()));
         assertTrue(json(http.as(specialist).get("/reception/" + id)).getBoolean("degradee"), "le destinataire est averti");
         assertEquals(200, http.get("/reception/" + id + "/copie").getStatus());
@@ -354,7 +354,7 @@ class EmissionPostgresTest {
         String id = emission.getString("id");
         assertEquals("emise_degradee", emission.getString("etat"));
         List<String> trail = platform.trail(clinician.tid());
-        assertEquals(List.of("COPY_ISSUED_DEGRADED EMISSION:" + id + " SUCCESS", "ALERT_RAISED DEGRADED_EMISSION SUCCESS"),
+        assertEquals(List.of("COPY_ISSUED_DEGRADED EMISSION:" + id + ":atteste SUCCESS", "ALERT_RAISED DEGRADED_EMISSION SUCCESS"),
                 trail.subList(trail.size() - 2, trail.size()));
 
         assertTrue(json(http.as(specialist).get("/reception/" + id)).getBoolean("degradee"), "le destinataire le voit");
@@ -418,7 +418,7 @@ class EmissionPostgresTest {
     }
 
     @Test
-    @DisplayName("Texte incrusté, réglage par défaut : copie non marquée refusée, même avec motif et mode dégradé permis")
+    @DisplayName("RM05 AC09 : texte incrusté, réglage par défaut : copie non marquée refusée, même avec motif et mode dégradé permis")
     void burnedInRefusedByDefault() throws Exception {
         String forbidden = "urn:medimage:problem:burned-in-forbidden";
         String declared = json(http.as(clinician).post(DicomPipelineSupport.annotationIncrustee(PipelineSupport.normalImage())))

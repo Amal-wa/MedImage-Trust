@@ -8,6 +8,7 @@ import { Notice } from './Notice'
  * Aperçu PNG rendu par le serveur, chargé par fetch authentifié (no-store) et affiché par une URL blob: révoquée au
  * démontage : aucune image dans un cache ni un stockage (SEC04, MT19). Toujours étiqueté « aperçu non diagnostique ».
  * `overlayPath` : masque PNG de la RONI superposé (validation de la RONI, SEC-M02).
+ * `onShown` : l'aperçu de `path` est affiché ; il peut servir de base à une attestation.
  */
 interface Loaded {
   key: string
@@ -22,8 +23,8 @@ async function loadPng(path: string): Promise<string> {
   return createObjectUrl(blob.type ? blob : new Blob([blob], { type: 'image/png' }))
 }
 
-export function PreviewImage(props: { path: string; alt: string; overlayPath?: string; showOverlay?: boolean }) {
-  const { path, alt, overlayPath, showOverlay = true } = props
+export function PreviewImage(props: { path: string; alt: string; overlayPath?: string; showOverlay?: boolean; onShown?: (path: string) => void }) {
+  const { path, alt, overlayPath, showOverlay = true, onShown } = props
   const key = `${path}|${overlayPath ?? ''}`
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   useEffect(() => {
@@ -63,7 +64,7 @@ export function PreviewImage(props: { path: string; alt: string; overlayPath?: s
       {current?.error !== undefined && <ErrorNotice error={current.error} />}
       {current?.image && (
         <div className="preview-stack">
-          <img src={current.image} alt={alt} />
+          <img src={current.image} alt={alt} onLoad={() => onShown?.(path)} />
           {current.overlay && showOverlay && (
             <img className="preview-overlay" src={current.overlay} alt="" aria-hidden="true" data-testid="roni-overlay" />
           )}

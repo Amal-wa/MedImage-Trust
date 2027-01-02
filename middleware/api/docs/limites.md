@@ -34,7 +34,8 @@ Journée en heure universelle (UTC). Quatre quotas ; le premier atteint refuse.
 - L'administrateur change un quota dans l'écran Administration. Chaque changement est au journal et lève l'alerte A5.
 - Un volume ne descend pas sous 80 Mio, la taille du plus gros fichier accepté.
 - Le quota est réservé avec la taille annoncée, **avant la lecture du fichier**. Un fichier refusé ensuite compte aussi : le serveur a
-  fait le travail. Un serveur occupé (503) ne consomme rien.
+  fait le travail. Sans place d'envoi (503), rien n'est consommé ; un import arrêté
+  plus tard, pendant l'[essai de marquage](images.md#essai-de-marquage), l'est.
 
 ## Réponse
 

@@ -18,8 +18,9 @@ Six opérations (`ImageResource`, `ImageService`), rôles clinicien et spéciali
 | Corps exactement de la taille annoncée | 400 |
 | SHA-256 calculé par le serveur égal à `Repr-Digest` | 422, audit |
 | Lecture DICOM stricte (`DicomReader`) | 422, audit |
+| Une place de calcul pour l'analyse, 30 s d'attente et 30 s de calcul au plus | 503, `Retry-After: 15` ; rien n'est importé |
 
-Puis, dans la même requête : analyse de la RONI, chiffrement, événement d'audit, ligne en base. L'original n'est donc pas
+Puis, dans la même requête : analyse de la RONI, [essai de marquage](#essai-de-marquage), chiffrement, événement d'audit, ligne en base. L'original n'est donc pas
 déchiffré une seconde fois et aucune image ne reste en attente après un arrêt. L'état `analyse_en_cours` reste au
 contrat, mais la PWA ne le voit pas en pratique.
 
@@ -38,6 +39,21 @@ contrat, mais la PWA ne le voit pas en pratique.
 | Overlay ou courbe | `non_marquable`, `overlay_present` |
 | Pas assez de blocs | `non_marquable`, `capacite_insuffisante` |
 | Zone utile trop petite | `non_marquable`, `roi_insuffisante` |
+| Zone trouvée, mais essai de marquage en échec | `non_marquable`, `marquage_impossible` |
+
+### Essai de marquage
+
+Sur la zone trouvée, `MarkingTrial` écrit F, S et W dans une copie de travail en mémoire, puis lance le contrôle final d'une vraie
+émission. L'image est proposée à la validation seulement si elle peut porter les trois marques.
+
+- **Rien ne reste** : ni copie, ni clé, ni événement d'émission. F prend les positions de la clé active, celles d'une émission ; le
+  destinataire, S et W sont tirés au hasard. Rien n'est signé.
+- **Mêmes places de calcul** que les émissions et les contrôles de copies : deux à la fois.
+- **Un essai interrompu n'est pas une preuve.** Pas de place, ou délai dépassé : 503, comme une surcharge. L'image n'est ni
+  enregistrée ni déclarée non marquable. Le fichier a été reçu : il compte dans le quota de la journée.
+- L'essai ne remplace pas le contrôle d'une émission : un échec à ce moment-là [annule toujours l'émission](emission.md#traitement).
+
+Durées : [mesures](../../../docs/mesures.md#essai-de-marquage-à-limport).
 
 ## Liste (`GET /api/images`)
 

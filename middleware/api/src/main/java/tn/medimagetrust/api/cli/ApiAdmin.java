@@ -59,8 +59,8 @@ public final class ApiAdmin {
         POLICY("policy", "Autorise (on, par défaut) ou interdit (off) l'émission dégradée.", "--tenant", "--degraded"),
         SECOND_PERSON("second-person", "Exige (on) ou non (off) que la RONI soit validée par une autre personne que celle "
                 + "qui a importé l'image.", "--tenant", "--active"),
-        BURNED_IN("burned-in", "Autorise (on) ou interdit (off) une copie non marquée d'une image à texte incrusté, avec un "
-                + "motif ; exige aussi policy --degraded on.", "--tenant", "--active"),
+        BURNED_IN("burned-in", "Autorise (on) ou interdit (off) une copie non marquée d'une image avec annotation ou "
+                + "overlay, à zone utile trop petite ou à RONI refusée, avec un motif ; exige aussi policy --degraded on.", "--tenant", "--active"),
         UNMARKED_COPIES("unmarked-copies", "Accepte (on, par défaut) ou refuse (off) les copies non marquées envoyées à "
                 + "l'établissement.", "--tenant", "--accept"),
         EXCHANGE("exchange", "Autorise ou retire l'émission de --tenant vers --to ; une copie déjà reçue reste "

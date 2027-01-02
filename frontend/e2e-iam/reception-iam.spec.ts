@@ -48,6 +48,9 @@ test.describe.serial('Émission et réception contre le vrai serveur', () => {
     await page.getByLabel('Image').selectOption(petite.id)
     await expect(page.getByTestId('avertissement-degrade')).toBeVisible()
     await page.getByLabel(/Je confirme l’émission en mode dégradé/).check()
+    await expect(page.getByRole('button', { name: 'Émettre en mode dégradé' })).toBeDisabled()
+    await expect(page.getByAltText(/Aperçu de l’image à examiner/)).toBeVisible()
+    await page.getByLabel(/aucun texte n’y est visible/).check()
     degradee = await emettre(page, 'Émettre en mode dégradé')
     await expect(page.getByTestId('emission-result')).toContainText('mode dégradé', { timeout: 30_000 })
 
@@ -58,8 +61,45 @@ test.describe.serial('Émission et réception contre le vrai serveur', () => {
     }
     // Mode dégradé : événement et alerte dans la chaîne de l'émetteur, écrits avec le dépôt.
     expect(sql(`SELECT count(*) FROM audit_log a JOIN emission e ON e.tenant_id = a.tenant_id WHERE e.id = '${degradee}'
-      AND (a.resource = 'EMISSION:${degradee}' AND a.type = 'COPY_ISSUED_DEGRADED'
+      AND (a.resource = 'EMISSION:${degradee}:atteste' AND a.actor = e.requested_by::text AND a.type = 'COPY_ISSUED_DEGRADED'
         OR a.type = 'ALERT_RAISED' AND a.resource = 'DEGRADED_EMISSION')`)).toBe('2')
+  })
+
+  test('RM05 AC09 F09 : overlay refusé par la PWA et par le serveur ; marquage impossible connu dès l’import, attestation exigée', async ({ page, context }) => {
+    await submit(page, { login: 'e2e-premier', recovery: account('e2e-premier').recoveryCodes[5]! })
+    await expectSession(page)
+    const headers = await session(page, context)
+    const causes: Record<string, string> = {}
+    for (const cas of ['overlay', 'impossible'] as const) {
+      const image = await importer(headers, Buffer.from(dicomSynthetique(512, 512, cas)))
+      expect(image.etat).toBe('non_marquable')
+      causes[cas] = image.id
+    }
+    const cause = (id: string) => sql(`SELECT not_markable_reason FROM image WHERE id = '${id}'`)
+    expect([cause(causes.overlay!), cause(causes.impossible!)]).toEqual(['overlay_present', 'marquage_impossible'])
+
+    await nav(page, 'Émission clinique')
+    await page.getByLabel('Destinataire (spécialiste)').selectOption({ label: 'Specialiste E2E — Hopital E2E 2' })
+    await page.getByLabel('Image').selectOption(causes.overlay!)
+    await page.getByLabel(/Je confirme l’émission en mode dégradé/).check()
+    await expect(page.getByLabel(/aucun texte n’y est visible/)).toHaveCount(0)
+    await page.getByLabel('Raison de l’émission').selectOption('urgence')
+    await page.getByRole('button', { name: 'Émettre en mode dégradé' }).click()
+    await expect(page.getByText(/n’autorise pas la copie non marquée de cette image/)).toBeVisible()
+
+    // Sans la PWA : l'attestation ne change rien pour l'overlay, et son absence arrête l'autre image.
+    const destinataireId = sql(`SELECT recipient_id FROM emission WHERE id = '${degradee}'`)
+    const demande = (imageId: string, plus: object) =>
+      post(headers, '/emissions', { imageId, destinataireId, modeDegradeAccepte: true, ...plus })
+    const refus = [
+      await demande(causes.overlay!, { attestationAucunTexteVisible: true }),
+      await demande(causes.impossible!, {}),
+    ]
+    expect(refus.map((r) => [r.status, (JSON.parse(r.body.toString('utf8')) as { type: string }).type])).toEqual([
+      [409, 'urn:medimage:problem:burned-in-forbidden'],
+      [409, 'urn:medimage:problem:attestation-required'],
+    ])
+    expect(sql(`SELECT count(*) FROM emission WHERE image_id IN ('${causes.overlay}', '${causes.impossible}')`)).toBe('0')
   })
 
   test('PWA : le destinataire voit, ouvre et télécharge ses copies ; jamais l’original', async ({ page }) => {
@@ -125,7 +165,7 @@ test.describe.serial('Émission et réception contre le vrai serveur', () => {
 
   test('SEC08 : quatre émissions de 36 millions de pixels, trois envois et deux aperçus ensemble → chaque émission finit, serveur debout', async ({ page, context }) => {
     test.setTimeout(240_000)
-    await submit(page, { login: 'e2e-premier', recovery: account('e2e-premier').recoveryCodes[5]! })
+    await submit(page, { login: 'e2e-charge', recovery: account('e2e-charge').recoveryCodes[0]! })
     await expectSession(page)
     const headers = await session(page, context)
     const file = Buffer.from(dicomSynthetique(6000, 6000).buffer)

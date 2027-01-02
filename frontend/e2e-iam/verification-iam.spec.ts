@@ -88,7 +88,7 @@ test.describe.serial('Recherche, vérification, extraction et analyse contre le 
 
   test('préparation : image de 36 millions de pixels importée, validée et émise, pour la charge', async ({ page, context }) => {
     test.setTimeout(120_000)
-    // Compte réservé à la charge : e2e-premier a déjà fait 19 des 20 opérations d'import permises par minute.
+    // Compte réservé aux scénarios de charge : ses opérations ne prennent pas la limite par minute de e2e-premier.
     await submit(page, { login: 'e2e-charge', totp: totp(account('e2e-charge').totpSecret, currentStep()) })
     await expectSession(page)
     const headers = await session(page, context)

@@ -52,18 +52,17 @@ tenant_of() {
         | sed -n 's/^Compte créé dans le tenant \([0-9a-f-]\{36\}\)\..*/\1/p'
 }
 
-# Pics d'usage du banc : plus grand nombre de requêtes d'un compte dans une fenêtre, par famille, hors du compte qui éprouve les
+# Pics d'usage du banc : plus grand nombre de requêtes dans une fenêtre, par compte et par famille, hors du compte qui éprouve les
 # limites (e2e-generique). Déclencheur du banc seulement, dans son propre schéma.
 watch_usage() {
     compose exec -T db psql -X -q -v ON_ERROR_STOP=1 -U postgres -d medimage << 'SQL'
 CREATE SCHEMA banc;
-CREATE TABLE banc.pic (family TEXT PRIMARY KEY, used INTEGER NOT NULL, refused INTEGER NOT NULL);
+CREATE TABLE banc.pic (login TEXT, family TEXT, used INTEGER NOT NULL, refused INTEGER NOT NULL, PRIMARY KEY (login, family));
 CREATE FUNCTION banc.releve() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.account a WHERE a.id = NEW.subject AND a.login = 'e2e-generique') THEN
-    INSERT INTO banc.pic AS p VALUES (NEW.family, NEW.used, NEW.refused)
-      ON CONFLICT (family) DO UPDATE SET used = greatest(p.used, NEW.used), refused = greatest(p.refused, NEW.refused);
-  END IF;
+  INSERT INTO banc.pic AS p SELECT a.login, NEW.family, NEW.used, NEW.refused FROM public.account a
+     WHERE a.id = NEW.subject AND a.login <> 'e2e-generique'
+    ON CONFLICT (login, family) DO UPDATE SET used = greatest(p.used, NEW.used), refused = greatest(p.refused, NEW.refused);
   RETURN NULL;
 END $$;
 CREATE TRIGGER releve AFTER UPDATE ON public.usage_counter FOR EACH ROW EXECUTE FUNCTION banc.releve();
@@ -74,10 +73,10 @@ SQL
 check_usage() {
     local peaks
     peaks="$(compose exec -T db psql -X -At -F ' ' -U postgres -d medimage \
-        -c "SELECT family, used, refused FROM banc.pic ORDER BY family" | tr -d '\r')"
+        -c "SELECT login, family, used, refused FROM banc.pic ORDER BY login, family" | tr -d '\r')"
     [[ -n "$peaks" ]] || die "aucun pic d'usage relevé"
-    log "pics d'usage par compte et par minute : $(awk '{printf "%s%s %s", sep, $1, $2; sep = ", "}' <<<"$peaks")"
-    ! awk '$3 > 0 {found = 1} END {exit !found}' <<<"$peaks" || die "un usage ordinaire a rencontré une limite : ${peaks}"
+    log "pics d'usage par compte et par minute : $(awk '{printf "%s%s %s %s", sep, $1, $2, $3; sep = ", "}' <<<"$peaks")"
+    ! awk '$4 > 0 {found = 1} END {exit !found}' <<<"$peaks" || die "un usage ordinaire a rencontré une limite : ${peaks}"
 }
 
 up() {

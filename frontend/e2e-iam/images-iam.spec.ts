@@ -57,7 +57,8 @@ test.describe.serial('Import et RONI contre le vrai serveur', () => {
 
   test('SEC08 : cinq envois simultanés de 36 millions de pixels et quatre rendus → 201 ou 503, serveur debout', async ({ page, context }) => {
     test.setTimeout(180_000)
-    await submit(page, { login: 'e2e-premier', recovery: account('e2e-premier').recoveryCodes[3]! })
+    // Compte des scénarios de charge, première connexion : TOTP.
+    await submit(page, { login: 'e2e-charge', totp: totp(account('e2e-charge').totpSecret, currentStep()) })
     await expectSession(page)
     const token = await bearer(page)
     const cookies = await context.cookies('https://api.medimage.localhost')
@@ -69,6 +70,8 @@ test.describe.serial('Import et RONI contre le vrai serveur', () => {
     const first = await send()
     expect(first.status).toBe(201)
     const id = (JSON.parse(first.body.toString('utf8')) as { id: string }).id
+    const compte = () => sql("SELECT coalesce(sum(errors), 0) FROM server_error_minute WHERE application = 'api'")
+    const avant = Number(compte())
     const [sent, views] = await Promise.all([
       Promise.all(Array.from({ length: 5 }, send)),
       Promise.all(['apercu', 'roni-masque', 'apercu', 'roni-masque'].map((v) => direct('GET', `/images/${id}/${v}`, headers))),
@@ -84,5 +87,8 @@ test.describe.serial('Import et RONI contre le vrai serveur', () => {
     }
     expect(views.filter((r) => r.status === 200).length).toBeGreaterThanOrEqual(2)
     expect((await direct('GET', '/images', headers)).status).toBe(200)
+    // SEC-R04 : chaque 503 est compté en base, par une tâche du serveur, après la réponse.
+    const occupes = [...sent, ...views].filter((r) => r.status === 503).length
+    await expect.poll(() => Number(compte()), { timeout: 10_000 }).toBe(avant + occupes)
   })
 })

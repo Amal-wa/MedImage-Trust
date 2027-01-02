@@ -146,7 +146,8 @@ public class ImageResource {
         ImageRow row;
         try {
             row = upload.receive(queue, () -> images.requireConfigured(who), file -> {
-                // Une fois la place obtenue : un serveur occupé (503) ne consomme pas le quota.
+                // Une fois la place obtenue : un envoi refusé faute de place ne consomme pas le quota. Un import arrêté ensuite
+                // pendant l'essai de marquage l'a consommé, comme un fichier refusé.
                 quota.take(who, upload.size()).ifPresent(wait -> {
                     throw new QuotaReachedException(wait);
                 });
