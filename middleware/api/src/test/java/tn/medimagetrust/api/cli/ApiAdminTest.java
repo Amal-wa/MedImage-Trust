@@ -31,6 +31,7 @@ class ApiAdminTest {
         assertEquals(List.of(), problems("issuer", "--tenant", TENANT, "--label", "Établissement 1"));
         assertEquals(List.of(), problems("key-export", "--file", "x.kek"));
         assertEquals(List.of(), problems("journal-verify"));
+        assertEquals(List.of(), problems("restore-tested"));
         assertEquals(List.of(), problems("second-person", "--tenant", TENANT, "--active", "on"));
         assertEquals(List.of(), problems("burned-in", "--tenant", TENANT, "--active", "on"));
         assertEquals(List.of(), problems("unmarked-copies", "--tenant", TENANT, "--accept", "off"));

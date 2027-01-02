@@ -23,6 +23,7 @@ import tn.medimagetrust.api.data.TenantIssuerRow;
 import tn.medimagetrust.api.data.TenantPolicyRow;
 import tn.medimagetrust.api.emission.EmissionRefusedException.Reason;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
+import tn.medimagetrust.api.jobs.ProcessingTimeoutException;
 import tn.medimagetrust.api.keys.DepositKeyProvider;
 import tn.medimagetrust.api.keys.KekStore;
 import tn.medimagetrust.api.keys.ServiceNotConfiguredException;
@@ -78,7 +79,7 @@ import java.util.stream.Collectors;
  * incrusté », image marquable : jamais de copie non marquée. En-tête nettoyé et contrôlé (SEC-D06).</p>
  *
  * <p><b>Délai.</b> Après {@link #TIME_LIMIT}, un traitement est annulé pour le demandeur, et la base refuse de l'enregistrer :
- * une émission dite annulée ne peut pas aboutir ensuite.</p>
+ * une émission dite annulée ne peut pas aboutir ensuite. Le calcul seul est arrêté après {@link ProcessingQueue#TIME_LIMIT}.</p>
  */
 @ApplicationScoped
 public class EmissionService {
@@ -421,6 +422,8 @@ public class EmissionService {
             return;
         } catch (CancelledException e) {
             cancel(o, e.reason);
+        } catch (ProcessingTimeoutException e) {
+            cancel(o, "delai_depasse");
         } catch (RefusedByRecipientException e) {
             refusedByRecipient(o);
         } catch (StoredDicom.AlteredException e) {
@@ -478,6 +481,7 @@ public class EmissionService {
             UUID deposited = files.store(theirs, to.kid(), shelf(own, kid, written).read(copy.file()));
             written.add(deposited);
             EmissionRow row = row(o, found.plan(), copy, mine, kid);
+            ProcessingQueue.checkpoint(); // après, l'émission est enregistrée : elle n'est plus interrompue
             in(o.tenant(), s -> {
                 EmissionRepository emissions = new EmissionRepository_(s);
                 emissions.insert(row);
@@ -488,7 +492,7 @@ public class EmissionService {
                 return null;
             });
             keep = true;
-        } catch (CancelledException | CopyMaker.ControlException e) {
+        } catch (CancelledException | CopyMaker.ControlException | ProcessingTimeoutException e) {
             throw e;
         } catch (RuntimeException e) {
             // Réponse perdue pendant la validation : le registre dit si l'émission existe. Registre illisible : les deux

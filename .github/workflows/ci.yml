@@ -530,10 +530,20 @@ jobs:
       - name: Chromium de Playwright
         working-directory: frontend
         run: npx playwright install --with-deps chromium
+      - name: 'Diagnostic : ce qui écoute sur le port 443 avant le banc'
+        run: |
+          sudo ss -ltnp 'sport = :443' || true
+          docker ps -a || true
       - name: Banc, scénarios Playwright contre le vrai iam, arrêt (volumes et secrets supprimés)
         env:
           CI: 'true'
         run: bash scripts/ci/e2e-iam/run.sh all
+      - name: 'Diagnostic : état du runner après échec du banc'
+        if: failure()
+        run: |
+          sudo ss -ltnp || true
+          docker ps -a || true
+          docker network ls || true
       - name: Résultats pour le contrôle de traçabilité (noms et résultats seulement)
         if: always()
         run: python3 scripts/ci/traceability.py collect --kind playwright --out "$RUNNER_TEMP/tracabilite/iam.tsv" frontend/test-results-junit/playwright-iam.xml

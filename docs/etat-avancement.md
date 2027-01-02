@@ -24,7 +24,7 @@ sonde de disponibilité et des copies hors du serveur.
 
 | Exigence | État | Preuve, ou ce qui manque |
 |---|---|---|
-| SEC01 Identité de chaque acteur | Partiel | `AccountResourceTest`, `AuditAdaptersTest`. Les tâches du serveur partagent l'acteur `system` |
+| SEC01 Identité de chaque acteur | À prouver | `AccountResourceTest`, `AuditAdaptersTest`, `AttributionPostgresTest` |
 | SEC02 Connexion à deux facteurs | Contredit | `EndToEndTest`, `TotpTest`, `ThrottleTest`, `AttemptLimitTest`, banc |
 | SEC03 Droits vérifiés à chaque appel | À prouver | `AccessMatrixTest`, `TenantIsolationTest`, banc |
 | SEC04 Chiffrement des échanges et du stockage | À prouver | `EncryptedFileStoreTest`, test de fumée de `deploy.sh`, `service-worker.spec.ts` |
@@ -33,7 +33,7 @@ sonde de disponibilité et des copies hors du serveur.
 | SEC07 Journal et alertes | Fait | `SignInAlertsPostgresTest`, `ActivityAlertsPostgresTest`, `AlertEngineTest`, `SafeLogTest`, `OversightPostgresTest`, banc. Aucun envoi hors de l'application |
 | SEC08 Limites de charge | Partiel | `UsageLimitsPostgresTest`, `ProcessingQueueTest`, `ImageResourceTest`, banc. Pas de preuve de travail (ALTCHA) |
 | SEC09 Journal chaîné et ancré | Fait | `OversightPostgresTest`, tests SQL `001` et `002`. Copie des ancrages hors du serveur à régler |
-| SEC10 Séparation des rôles | Partiel | `AccountResourceTest`, test SQL `004` d'iam |
+| SEC10 Séparation des rôles | À prouver | `AccountResourceTest`, `AccessMatrixTest`, `AdministratorAttemptPostgresTest`, test SQL `004` d'iam |
 
 ## Marques et images
 
@@ -70,7 +70,7 @@ sonde de disponibilité et des copies hors du serveur.
 | SEC-K02 Nonces uniques | Fait | `TokenSTest` |
 | SEC-K03 Formats fixes et étiquetés | Fait | `WatermarkSignedMessageTest`, `KeyHierarchyTest` |
 | SEC-K04 Secrets protégés | Partiel | `KekStoreTest`, `MaskedStorePasswordTest`. Stockage des mots de passe de certains magasins à renforcer |
-| SEC-K05 Registre des clés publiques | Partiel | `OversightPostgresTest.revocation`, `keys.test.tsx`, banc |
+| SEC-K05 Registre des clés publiques | À prouver | `OversightPostgresTest.revocation`, `ApiAdminPostgresTest.keyRotation`, `keys.test.tsx`, test SQL `012`, banc |
 | SEC-K06 Vecteurs officiels en CI | Fait | job `build` |
 | SEC-C01 Contrôles de la chaîne de livraison | À prouver | [contrôles requis](ci-cd.md#contrôles-requis) |
 
@@ -81,7 +81,7 @@ sonde de disponibilité et des copies hors du serveur.
 | SEC-R01 Disponibilité mesurée | Absent | Messages d'indisponibilité (`errors.test.tsx`). Aucune sonde régulière |
 | SEC-R02 Temps de réponse | À prouver | `LoadBench` ne joue que `/health` et `/whoami` sans jeton. Restent les requêtes connectées, et les traitements par classe de taille |
 | SEC-R03 Sauvegarde et restauration | Partiel | Sauvegarde quotidienne, export et restauration des clés (`exportAndRestore`). Copie hors du serveur et mesure de la restauration à faire |
-| SEC-R04 Alertes d'exploitation | Partiel | Vérification du journal trop ancienne (`VERIFICATION_STALE`). Ni taux de rejets, ni taux d'erreurs, ni file saturée, ni essai de restauration ancien |
+| SEC-R04 Alertes d'exploitation | À prouver | `OperationsWatchPostgresTest`, `ServerErrorsTest`, `OversightPostgresTest.restoreTestAge`, test SQL `012`. Erreurs comptées en nombre, pas en part ([écart](ecarts-specification.md#serveur-et-livraison)) |
 | SEC-A01 Console fermée | À prouver | Console sur `127.0.0.1`. Analyse des ports depuis l'extérieur à faire |
 | SEC-A02 Services durcis | Partiel | WildFly : service dédié et durci. PostgreSQL : à compléter |
 | SEC-A03 Aucune désérialisation Java | Fait | `scripts/ci/checks-test.sh`, `scripts/ci/update-wildfly-test.sh`, test de fumée, banc. Trois classes du JDK permises ([écart](ecarts-specification.md#serveur-et-livraison)) |
@@ -100,6 +100,6 @@ Liste non exhaustive :
 1. **Copies hors du serveur** : base, fichiers chiffrés, ancrages. L'export des clés reste à faire à la main.
 2. **Conservation** : ni suppression ni durée pour les images. La purge du journal existe dans le code, mais elle n'est pas activée : la durée reste à
    décider avec la confidentialité.
-3. **Exploitation** : sonde de disponibilité, alertes de R04, exercice de restauration mesuré.
+3. **Exploitation** : sonde de disponibilité, exercice de restauration mesuré.
 4. **Connexion servie par iam** : aujourd'hui, la PWA saisit le mot de passe puis l'envoie à iam.
 5. **Reprise** : une émission en cours lors d'un arrêt du serveur est à redemander.

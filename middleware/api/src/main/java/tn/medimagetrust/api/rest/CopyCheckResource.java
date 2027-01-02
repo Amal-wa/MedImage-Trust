@@ -4,6 +4,7 @@ import java.io.InputStream;
 import java.time.Clock;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.UUID;
 
 import jakarta.annotation.security.RolesAllowed;
@@ -30,6 +31,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
 import tn.medimagetrust.api.checks.CopyCheckService;
 import tn.medimagetrust.api.jobs.ProcessingQueue;
+import tn.medimagetrust.api.jobs.ProcessingTimeoutException;
 import tn.medimagetrust.common.audit.AuditEventType;
 import tn.medimagetrust.common.audit.AuditSink;
 import tn.medimagetrust.common.security.MedImagePrincipal;
@@ -86,7 +88,7 @@ public class CopyCheckResource {
         MedImagePrincipal who = Requests.principal(sc);
         CopyCheckService.Verification v = Upload.of(reprDigest, length, body, clock).receive(queue, () -> { }, b -> {
             Upload.File file = b.read(() -> checks.refused(who, AuditEventType.VERIFICATION));
-            return queue.check(() -> checks.verify(who, file.bytes(), file.sha256(), sink(who)));
+            return check(who, AuditEventType.VERIFICATION, () -> checks.verify(who, file.bytes(), file.sha256(), sink(who)));
         });
         return Response.accepted(json(v)).header(HttpHeaders.LOCATION, "/api/verifications/" + v.id()).build();
     }
@@ -115,7 +117,7 @@ public class CopyCheckResource {
             }
         }, b -> {
             Upload.File file = b.read(() -> checks.refused(who, AuditEventType.EXTRACTION));
-            UUID reference = queue.check(() -> {
+            UUID reference = check(who, AuditEventType.EXTRACTION, () -> {
                 try {
                     return checks.extract(who, file.bytes(), sink(who)).orElseThrow(NotFoundException::new);
                 } catch (DicomRejectedException e) {
@@ -143,9 +145,9 @@ public class CopyCheckResource {
         }
         UUID image = Requests.id(imageId);
         CopyCheckService.Analysis a = Upload.of(reprDigest, length, body, clock).receive(queue, () -> { }, b -> {
-            CopyCheckService.Origin origin = queue.check(() -> checks.origin(who, image)).orElseThrow(NotFoundException::new);
+            CopyCheckService.Origin origin = check(who, AuditEventType.ANALYSIS, () -> checks.origin(who, image)).orElseThrow(NotFoundException::new);
             Upload.File file = b.read(() -> checks.refused(who, AuditEventType.ANALYSIS));
-            return queue.check(() -> {
+            return check(who, AuditEventType.ANALYSIS, () -> {
                 try {
                     return checks.analyze(who, origin, file.bytes(), file.sha256(), sink(who));
                 } catch (DicomRejectedException e) {
@@ -185,6 +187,16 @@ public class CopyCheckResource {
             out.add("seuil", a.threshold());
         }
         return out.add("accuses", accused).add("sha256", HexFormat.of().formatHex(a.sha256())).build().toString();
+    }
+
+    /** Calcul dans une place réservée ; arrêté par son délai, il est inscrit au journal avant le 503. */
+    private <T> T check(MedImagePrincipal who, AuditEventType type, Supplier<T> work) {
+        try {
+            return queue.check(work);
+        } catch (ProcessingTimeoutException e) {
+            checks.timedOut(who, type);
+            throw e;
+        }
     }
 
     private DicomAuditAdapter sink(MedImagePrincipal who) {

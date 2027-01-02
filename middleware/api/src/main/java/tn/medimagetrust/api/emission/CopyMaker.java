@@ -1,6 +1,7 @@
 package tn.medimagetrust.api.emission;
 
 import tn.medimagetrust.api.data.ImageRow;
+import tn.medimagetrust.api.jobs.ProcessingQueue;
 import tn.medimagetrust.api.storage.EncryptedFileStore;
 import tn.medimagetrust.api.storage.StoredDicom;
 import tn.medimagetrust.crypto.CryptoService;
@@ -115,6 +116,7 @@ final class CopyMaker {
 
     private static Draft mark(DicomImage original, ImageRow row, CryptoService crypto, PublicKeyStatusRegistry registry,
                               int issuer, UUID emission, UUID recipient, Instant issuedAt, Recipe recipe, Shelf shelf) {
+        ProcessingQueue.checkpoint();
         int kid = crypto.activeKid();
         byte[] eid = bytes(emission);
         EmbeddingSession session = EmbeddingSession.open(original.image());
@@ -137,6 +139,7 @@ final class CopyMaker {
                 recipe.flow(), session.roiDigest(), mask, session.sDigest(), f.fCommit());
         session.writeW(proof);
         EmbeddingResult result = session.finish();
+        ProcessingQueue.checkpoint();
 
         String[] uid = new String[1];
         EncryptedFileStore.Stored file = shelf.write(out -> uid[0] = recipe.pseudonyms() == null
@@ -158,6 +161,7 @@ final class CopyMaker {
     }
 
     private static Draft rewrite(DicomImage original, Shelf shelf) {
+        ProcessingQueue.checkpoint();
         String[] uid = new String[1];
         EncryptedFileStore.Stored file = shelf.write(out -> uid[0] = new DicomWriter().writeUnmarkedCopy(original, out));
         return new Draft(file, uid[0], original.sopInstanceUid(), null, pixels(original.image()));
@@ -165,6 +169,7 @@ final class CopyMaker {
 
     /** Relit le fichier écrit, tel qu'il est sur le disque. */
     private static DicomImage reread(Draft draft, Shelf shelf) {
+        ProcessingQueue.checkpoint();
         DicomImage read;
         try {
             read = StoredDicom.parse(shelf.read(draft.file()));

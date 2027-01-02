@@ -61,8 +61,14 @@ import java.util.function.Function;
 @ApplicationScoped
 public class JournalService {
 
-    /** Acteur des tâches de la plateforme. */
+    /** Acteur de la vérification et de l'ancrage quotidiens, et des alertes écrites par la base. */
     public static final String SYSTEM = "system";
+    /** Début de l'acteur de toute autre tâche du serveur : chacune a le sien (SEC01). Un compte est un UUID, jamais ainsi. */
+    private static final String TASK = "svc-";
+    /** Relecture quotidienne des originaux. */
+    static final String ORIGINALS = TASK + "originaux";
+    /** Recherche quotidienne des fichiers orphelins. */
+    static final String ORPHANS = TASK + "orphelins";
     /** Une seule vérification à la demande à la fois : elle relit toute la chaîne. */
     private static final long RETRY_SECONDS = 30;
     /** Alertes relues à la fois pour le filtre par statut de qualification. */
@@ -224,7 +230,7 @@ public class JournalService {
             return new RaisedAlert(row, rule, Optional.empty());
         }
         return new RaisedAlert(row, rule, journal.trigger(row.corr, row.seq, Limit.of(1)).stream().findFirst()
-                .map(e -> e.actor).filter(a -> !SYSTEM.equals(a)));
+                .map(e -> e.actor).filter(a -> !SYSTEM.equals(a) && !a.startsWith(TASK)));
     }
 
     // ---------------------------------------------------------------------------------------------- vérification
@@ -346,15 +352,16 @@ public class JournalService {
         if (in(TenantIds.PLATFORM, r -> r.countOf(EventType.ORPHAN_FILE.name(), file.toString())) > 0) {
             return false;
         }
-        write(TenantIds.PLATFORM, EventType.ORPHAN_FILE, SYSTEM, file.toString(), Result.FAILURE);
+        write(TenantIds.PLATFORM, EventType.ORPHAN_FILE, ORPHANS, file.toString(), Result.FAILURE);
         return true;
     }
 
     // ---------------------------------------------------------------------------------------------- écritures
 
-    /** Date de la dernière entrée de ce type écrite par la plateforme. */
+    /** Date de la dernière entrée de ce type écrite par le serveur ou son outil ; une vérification à la demande ne compte pas. */
     Optional<Instant> last(UUID tenant, EventType type) {
-        return in(tenant, r -> r.latestOf(type.name(), SYSTEM, Limit.of(1))).stream().findFirst()
+        return in(tenant, r -> type == EventType.CHAIN_VERIFIED ? r.latestOf(type.name(), SYSTEM, Limit.of(1))
+                : r.latestOf(type.name(), Limit.of(1))).stream().findFirst()
                 .map(row -> Instant.ofEpochMilli(row.tsMs));
     }
 

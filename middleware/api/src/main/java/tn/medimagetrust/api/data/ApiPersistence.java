@@ -1,11 +1,14 @@
 package tn.medimagetrust.api.data;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Produces;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceUnit;
 import tn.medimagetrust.common.data.DataSessions;
 import tn.medimagetrust.common.data.LocalPersistence;
+import tn.medimagetrust.common.watch.ServerErrors;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 
@@ -34,6 +37,12 @@ public class ApiPersistence {
     /** Transactions de l'unité, chacune dans un tenant. */
     public DataSessions sessions() {
         return new DataSessions(() -> unit);
+    }
+
+    /** Réponses 5xx d'api, comptées en base : pour le filtre de core et pour {@code OperationsWatch}. */
+    @Produces
+    public ServerErrors serverErrors() {
+        return new ServerErrors(sessions(), "api", Clock.systemUTC());
     }
 
     /** Unité ouverte hors serveur, sur une connexion JDBC donnée (transactions locales). */

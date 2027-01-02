@@ -56,7 +56,7 @@ class RecordKeyRotationTest {
     }
 
     @Test
-    @DisplayName("Événement : KEY_ROTATION, acteur system, ressource mit-sign-<activation>, motif key_scheduled")
+    @DisplayName("SEC01 événement : KEY_ROTATION, acteur de l'outil, ressource mit-sign-<activation>, motif key_scheduled")
     void event() {
         TestSupport.RecordingAuditSink sink = new TestSupport.RecordingAuditSink();
         TestSupport.MutableClock clock = new TestSupport.MutableClock(Instant.parse("2026-12-01T10:00:00Z"));
@@ -64,7 +64,7 @@ class RecordKeyRotationTest {
         assertEquals(1, sink.events.size());
         AuditEvent e = sink.events.get(0);
         assertEquals(AuditEventType.KEY_ROTATION, e.type());
-        assertEquals("system", e.actor());
+        assertEquals(AccountAdmin.actor(), e.actor(), "SEC01 : la personne qui lance l'outil");
         assertEquals("mit-sign-" + ACTIVATION, e.resource());
         assertEquals(AuditOutcome.SUCCESS, e.outcome());
         assertEquals(RecordKeyRotation.REASON, e.reason());

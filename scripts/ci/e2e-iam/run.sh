@@ -113,6 +113,8 @@ up() {
     # Comptes indépendants, créés ensemble ; un seul échec arrête le banc.
     pids=()
     in_tools account e2e-attente --tenant "$t1" --login e2e-attente --etab E2E-1 --roles clinicien & pids+=("$!")
+    # Scénarios de charge seulement : ses opérations ne prennent pas la limite par minute de e2e-premier.
+    in_tools account e2e-charge --tenant "$t1" --login e2e-charge --etab E2E-1 --roles clinicien & pids+=("$!")
     in_tools account e2e-generique --tenant "$t1" --login e2e-generique --etab E2E-1 --roles clinicien & pids+=("$!")
     in_tools account e2e-specialiste --tenant "$t2" --login e2e-specialiste --etab E2E-2 --roles specialiste & pids+=("$!")
     in_tools account e2e-chercheur --tenant "$t2" --login e2e-chercheur --etab E2E-2 --roles chercheur & pids+=("$!")

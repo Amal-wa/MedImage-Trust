@@ -44,11 +44,12 @@ class DatabaseRolesTest {
     /** Privilège insuffisant (le refus attendu, et pas une autre erreur). */
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
 
-    /** Tables métier d'api (V7 à V10), alertes et limites (V16, V17), toutes cloisonnées par tenant. */
+    /** Tables métier d'api (V7 à V10), alertes et limites (V16, V17), toutes cloisonnées par tenant ; erreurs 5xx (V20), à la plateforme. */
     private static final List<String> API_TABLES = List.of("analysis_accusation", "analysis_result",
             "capability", "emission", "image", "kek_key", "processing_job", "protocol", "reception", "recipient",
             "roni_decision", "signing_key", "tenant_exchange", "tenant_issuer", "tenant_policy", "verification_result",
-            "security_counter", "security_alert", "audit_refusal_budget", "usage_counter", "import_usage");
+            "security_counter", "security_alert", "audit_refusal_budget", "usage_counter", "import_usage",
+            "server_error_minute");
 
     private static PostgresSupport db;
     private static String unavailable;
@@ -87,10 +88,11 @@ class DatabaseRolesTest {
         assertEquals(INSUFFICIENT_PRIVILEGE, e.getSQLState(), sql + " : " + e.getMessage());
     }
 
+    @Tag("SEC-A02")
     @Tag("SEC-A08")
     @ParameterizedTest(name = "compte {0}")
     @ValueSource(strings = {"iam", "api", "admin"})
-    @DisplayName("1. Aucun DDL : CREATE, ALTER, DROP refusés")
+    @DisplayName("SEC-A02 1. Aucun DDL : CREATE, ALTER, DROP refusés")
     void noDdl(String role) throws SQLException {
         try (Connection c = as(role)) {
             refused(c, "CREATE TABLE public.intrus (id int)");
@@ -158,9 +160,10 @@ class DatabaseRolesTest {
         }
     }
 
+    @Tag("SEC-A02")
     @ParameterizedTest(name = "compte {0}")
     @ValueSource(strings = {"iam", "api", "admin"})
-    @DisplayName("3. Ni BYPASSRLS, ni superutilisateur, ni CREATEROLE, ni CREATEDB (compte et rôles dont il est membre)")
+    @DisplayName("SEC-A02 3. Ni BYPASSRLS, ni superutilisateur, ni CREATEROLE, ni CREATEDB (compte et rôles dont il est membre)")
     void noBypassRls(String role) throws SQLException {
         try (Connection c = as(role);
              PreparedStatement ps = c.prepareStatement("SELECT r.rolname FROM pg_roles r "

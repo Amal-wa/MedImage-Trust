@@ -589,7 +589,7 @@ lisible avec son mot de passe, et complet (`mit-sign-…`, `mit-local-…`, `mit
 `scripts/prod/activate.sh` avant les migrations et la bascule, par `install-wildfly.sh` et par `deploy.sh`. Un défaut arrête le
 déploiement : sans une de ces clés, iam répondrait 503.
 
-**Audit de la rotation.** L'événement `KEY_ROTATION` (acteur `system`, ressource `mit-sign-<activation>`, motif
+**Audit de la rotation.** L'événement `KEY_ROTATION` (acteur `cli:<utilisateur>`, ressource `mit-sign-<activation>`, motif
 `key_scheduled`) est écrit par le script, par l'outil `iam.cli.RecordKeyRotation` : les clés sont ajoutées à une
 copie du magasin, l'outil vérifie la copie et écrit l'événement, puis la copie remplace le magasin. Audit
 impossible : le magasin reste inchangé. Variables : `IAM_JDBC_URL`, `IAM_DB_USER` (compte d'iam),

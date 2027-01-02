@@ -303,6 +303,7 @@ public class CopyCheckService {
             return Optional.empty();
         }
         EmissionRow e = own.get().emission();
+        ProcessingQueue.checkpoint();
         byte[] mask = checked.emission().maskDigest();
         RoniProfile[] profile = new RoniProfile[1];
         if (!RoniDetector.anyCandidate(checked.pixels(), e.effectiveBits, p -> {
@@ -440,6 +441,7 @@ public class CopyCheckService {
         List<AttributionReport> reports = new ArrayList<>();
         double threshold = 0;
         for (var group : byKid.entrySet()) {
+            ProcessingQueue.checkpoint();
             AttributionReport report = FingerprintService.forKid(crypto, group.getKey()).analyze(bytes(origin.imageId()),
                     FBlockReader.of(pixels, partitions, any.effectiveBits), mask, group.getValue(), Optional.empty());
             if (report.verdict() != AttributionReport.Verdict.TOO_MANY_ERASURES) {
@@ -481,8 +483,15 @@ public class CopyCheckService {
         trace(who, type, null, AuditOutcome.FAILURE, "digest_mismatch");
     }
 
+    /** Contrôle arrêté après {@link ProcessingQueue#TIME_LIMIT} : inscrit au journal, aucun résultat. */
+    public void timedOut(MedImagePrincipal who, AuditEventType type) {
+        trace(who, type, null, AuditOutcome.FAILURE, "timeout");
+    }
+
     private static DicomImage read(byte[] file, DicomAuditSink sink) throws DicomRejectedException {
-        return new DicomReader(sink).read(new ByteArrayInputStream(file), file.length);
+        DicomImage image = new DicomReader(sink).read(new ByteArrayInputStream(file), file.length);
+        ProcessingQueue.checkpoint();
+        return image;
     }
 
     /** Événement, puis traitement et résultat en une transaction ; enregistrement en échec : second événement. */

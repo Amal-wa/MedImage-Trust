@@ -117,8 +117,9 @@ test.describe.serial('Émission et réception contre le vrai serveur', () => {
     })
     await page.getByRole('button', { name: 'Importer', exact: true }).click()
     await expect(page.getByText(/Service non configuré/)).toBeVisible()
+    // Alerte de ce refus seulement : la déclaration de l'établissement a déjà levé la sienne (A5:issuer_new, SEC-K05).
     expect(sql(`SELECT string_agg(type || ' ' || resource, ',' ORDER BY seq) FROM audit_log WHERE tenant_id = '${a.tenant}'
-      AND (type = 'SERVICE_NOT_CONFIGURED' OR type = 'ALERT_RAISED')`))
+      AND (type = 'SERVICE_NOT_CONFIGURED' OR (type = 'ALERT_RAISED' AND resource = 'SERVICE_NOT_CONFIGURED'))`))
       .toBe('SERVICE_NOT_CONFIGURED SERVICE_NOT_CONFIGURED:kek_active,ALERT_RAISED SERVICE_NOT_CONFIGURED')
   })
 

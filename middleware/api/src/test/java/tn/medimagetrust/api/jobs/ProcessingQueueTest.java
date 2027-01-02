@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -13,6 +14,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -82,6 +84,33 @@ class ProcessingQueueTest {
         assertBusy(assertThrows(ServiceUnavailableException.class, queue::beginDownload));
         queue.endDownload();
         queue.beginDownload();
+    }
+
+    @Tag("SEC08")
+    @Test
+    @DisplayName("SEC08 : calcul de plus de 30 s arrêté à l'étape suivante, attente non comptée ; place rendue ; sans effet ailleurs")
+    void computationTimeLimit() {
+        AtomicLong nanos = new AtomicLong(Duration.ofHours(5).toNanos());
+        ProcessingQueue queue = new ProcessingQueue(Runnable::run, nanos::get);
+        for (int i = 0; i <= ProcessingQueue.COMPUTATIONS; i++) {
+            AtomicInteger steps = new AtomicInteger();
+            Runnable work = () -> {
+                nanos.addAndGet(ProcessingQueue.TIME_LIMIT.toNanos());
+                ProcessingQueue.checkpoint();
+                steps.incrementAndGet();
+                nanos.incrementAndGet();
+                ProcessingQueue.checkpoint();
+                steps.incrementAndGet();
+            };
+            assertThrows(ProcessingTimeoutException.class, () -> queue.compute(work));
+            assertEquals(1, steps.get(), "30 s exactement : permis");
+            assertBusy(assertThrows(ProcessingTimeoutException.class, () -> queue.check(() -> {
+                work.run();
+                return "fini";
+            })));
+        }
+        ProcessingQueue.checkpoint();
+        assertEquals("fait", queue.check(() -> "fait"));
     }
 
     @Test

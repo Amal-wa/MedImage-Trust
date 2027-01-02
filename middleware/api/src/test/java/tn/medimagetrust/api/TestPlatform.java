@@ -253,10 +253,11 @@ public final class TestPlatform implements AutoCloseable {
                         new InMemoryAlertSink())));
     }
 
-    /** Journal d'un établissement, sans les événements de clés ni de données de référence. */
+    /** Journal d'un établissement, sans les événements de clés (ni leur alerte) ni de données de référence. */
     public List<String> trail(UUID tenant) {
         return new PostgresAuditStore(api, tenant).range(1, 1000).stream()
                 .filter(e -> !Set.of("KEY_REGISTRY_CHANGE", "ROLE_CHANGE").contains(e.event().type().name()))
+                .filter(e -> !e.event().resource().matches("A5:(issuer_new|kek_.*|key_revoked.*)"))
                 .map(e -> e.event().type() + " " + e.event().resource() + " " + e.event().result()).toList();
     }
 

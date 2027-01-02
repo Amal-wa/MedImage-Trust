@@ -22,6 +22,7 @@ import tn.medimagetrust.audit.AlertRule;
 import tn.medimagetrust.audit.AuditVerifier;
 import tn.medimagetrust.audit.EventType;
 import tn.medimagetrust.audit.Result;
+import tn.medimagetrust.common.audit.AlertPolicy;
 import tn.medimagetrust.common.audit.Audit;
 import tn.medimagetrust.common.audit.AuditEvent;
 import tn.medimagetrust.common.audit.AuditEventType;
@@ -50,7 +51,8 @@ import java.util.function.Supplier;
  *
  * <p>Passage toutes les heures ; chaque contrôle n'est fait qu'une fois par jour (UTC), d'après le journal lui-même. Un
  * arrêt du serveur ne fait donc que retarder un contrôle, et un contrôle en échec est retenté l'heure suivante. Plus de
- * 26 h sans vérification : alerte {@code VERIFICATION_STALE}.</p>
+ * 26 h sans vérification : alerte {@code VERIFICATION_STALE} ; plus de 30 jours sans essai de restauration : alerte
+ * {@code RESTORE_TEST_STALE} (SEC-R04).</p>
  *
  * <p>Un établissement en panne n'arrête pas les autres. Les originaux sont lus un par un, chacun dans une place de calcul
  * partagée avec les émissions : ni la mémoire ni les traitements des utilisateurs n'en souffrent.</p>
@@ -140,6 +142,7 @@ public class DailyChecks {
         Correlation.set(Correlation.newId());
         try {
             check(this::orphans);
+            check(this::restoreTest);
         } finally {
             Correlation.clear();
         }
@@ -225,11 +228,11 @@ public class DailyChecks {
                     queue.compute(() -> StoredDicom.bytes(files, crypto, row.kekKid, row.fileId, row.sha256));
                 } catch (StoredDicom.AlteredException e) {
                     altered++;
-                    record(AuditEvent.of(tenant, AuditEventType.INTEGRITY_FAILURE, JournalService.SYSTEM, row.id.toString(),
+                    record(AuditEvent.of(tenant, AuditEventType.INTEGRITY_FAILURE, JournalService.ORIGINALS, row.id.toString(),
                             AuditOutcome.FAILURE, "original", clock));
                 } catch (ServiceNotConfiguredException e) {
                     // KEK absente du magasin : aucun original de ce kid n'est contrôlable. Dit une fois, puis arrêt.
-                    record(AuditEvent.of(tenant, AuditEventType.SERVICE_NOT_CONFIGURED, JournalService.SYSTEM, null,
+                    record(AuditEvent.of(tenant, AuditEventType.SERVICE_NOT_CONFIGURED, JournalService.ORIGINALS, null,
                             AuditOutcome.FAILURE, e.missing().code(), clock));
                     complete = false;
                     break;
@@ -241,7 +244,7 @@ public class DailyChecks {
         if (checked == 0 && complete) {
             return; // aucun original : rien à inscrire chaque jour
         }
-        journal.write(tenant, EventType.ORIGINALS_CHECKED, JournalService.SYSTEM, "originals:" + checked + "." + altered,
+        journal.write(tenant, EventType.ORIGINALS_CHECKED, JournalService.ORIGINALS, "originals:" + checked + "." + altered,
                 complete && altered == 0 ? Result.SUCCESS : Result.FAILURE);
     }
 
@@ -287,8 +290,17 @@ public class DailyChecks {
         if (seen[1] > 0) {
             journal.raise(TenantIds.PLATFORM, AlertRule.ORPHAN_FILES);
         }
-        journal.write(TenantIds.PLATFORM, EventType.ORPHANS_CHECKED, JournalService.SYSTEM,
+        journal.write(TenantIds.PLATFORM, EventType.ORPHANS_CHECKED, JournalService.ORPHANS,
                 "orphans:" + seen[0] + "." + seen[1], seen[1] == 0 ? Result.SUCCESS : Result.FAILURE);
+    }
+
+    // ---------------------------------------------------------------------------------------------- essai de restauration
+
+    /** Aucun essai déclaré ({@code api-admin.sh restore-tested}) depuis trop longtemps, ou depuis l'installation : alerte. */
+    private void restoreTest() {
+        journal.last(TenantIds.PLATFORM, EventType.RESTORE_TESTED).or(() -> journal.started(TenantIds.PLATFORM))
+                .filter(at -> at.isBefore(clock.instant().minus(AlertPolicy.RESTORE_TEST_AGE)))
+                .ifPresent(at -> journal.raise(TenantIds.PLATFORM, AlertRule.RESTORE_TEST_STALE));
     }
 
     // ---------------------------------------------------------------------------------------------- aides

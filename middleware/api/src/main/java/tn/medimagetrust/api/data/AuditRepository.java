@@ -57,6 +57,10 @@ public interface AuditRepository {
     @Query("from AuditLog where type = :type order by seq desc")
     List<AuditLogRow> latestOf(String type, Limit limit);
 
+    /** Dates des entrées d'un type depuis {@code since} (millisecondes depuis 1970). */
+    @Query("select tsMs from AuditLog where type = :type and tsMs > :since")
+    List<Long> timesOf(String type, long since);
+
     /** Alertes de cette règle depuis {@code since} (millisecondes depuis 1970). */
     @Query("select count(this) from AuditLog where type = 'ALERT_RAISED' and resource = :rule and tsMs >= :since")
     long alertsSince(String rule, long since);

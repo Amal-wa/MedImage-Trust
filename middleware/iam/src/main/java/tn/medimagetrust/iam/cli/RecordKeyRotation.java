@@ -106,7 +106,7 @@ public final class RecordKeyRotation {
      */
     static void record(AuditSink sink, long activation, Clock clock) {
         Objects.requireNonNull(sink, "sink").record(new AuditEvent(TenantIds.PLATFORM, AuditEventType.KEY_ROTATION,
-                clock.instant(), "none", "system", "mit-sign-" + activation,
+                clock.instant(), "none", AccountAdmin.actor(), "mit-sign-" + activation,
                 AuditOutcome.SUCCESS, REASON));
     }
 

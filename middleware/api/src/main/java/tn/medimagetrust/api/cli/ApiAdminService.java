@@ -1,5 +1,6 @@
 package tn.medimagetrust.api.cli;
 
+import tn.medimagetrust.api.data.AuditLogRow;
 import tn.medimagetrust.api.data.AuditRepository_;
 import tn.medimagetrust.api.data.DirectoryRepository;
 import tn.medimagetrust.api.data.DirectoryRepository_;
@@ -19,6 +20,7 @@ import tn.medimagetrust.api.keys.KekStore;
 import tn.medimagetrust.api.keys.NewKek;
 import tn.medimagetrust.api.storage.EncryptedFileStore;
 import tn.medimagetrust.audit.AlertEngine;
+import tn.medimagetrust.audit.AlertRule;
 import tn.medimagetrust.audit.AuditEvent;
 import tn.medimagetrust.audit.AuditException;
 import tn.medimagetrust.audit.AuditLog;
@@ -143,6 +145,10 @@ final class ApiAdminService {
             }
             case CAPABILITY -> capability(o);
             case JOURNAL_VERIFY -> verifyJournals();
+            case RESTORE_TESTED -> {
+                audit(TenantIds.PLATFORM, EventType.RESTORE_TESTED, "restore");
+                out.println("Essai de restauration inscrit au journal de la plateforme.");
+            }
         }
     }
 
@@ -254,15 +260,18 @@ final class ApiAdminService {
         }
     }
 
-    /** Alertes de la plateforme : aucun écran ne les montre, car aucun compte n'appartient à la plateforme. */
+    /**
+     * Alertes de la plateforme : aucun écran ne les montre, car aucun compte n'appartient à la plateforme. Entrées du journal
+     * seules : le compte de l'outil n'a pas le droit de lire les compteurs ({@code security_alert}).
+     */
     private void platformAlerts(JournalService journal) {
         Instant now = clock.instant();
-        List<JournalService.RaisedAlert> alerts = journal.alerts(TenantIds.PLATFORM, new JournalSearch(JournalSearch.START, 100,
+        List<AuditLogRow> alerts = journal.entries(TenantIds.PLATFORM, new JournalSearch(JournalSearch.START, 100,
                 EventType.ALERT_RAISED, null, null, now.minus(7, ChronoUnit.DAYS), now)).rows();
         out.println(alerts.isEmpty() ? "Alertes de la plateforme depuis 7 jours : aucune."
                 : "Alertes de la plateforme depuis 7 jours, la plus récente d'abord :");
-        alerts.forEach(a -> out.println("  " + Instant.ofEpochMilli(a.row().tsMs).truncatedTo(ChronoUnit.SECONDS) + " "
-                + a.row().resource));
+        alerts.forEach(a -> out.println("  " + Instant.ofEpochMilli(a.tsMs).truncatedTo(ChronoUnit.SECONDS) + " "
+                + a.resource));
     }
 
     // ------------------------------------------------------------------------------------------- KEK
@@ -498,12 +507,19 @@ final class ApiAdminService {
         return SAFE_USER.matcher(user).matches() ? "cli:" + user : "cli";
     }
 
-    /** Écrit d'abord : un refus de la chaîne arrête tout. Les alertes (A5) sont inscrites dans la même chaîne. */
+    /**
+     * Écrit d'abord : un refus de la chaîne arrête tout. Les alertes (A5) sont inscrites dans la même chaîne ; celle d'un changement
+     * du registre des clés dit lequel (SEC-K05).
+     */
     private void audit(UUID tenant, EventType type, String resource) {
         try {
-            new AuditLog(new PostgresAuditStore(sessions, tenant), new AlertEngine(new PostgresAlertCounters(sessions, tenant)),
-                    alert -> { })
-                    .append(new AuditEvent(clock.instant(), type, actor(), resource, Result.SUCCESS, "none"));
+            AuditLog log = new AuditLog(new PostgresAuditStore(sessions, tenant),
+                    new AlertEngine(new PostgresAlertCounters(sessions, tenant)), alert -> { });
+            log.append(new AuditEvent(clock.instant(), type, actor(), resource, Result.SUCCESS, "none"));
+            if (type == EventType.KEY_REGISTRY_CHANGE) {
+                log.append(new AuditEvent(clock.instant(), EventType.ALERT_RAISED, JournalService.SYSTEM,
+                        AlertRule.A5 + ":" + resource.replace(':', '.'), Result.SUCCESS, "none"));
+            }
         } catch (AuditException e) {
             throw new Refusal("Audit impossible");
         }

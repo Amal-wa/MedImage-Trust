@@ -5,11 +5,13 @@ import jakarta.enterprise.concurrent.ManagedExecutorService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.ServiceUnavailableException;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -23,6 +25,8 @@ import java.util.function.Supplier;
  *   <li>Aperçus et masques : {@value #RENDERS} à la fois.</li>
  *   <li>Émissions : {@value #COMPUTATIONS} calculées à la fois, les autres tâches du pool attendent. Copies envoyées :
  *       {@value #DOWNLOADS} à la fois.</li>
+ *   <li>Calcul : {@link #TIME_LIMIT} au plus, sans compter l'attente. Arrêt à l'étape suivante ({@link #checkpoint}) : aucun
+ *       fil n'est tué, donc rien n'est laissé à moitié.</li>
  * </ul>
  */
 @ApplicationScoped
@@ -47,6 +51,17 @@ public class ProcessingQueue {
     /** Copies envoyées en même temps ; chacune est en mémoire jusqu'à la fin de l'envoi. */
     public static final int DOWNLOADS = 2;
 
+    /** Durée d'un calcul, une fois sa place obtenue (SEC08). */
+    public static final Duration TIME_LIMIT = Duration.ofSeconds(30);
+
+    /** Fin du calcul en cours sur ce fil. */
+    private record Deadline(LongSupplier nanos, long started) {
+    }
+
+    private static final ThreadLocal<Deadline> RUNNING = new ThreadLocal<>();
+
+    private final LongSupplier nanos;
+
     private final Semaphore uploads = new Semaphore(UPLOADS);
     private final Semaphore computations = new Semaphore(COMPUTATIONS, true);
     private final Semaphore downloads = new Semaphore(DOWNLOADS);
@@ -64,7 +79,13 @@ public class ProcessingQueue {
 
     /** Exécuteur donné (tests). */
     public ProcessingQueue(Executor executor) {
+        this(executor, System::nanoTime);
+    }
+
+    /** Exécuteur et chronomètre donnés (tests). */
+    public ProcessingQueue(Executor executor, LongSupplier nanos) {
         this.given = executor;
+        this.nanos = Objects.requireNonNull(nanos, "nanos");
     }
 
     /**
@@ -79,6 +100,27 @@ public class ProcessingQueue {
             (given != null ? given : managed).execute(task);
         } catch (RejectedExecutionException e) {
             throw busy();
+        }
+    }
+
+    /**
+     * Étape d'un calcul : l'arrête s'il dure depuis plus de {@link #TIME_LIMIT}. Sans effet hors d'une place de calcul.
+     *
+     * @throws ProcessingTimeoutException délai dépassé
+     */
+    public static void checkpoint() {
+        Deadline d = RUNNING.get();
+        if (d != null && d.nanos().getAsLong() - d.started() > TIME_LIMIT.toNanos()) {
+            throw new ProcessingTimeoutException();
+        }
+    }
+
+    private <T> T timed(Supplier<T> work) {
+        RUNNING.set(new Deadline(nanos, nanos.getAsLong()));
+        try {
+            return work.get();
+        } finally {
+            RUNNING.remove();
         }
     }
 
@@ -113,7 +155,7 @@ public class ProcessingQueue {
      * @throws ServiceUnavailableException toutes les places restent prises (503, {@code Retry-After})
      */
     public <T> T check(Supplier<T> work) {
-        return waiting(computations, CHECK_WAIT_SECONDS, work);
+        return waiting(computations, CHECK_WAIT_SECONDS, () -> timed(work));
     }
 
     private static <T> T waiting(Semaphore places, long seconds, Supplier<T> work) {
@@ -136,7 +178,10 @@ public class ProcessingQueue {
     public void compute(Runnable work) {
         computations.acquireUninterruptibly();
         try {
-            work.run();
+            timed(() -> {
+                work.run();
+                return null;
+            });
         } finally {
             computations.release();
         }
