@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  *   genèse(t)  = SHA-256( "MIT-LOG-v1" ‖ 0x00 ‖ 0x00×32 ‖ JCS({tid: t}) )
  * </pre>
  *
- * <p><b>Une chaîne par tenant</b> (phase 3, {@code api/db/migration/V2__audit_log_multi_tenant.sql}) : {@code seq} et
+ * <p><b>Une chaîne par tenant</b> ({@code api/db/migration/V2__audit_log_multi_tenant.sql}) : {@code seq} et
  * {@code prev_hash} sont ceux du tenant ({@code seq} recommence à 1, {@code prev_hash} de la première entrée =
  * {@link #genesis(UUID) genèse du tenant}). La formule d'une entrée ne change pas ; le tenant est lié à toute sa
  * chaîne par la genèse, dérivée de son identifiant : une entrée ou une chaîne déplacée vers un autre tenant ne s'y
@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
 public final class AuditChainFormat {
 
     /**
-     * {@code prev_hash} de la première entrée de la chaîne historique à tenant unique (avant la phase 3) ; une
+     * {@code prev_hash} de la première entrée de la chaîne historique à tenant unique (avant le multi-tenant) ; une
      * chaîne de tenant commence à {@link #genesis(UUID)}.
      */
     public static final byte[] GENESIS = new byte[32];

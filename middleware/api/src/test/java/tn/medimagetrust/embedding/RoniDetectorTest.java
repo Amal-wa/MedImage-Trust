@@ -113,7 +113,7 @@ class RoniDetectorTest {
     }
 
     @Test
-    @DisplayName("Contraste faible, dynamique réelle de 8 bits (B_eff = 8) : marquable, RONI à 8 px du corps (prompt 12)")
+    @DisplayName("Contraste faible, dynamique réelle de 8 bits (B_eff = 8) : marquable, RONI à 8 px du corps")
     void lowContrastWithSmallDynamicIsMarkable() {
         Phantoms.Phantom ph = Phantoms.lowContrast();
         assertEquals(8, ph.image().effectiveBits());

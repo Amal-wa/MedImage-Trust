@@ -10,7 +10,7 @@ package tn.medimagetrust.embedding;
  * <p>Profil 3 : le pas de la QIM et l'écart F suivent la profondeur effective B de l'original ({@link #qimDelta(int)},
  * {@link #maxFDeviation(int)}), avec un facteur {@code 2^(B − 8)}.</p>
  *
- * <p>Profil 4 (prompt 11) : la RONI est décidée bloc par bloc sur la somme des 64 valeurs du bloc (donc sa moyenne),
+ * <p>Profil 4 : la RONI est décidée bloc par bloc sur la somme des 64 valeurs du bloc (donc sa moyenne),
  * que le marquage ne déplace que de {@link #BLOCK_SUM_DRIFT} au plus ; la garde pixel par pixel du profil 3 disparaît.
  * Le seuil d'Otsu porte sur les moyennes de blocs, le remplissage est exclu du seuil et de la RONI sans refuser
  * l'image. Voir api/docs/embedding.md, « Algorithme (profil 4) ».</p>

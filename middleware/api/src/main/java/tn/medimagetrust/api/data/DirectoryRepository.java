@@ -53,9 +53,6 @@ public interface DirectoryRepository {
     @Query("select count(this) from Capability where subject = :subject and capability = :capability and active = true")
     long capabilities(UUID subject, String capability);
 
-    @Query("from TenantExchange order by recipientTenantId, flow")
-    List<TenantExchangeRow> exchanges();
-
     /** Vrai si l'établissement existe et est actif (outil d'administration). */
     default boolean tenantActive(UUID tenant) {
         return session().createNativeQuery("SELECT status FROM tenant WHERE id = :tenant", String.class)

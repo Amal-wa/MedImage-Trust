@@ -168,7 +168,7 @@ class CreateAccountTest {
         assertTrue(CreateAccount.options(args()).isEmpty(), "aucun tenant");
         assertTrue(CreateAccount.options(args("--tenant", t.toString(), "--create-tenant", "h2")).isEmpty(), "les deux");
         assertTrue(CreateAccount.options(args("--tenant", t.toString().toUpperCase(Locale.ROOT))).isEmpty());
-        assertTrue(CreateAccount.options(args("--tenant", "default")).isEmpty(), "« default » de la phase 2");
+        assertTrue(CreateAccount.options(args("--tenant", "default")).isEmpty(), "« default » d'avant le multi-tenant");
         assertTrue(CreateAccount.options(args("--create-tenant", " espace-en-tete")).isEmpty());
         assertTrue(CreateAccount.options(args("--create-tenant", "x".repeat(65))).isEmpty());
         assertEquals(Optional.of(t), options("--tenant", t.toString()).tenant());

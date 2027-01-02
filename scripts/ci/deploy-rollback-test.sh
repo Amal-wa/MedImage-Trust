@@ -8,8 +8,11 @@
 #            délai, B est marquée FAILED, rollback.sh redémarre le service et remet A. Avant cela, un service qui ne redémarre
 #            pas fait échouer rollback.sh, et la même commande relancée aboutit ;
 #   arret  : stop_wildfly rend la main une fois le processus terminé ; console sourde : SIGTERM ; processus figé : échec dans le
-#            délai ; rechargement refusé par le serveur : échec.
-# Simulés : migrations (lib/db.sh), magasin de clés d'iam, test de fumée de deploy.sh, systemd (sudo, systemctl), WAR vides.
+#            délai ; rechargement refusé par le serveur : échec ;
+#   cles   : magasin de clés d'iam absent, illisible, puis incomplet : activate.sh s'arrête avant les migrations et la bascule,
+#            A reste en service, le magasin n'est pas modifié. Magasin remis : B est déployée.
+# Chaque version est privée, comme à la livraison, des dossiers de scripts/ qui ne servent pas sur le serveur.
+# Simulés : migrations (lib/db.sh), test de fumée de deploy.sh, systemd (sudo, systemctl), WAR vides.
 #
 # Usage : scripts/ci/deploy-rollback-test.sh
 # Prérequis : Docker ; pilote PostgreSQL construit (mvn -B -f middleware/pom.xml -pl db -DskipTests package).
@@ -21,7 +24,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 # shellcheck source=scenarios.sh
 source "$(dirname "${BASH_SOURCE[0]}")/scenarios.sh"
 
-readonly SCENARIOS=(perdue mort fige arret)
+readonly SCENARIOS=(perdue mort fige arret cles)
 readonly SHA_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly SHA_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 readonly LIMIT=40 # MIT_WILDFLY_TIMEOUT des passages qui doivent échouer
@@ -96,6 +99,7 @@ make_release() {
     local dir="${MIT_BASE}/releases/$1" module
     mkdir -p "$dir/middleware/db" "$dir/middleware/iam/target/cli-lib" "$dir/middleware/api/target" "$dir/frontend/dist" "$WORK/war"
     cp -R /repo/scripts "$dir/"
+    rm -rf "$dir/scripts/ci" "$dir/scripts/dev" "$dir/scripts/corpus" "$dir/scripts/wildfly/fournis"
     cp -R /repo/frontend/security "$dir/frontend/"
     touch "$dir/middleware/db/flyway.conf" "$dir/middleware/iam/target/cli-lib/hibernate-core-essai.jar" "$dir/frontend/dist/sw.js"
     echo "$1" | tee "$WORK/war/version.txt" > "$dir/frontend/dist/index.html"
@@ -103,11 +107,10 @@ make_release() {
     for module in api iam; do
         jar -cf "$dir/middleware/${module}/target/${module}-1.0.war" -C "$WORK/war" version.txt
     done
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/scripts/wildfly/iam-migrate-keys.sh"
     cat > "$dir/scripts/lib/db.sh" <<'EOS'
 db_check_tool() { :; }
 db_use_connection_file() { MIT_DB_CONNECTION=essai; }
-db_migrate_in_window() { MIT_DB_INFO="migrations simulées"; }
+db_migrate_in_window() { MIT_DB_INFO="migrations simulées"; echo migrations >> "$(dirname "$MIT_BASE")/migrations-essai"; }
 EOS
     # Test de fumée : chaque contrôle devient vide, juste avant le lancement de deploy.sh.
     [[ "$(tail -n 1 "$dir/scripts/deploy.sh")" == "main" ]] || die "fin de deploy.sh inattendue"
@@ -226,11 +229,44 @@ scenario_arret() {
     ok "processus figé : échec clair en $((SECONDS - start)) s"
 }
 
+# Activation de B refusée à cause du magasin de clés d'iam : message $2 attendu, rien n'a changé.
+refused_by_keys() {
+    local label="$1" message="$2" before migrations links
+    before="$(sha256sum "${MIT_IAM_DIR}"/* 2> /dev/null)"
+    migrations="$(wc -l < "$MIGRATIONS")"
+    links="$(readlink "${MIT_BASE}/current" "${MIT_BASE}/previous" || true)"
+    ! activate "$SHA_B" || die "magasin ${label} : version B activée"
+    grep -qF "$message" "$WORK/activate.log" || { cat "$WORK/activate.log" >&2; die "magasin ${label} : message absent"; }
+    [[ "$(wc -l < "$MIGRATIONS")" == "$migrations" ]] || die "magasin ${label} : migrations lancées"
+    [[ "$(readlink "${MIT_BASE}/current" "${MIT_BASE}/previous" || true)" == "$links" ]] || die "magasin ${label} : bascule faite"
+    [[ "$(sha256sum "${MIT_IAM_DIR}"/* 2> /dev/null)" == "$before" ]] || die "magasin ${label} : fichiers modifiés"
+    version_in_service "$SHA_A"
+    ok "magasin ${label} : arrêt avant les migrations et la bascule, version A en service"
+}
+
+scenario_cles() {
+    local ks="${MIT_IAM_DIR}/iam-keys.p12"
+    cp -p "$ks" "$WORK/iam-keys.p12"
+    rm "$ks"
+    refused_by_keys absent "magasin de clés d'iam absent"
+    head -c 200 "$WORK/iam-keys.p12" > "$ks"
+    refused_by_keys illisible "magasin de clés d'iam illisible"
+    cp -p "$WORK/iam-keys.p12" "$ks"
+    MEDIMAGE_IAM_KEYSTORE_PASSWORD="$(cat "${MIT_IAM_DIR}/keystore.pass")" keytool -delete -alias mit-throttle-hmac \
+        -storetype PKCS12 -keystore "$ks" -storepass:env MEDIMAGE_IAM_KEYSTORE_PASSWORD 2> /dev/null
+    refused_by_keys incomplet "magasin de clés d'iam incomplet (${ks}) : mit-throttle-hmac absente(s)"
+    cp -p "$WORK/iam-keys.p12" "$ks"
+    activate "$SHA_B" || { cat "$WORK/activate.log" >&2; die "magasin complet : déploiement en échec"; }
+    version_in_service "$SHA_B"
+    ok "magasin remis : version B déployée"
+}
+
 inside() {
     unset JBOSS_HOME
     export MIT_DOMAIN="medimage.test"
     MIT_SCRIPT="deploy-rollback-test/$1"
     HOME_WF="${MIT_BASE}/wildfly"
+    MIGRATIONS="$(dirname "$MIT_BASE")/migrations-essai"
     WORK="$(mktemp -d)"
     echo normal > "$WORK/mode"
     fake_commands
@@ -271,6 +307,6 @@ main() {
 
 case "${1:-}" in
     "") main ;;
-    perdue | mort | fige | arret) inside "$1" ;;
+    perdue | mort | fige | arret | cles) inside "$1" ;;
     *) die "usage : $0" ;;
 esac

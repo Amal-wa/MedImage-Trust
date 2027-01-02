@@ -53,6 +53,7 @@ import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_
  * core ; core ne dépend ni d'api ni d'iam), 7 (pas de sortie standard), 8 (pas de {@code java.util.Random}), 13
  * (journal par SafeLog seulement) et 14 (données par Jakarta Data seulement) de {@code ArchitectureTest} du module api. Les règles sont recopiées : un WAR ne peut
  * pas dépendre des tests d'un autre WAR. Règle 15, propre à iam : aucune session HTTP (iam sans état).
+ * Règles 16 (vérificateur de jetons par tenant) et 17 (aucune classe {@code InMemory…}) : communes avec api.
  *
  * <p>Classes analysées : celles du WAR d'iam et de core. L'outil de migration ({@code tn.medimagetrust.db}, module
  * {@code db}) est sur le chemin des tests d'iam (portée test, configuration Flyway de {@code PostgresSupport}) mais
@@ -213,7 +214,8 @@ class IamArchitectureTest {
 
     /**
      * Règle 16 — le constructeur d'{@code AccessTokenVerifier} sans tenant ({@code Predicate<String>} : liste de
-     * révocation lue sans le {@code tid} du jeton) est réservé aux tests (constat 54 de {@code revue-coherence.md}).
+     * révocation lue sans le {@code tid} du jeton) est réservé aux tests : il ne
+     * verrait pas une révocation propre à un établissement.
      * Le code de production, core compris, construit un vérificateur par {@code AccessTokenVerifier.ofTenants} :
      * la liste de révocation est lue dans le tenant du jeton. Prouvée par {@code IamArchitectureRuleSelfTest}.
      */
@@ -223,4 +225,13 @@ class IamArchitectureTest {
                     Predicate.class, Clock.class)
             .because("une révocation est propre à son tenant : le code de production lit la liste de révocation "
                     + "dans le tenant du jeton (AccessTokenVerifier.ofTenants), jamais sans tenant");
+
+    /**
+     * Règle 17 — aucune classe {@code InMemory…} en production : clés, journal, alertes et compteurs en mémoire sont
+     * perdus à chaque arrêt. Ces doublures restent dans les sources de test. Prouvée par {@code IamArchitectureRuleSelfTest}.
+     */
+    @ArchTest
+    static final ArchRule R17_PAS_DE_DOUBLURE_EN_MEMOIRE = noClasses().that().resideInAPackage("tn.medimagetrust..")
+            .should().haveSimpleNameStartingWith("InMemory")
+            .because("une doublure en mémoire perd ses données à chaque arrêt : elle ne sert qu'aux tests");
 }

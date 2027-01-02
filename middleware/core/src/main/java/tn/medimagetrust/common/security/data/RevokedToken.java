@@ -39,12 +39,4 @@ public class RevokedToken {
         this.jti = jti;
         this.expiresAt = expiresAt;
     }
-
-    public String getJti() {
-        return jti;
-    }
-
-    public Instant getExpiresAt() {
-        return expiresAt;
-    }
 }

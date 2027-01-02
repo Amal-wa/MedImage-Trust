@@ -329,7 +329,7 @@ cassé) :
   base `medimage` possédée par `medimage_owner`, droits de `PUBLIC` retirés sur la base et le schéma `public`,
   privilèges par défaut des objets du propriétaire retirés à `PUBLIC` ; schéma `public` possédé par
   `platform_owner` (NOLOGIN) : `medimage_owner` n'y a que `USAGE, CREATE` ;
-- fenêtre de migration (constat 62 de la [revue de cohérence](revue-coherence.md)) : au repos, `medimage_owner` est `NOLOGIN` et
+- fenêtre de migration : au repos, `medimage_owner` est `NOLOGIN` et
   membre d'aucun rôle propriétaire. Installés : le script root `/usr/local/sbin/medimage-db-window` (`open`,
   `close`, rien d'autre), sa configuration (aucun secret), la seule règle sudo de `deploy` pour la base :
 
@@ -371,7 +371,9 @@ livraison) arrive avec la version et tourne avec le java du serveur. `activate.s
 5. `sudo -n /usr/local/sbin/medimage-db-window close`, que les migrations aient réussi ou non (et par le piège de
    `activate.sh` sur `EXIT`, `HUP`, `INT`, `TERM`) : `NOLOGIN`, appartenances retirées, sessions coupées, état
    contrôlé ;
-6. `iam-migrate-keys.sh` : magasin de clés d'iam complété si besoin (audit avec `medimage_admin`).
+
+Avant tout cela, `activate.sh` lit le magasin de clés d'iam, sans rien y écrire. Absent, illisible ou incomplet : arrêt, ni
+migration ni bascule.
 
 Une migration en échec arrête tout avant la bascule : la fenêtre est refermée, la version active reste en service,
 la base est inchangée (transaction annulée). Ensuite seulement : bascule, redéploiement, test de fumée (serveur et
@@ -533,7 +535,7 @@ installe.
 
 #### Renouveler le magasin des mots de passe de la base (étape 1 bis)
 
-Jusqu'ici, `bootstrap-postgres.sh` affichait sur son terminal le mot de passe du magasin `medimage-db` (constat 234). À faire une
+Jusqu'ici, `bootstrap-postgres.sh` affichait sur son terminal le mot de passe du magasin `medimage-db`. À faire une
 fois l'étape 1 réussie, avant l'étape 2, à une heure creuse : **le service est coupé une minute environ**. Dans la copie du dépôt de
 l'étape 1, contrôler d'abord que la correction est là (réponse attendue : `1` ; sinon s'arrêter) :
 

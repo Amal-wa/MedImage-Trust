@@ -139,7 +139,7 @@ class TokenSIndistinguishabilityTest {
         double threshold = threshold();
         assertTrue(threshold > 395 && threshold < 406, "seuil inattendu");
 
-        // Ancien format (prompt 10) : premier octet en clair, constant à 0x01.
+        // Ancien format du jeton : premier octet en clair, constant à 0x01.
         byte[][] old = randomS(TEST_SEED_RANDOM_S + 1);
         for (byte[] s : old) s[0] = 0x01;
         int[][] oldCounts = counts(old);

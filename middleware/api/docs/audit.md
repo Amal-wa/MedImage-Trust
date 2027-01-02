@@ -88,7 +88,7 @@ Un client peut provoquer des refus à volonté. Leur nombre au journal est donc 
 Au-delà, un refus reste un refus ; il est compté, puis résumé avec les autres dans une seule entrée `REFUSALS_SUMMARY`
 (`refusals:<nombre>`), toutes les 5 minutes au plus. Les compteurs d'alerte, eux, voient tous les essais.
 
-**Chaîne historique** (tenant par défaut, constat 55 de `docs/revue-coherence.md`) : les entrées d'avant V2 partent d'une genèse à zéro.
+**Chaîne historique** (tenant par défaut) : les entrées d'avant V2 partent d'une genèse à zéro.
 La base rend cette genèse pour ce seul tenant (`audit_chain_genesis()`) ; les entrées ne sont ni réécrites ni recalculées, et la chaîne
 entière se vérifie et s'ancre comme les autres. Test : `OversightPostgresTest.legacyChain`.
 

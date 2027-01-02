@@ -71,10 +71,6 @@ public final class AuditVerifier {
         return Optional.empty();
     }
 
-    public Optional<Instant> lastVerification() {
-        return Optional.ofNullable(lastRun);
-    }
-
     // ---------------------------------------------------------------- chaîne
 
     private long verifyChain(List<Anchor> anchors, List<Problem> problems) {

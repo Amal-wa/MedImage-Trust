@@ -19,8 +19,6 @@ public class TenantEntity {
 
     /** Statut d'un tenant actif (seul statut qui permet la connexion). */
     public static final String ACTIVE = "active";
-    /** Statut d'un tenant suspendu. */
-    public static final String SUSPENDED = "suspended";
 
     @Id
     @Column(name = "id", nullable = false)

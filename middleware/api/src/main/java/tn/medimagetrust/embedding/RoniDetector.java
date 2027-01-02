@@ -13,7 +13,7 @@ import static tn.medimagetrust.embedding.EmbeddingException.Reason.ROI_TOO_SMALL
 import static tn.medimagetrust.embedding.EmbeddingException.Reason.TOO_FEW_RONI_BLOCKS;
 
 /**
- * Détection déterministe de la RONI, profil 4 (dossier §4.1 ; décision du prompt 11, voir api/docs/embedding.md,
+ * Détection déterministe de la RONI, profil 4 (dossier §4.1 ; voir api/docs/embedding.md,
  * « Algorithme (profil 4) » et « Stabilité du masque »).
  *
  * <p>Les décisions portent sur des blocs 8 × 8 complets alignés sur (0, 0) : la somme {@code S} de leurs 64 valeurs
