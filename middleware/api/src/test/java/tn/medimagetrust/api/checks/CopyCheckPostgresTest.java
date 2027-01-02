@@ -79,13 +79,29 @@ class CopyCheckPostgresTest {
     }
 
     private static ImageCalls calls(AuditSink chain) {
-        ProcessingQueue queue = new ProcessingQueue(Runnable::run);
+        return calls(chain, new ProcessingQueue(Runnable::run));
+    }
+
+    private static ImageCalls calls(AuditSink chain, ProcessingQueue queue) {
         Clock clock = Clock.systemUTC();
         return new ImageCalls(new ImageService(platform.api, platform.keks, platform.files(), queue, chain, clock), queue,
                 chain)
                 .with(new EmissionService(platform.api, platform.keks, platform.files(), queue, chain, clock),
                         new ReceptionService(platform.api, platform.keks, platform.files(), queue, chain, clock), queue)
                 .with(new CopyCheckService(platform.api, platform.keks, platform.files(), chain, clock), queue, chain);
+    }
+
+    @Tag("SEC08")
+    @Test
+    @DisplayName("SEC08 : contrôle de plus de 30 s arrêté : 503, inscrit au journal, aucun verdict enregistré")
+    void checkTooLong() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
+        http = calls(platform.chain(), new ProcessingQueue(Runnable::run, Clock.systemUTC(),
+                () -> started.getAndSet(true) ? java.time.Duration.ofSeconds(31).toNanos() : 0));
+        MockHttpResponse r = http.as(officer).postFile("/verifications", ORIGINAL);
+        assertEquals(503, r.getStatus());
+        assertEquals("VERIFICATION_PERFORMED VERIFICATION:timeout FAILURE", platform.trail(officer.tid()).getLast());
+        assertEquals("0", platform.value("SELECT count(*) FROM processing_job WHERE tenant_id = ?", officer.tid()));
     }
 
     private static JsonObject json(MockHttpResponse r) throws Exception {

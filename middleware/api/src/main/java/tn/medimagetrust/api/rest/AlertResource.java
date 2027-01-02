@@ -154,9 +154,9 @@ public class AlertResource {
     static String severity(AlertRule rule) {
         return switch (rule) {
             case A1B, A3, A6, A7, ANCHOR_FAILURE, SAME_ORIGIN_ACTIVATION, KEY_NOT_EXPORTED, ORIGIN_FAILURES,
-                 SUCCESS_AFTER_FAILURES, EMISSION_LIMITED -> "haute";
+                 SUCCESS_AFTER_FAILURES, EMISSION_LIMITED, SERVER_ERRORS, QUEUE_SATURATED -> "haute";
             case A1, A2, A4, A5, VERIFICATION_STALE, DEGRADED_EMISSION, SERVICE_NOT_CONFIGURED,
-                 ORPHAN_FILES, LIMIT_EXCEEDED -> "moyenne";
+                 ORPHAN_FILES, LIMIT_EXCEEDED, REJECTIONS_SURGE, RESTORE_TEST_STALE -> "moyenne";
         };
     }
 }

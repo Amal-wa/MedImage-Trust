@@ -12,7 +12,10 @@ public enum AlertRule {
     A3,
     /** 4e émission dégradée ou refus de RONI en 24 h. */
     A4,
-    /** Tout changement de privilège. */
+    /**
+     * Tout changement de privilège ou du registre des clés ({@code A5:kek_active.<kid>}, {@code A5:key_revoked.<kid>}, SEC-K05), et
+     * toute opération refusée à un administrateur : images, clés, journal ({@code A5:<compte>.<opération>}, SEC10).
+     */
     A5,
     /** Écart de SHA-256 d'un original. */
     A6,
@@ -45,5 +48,13 @@ public enum AlertRule {
     /** Limite d'usage dépassée plusieurs fois ; précision : {@code <compte>.<famille>}, ou le quota d'import atteint. */
     LIMIT_EXCEEDED,
     /** Émission clinique refusée par la limite d'usage, dès la première fois : une copie attendue n'est pas partie. */
-    EMISSION_LIMITED
+    EMISSION_LIMITED,
+    /** Hausse des fichiers rejetés, tous établissements confondus (SEC-R04) ; chaîne de la plateforme, comme les trois suivantes. */
+    REJECTIONS_SURGE,
+    /** Trop de réponses 5xx (SEC-R04) ; précision : {@code <application>.<erreurs>.<réponses>}. */
+    SERVER_ERRORS,
+    /** File de traitement pleine trop longtemps (SEC-R04) ; précision : {@code imagerie.<minutes>}. */
+    QUEUE_SATURATED,
+    /** Aucun essai de restauration depuis plus de 30 jours (SEC-R04). */
+    RESTORE_TEST_STALE
 }

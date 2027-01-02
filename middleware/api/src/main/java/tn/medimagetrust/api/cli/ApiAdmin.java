@@ -42,7 +42,7 @@ public final class ApiAdmin {
     private static final Pattern LOGIN = Pattern.compile("[a-z0-9._-]{3,64}");
 
     /** Commandes : mot, options attendues, aide. Toutes prennent --tenant, sauf l'export, la restauration, la clé de la
-     * plateforme et la vérification du journal. */
+     * plateforme, la vérification du journal et l'essai de restauration. */
     enum Command {
         ISSUER("issuer", "Déclare l'établissement comme émetteur (numéro de 4 octets porté par W).",
                 "--tenant", "--label"),
@@ -74,7 +74,9 @@ public final class ApiAdmin {
         CAPABILITY("capability", "Donne ou retire une habilitation : export_recherche ou extraction_lien.",
                 "--tenant", "--login", "--capability", "--active"),
         JOURNAL_VERIFY("journal-verify", "Vérifie la chaîne d'audit et les ancrages de tous les établissements et de la "
-                + "plateforme. Chaque résultat est inscrit au journal.");
+                + "plateforme. Chaque résultat est inscrit au journal."),
+        RESTORE_TESTED("restore-tested", "Déclare un essai de restauration réussi, aujourd'hui. Sans essai depuis 30 jours, une "
+                + "alerte est levée chaque jour.");
 
         final String word;
         final String help;

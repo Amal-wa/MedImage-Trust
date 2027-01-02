@@ -99,7 +99,7 @@ class MigrateKeyStoreTest {
         for (int i = 0; i < 2; i++) {
             AuditEvent e = audit.events.get(i);
             assertEquals(AuditEventType.KEY_ROTATION, e.type());
-            assertEquals("system", e.actor());
+            assertEquals(AccountAdmin.actor(), e.actor(), "SEC01 : la personne qui lance l'outil");
             assertEquals(added.get(i), e.resource());
             assertEquals(MigrateKeyStore.REASON, e.reason());
         }

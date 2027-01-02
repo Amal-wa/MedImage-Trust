@@ -168,7 +168,7 @@ public final class MigrateKeyStore {
             }
             for (String alias : added) {
                 audit.record(new AuditEvent(TenantIds.PLATFORM, AuditEventType.KEY_ROTATION, now, "none",
-                        "system", alias, AuditOutcome.SUCCESS, REASON)); // clés de la plateforme
+                        AccountAdmin.actor(), alias, AuditOutcome.SUCCESS, REASON)); // clés de la plateforme
             }
             Files.move(copy, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             copy = null;

@@ -595,7 +595,7 @@ test de fumée, par la fonction `migrate_iam_keys` de `scripts/lib/common.sh`. E
   fichier n'est écrit, la base n'est pas contactée ;
 - sinon : seules les clés manquantes sont ajoutées (`mit-local-<maintenant>`, active tout de suite ;
   `mit-throttle-hmac`), les clés de signature et la clé du TOTP sont recopiées telles quelles et contrôlées (mêmes
-  alias, mêmes clés publiques) ; un événement `KEY_ROTATION` (acteur `system`, ressource = alias ajouté, motif
+  alias, mêmes clés publiques) ; un événement `KEY_ROTATION` (acteur `cli:<utilisateur>`, ressource = alias ajouté, motif
   `key_migration`) est écrit par clé ajoutée ; le magasin complété, écrit dans une copie (600) et relu, remplace
   l'ancien par un renommage atomique. Audit impossible (base injoignable, droits) : magasin inchangé, déploiement
   arrêté avant le test de fumée (échec fermé ; le retour arrière garde l'ancien magasin, que l'ancienne version lit).
@@ -606,7 +606,7 @@ de `$MIT_BASE/iam/db-iam.pass` ; en prod, `db.url`, `db.admin.user` (`medimage_a
 Le pilote vient du module `org.postgresql` de WildFly ; l'outil a besoin du WAR et de
 `iam/target/cli-lib`, livrés avec chaque version (`cd.yml`, sommes SHA-256 vérifiées sur le serveur).
 
-**Audit de la rotation.** L'événement `KEY_ROTATION` (acteur `system`, ressource `mit-sign-<activation>`, motif
+**Audit de la rotation.** L'événement `KEY_ROTATION` (acteur `cli:<utilisateur>`, ressource `mit-sign-<activation>`, motif
 `key_scheduled`) est écrit par le script, par l'outil `iam.cli.RecordKeyRotation` : les clés sont ajoutées à une
 copie du magasin, l'outil vérifie la copie et écrit l'événement, puis la copie remplace le magasin. Audit
 impossible : le magasin reste inchangé. Variables : `IAM_JDBC_URL`, `IAM_DB_USER` (compte d'iam),

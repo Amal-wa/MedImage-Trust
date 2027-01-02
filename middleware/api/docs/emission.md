@@ -70,7 +70,7 @@ La base refuse aussi que les deux établissements partagent le même fichier.
 | `texte_incruste_interdit` | autorisation retirée pendant l'attente |
 | `refusee_par_destinataire` | le destinataire refuse les copies non marquées |
 | `protocole_non_autorise`, `identifiant_residuel` | export de recherche, voir plus bas |
-| `delai_depasse` | plus de 5 minutes, attente comprise ; la base refuse alors l'enregistrement |
+| `delai_depasse` | plus de 5 minutes, attente comprise ; la base refuse alors l'enregistrement. Ou calcul de plus de 30 s (SEC08), arrêté à l'étape suivante |
 
 Contrôle final des pixels en échec : l'image devient non marquable (SEC-M04).
 

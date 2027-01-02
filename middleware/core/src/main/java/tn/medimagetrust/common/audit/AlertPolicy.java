@@ -3,7 +3,7 @@ package tn.medimagetrust.common.audit;
 import java.time.Duration;
 
 /**
- * Tous les seuils d'alerte, et eux seuls (SEC02, SEC07). api et iam les lisent ici ; la base les reçoit en paramètres et n'en
+ * Tous les seuils d'alerte, et eux seuls (SEC02, SEC07, SEC-R04). api et iam les lisent ici ; la base les reçoit en paramètres et n'en
  * définit aucun. Les limites d'usage ont leur propre liste : {@code common.limit.UsagePolicy}.
  *
  * <p>Principe : assez bas pour voir un essai lent ou réparti, assez haut pour qu'une faute de frappe n'alerte personne. Une
@@ -63,6 +63,25 @@ public final class AlertPolicy {
     /** A4 : émissions dégradées ou refus de RONI, par compte. */
     public static final int DEGRADED_EMISSIONS = 4;
     public static final Duration DEGRADED_EMISSIONS_WINDOW = Duration.ofHours(24);
+
+    // ------------------------------------------------------------------ exploitation (SEC-R04), chaîne de la plateforme
+
+    /** SERVER_ERRORS : plus de 2 % de réponses 5xx sur 5 minutes, à partir de 5 erreurs (une seule, la nuit, ferait 100 %). */
+    public static final int SERVER_ERRORS_PERCENT = 2;
+    public static final Duration SERVER_ERRORS_WINDOW = Duration.ofMinutes(5);
+    public static final int SERVER_ERRORS_FLOOR = 5;
+    /** QUEUE_SATURATED : file de traitement pleine depuis plus longtemps. */
+    public static final Duration QUEUE_SATURATED_AFTER = Duration.ofMinutes(2);
+    /**
+     * REJECTIONS_SURGE : fichiers rejetés en 15 minutes, plus de 3 fois la médiane des quarts d'heure des 24 heures précédentes. À
+     * partir de 10 : cette médiane est le plus souvent nulle, et A2 voit déjà 3 rejets d'un même compte.
+     */
+    public static final int REJECTIONS_FACTOR = 3;
+    public static final Duration REJECTIONS_WINDOW = Duration.ofMinutes(15);
+    public static final Duration REJECTIONS_REFERENCE = Duration.ofHours(24);
+    public static final int REJECTIONS_FLOOR = 10;
+    /** RESTORE_TEST_STALE : dernier essai de restauration plus ancien. */
+    public static final Duration RESTORE_TEST_AGE = Duration.ofDays(30);
 
     private AlertPolicy() {
     }

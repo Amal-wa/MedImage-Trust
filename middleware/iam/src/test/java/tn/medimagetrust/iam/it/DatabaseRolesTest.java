@@ -87,10 +87,11 @@ class DatabaseRolesTest {
         assertEquals(INSUFFICIENT_PRIVILEGE, e.getSQLState(), sql + " : " + e.getMessage());
     }
 
+    @Tag("SEC-A02")
     @Tag("SEC-A08")
     @ParameterizedTest(name = "compte {0}")
     @ValueSource(strings = {"iam", "api", "admin"})
-    @DisplayName("1. Aucun DDL : CREATE, ALTER, DROP refusés")
+    @DisplayName("SEC-A02 1. Aucun DDL : CREATE, ALTER, DROP refusés")
     void noDdl(String role) throws SQLException {
         try (Connection c = as(role)) {
             refused(c, "CREATE TABLE public.intrus (id int)");
@@ -158,9 +159,10 @@ class DatabaseRolesTest {
         }
     }
 
+    @Tag("SEC-A02")
     @ParameterizedTest(name = "compte {0}")
     @ValueSource(strings = {"iam", "api", "admin"})
-    @DisplayName("3. Ni BYPASSRLS, ni superutilisateur, ni CREATEROLE, ni CREATEDB (compte et rôles dont il est membre)")
+    @DisplayName("SEC-A02 3. Ni BYPASSRLS, ni superutilisateur, ni CREATEROLE, ni CREATEDB (compte et rôles dont il est membre)")
     void noBypassRls(String role) throws SQLException {
         try (Connection c = as(role);
              PreparedStatement ps = c.prepareStatement("SELECT r.rolname FROM pg_roles r "

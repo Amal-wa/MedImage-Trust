@@ -182,6 +182,41 @@ class AccessMatrixTest {
         assertEquals(32 * 6, played, "31 opérations du contrat sur api et whoami, 6 rôles");
     }
 
+    @Tag("SEC10")
+    @Test
+    @DisplayName("SEC10 : chaque opération refusée à un administrateur est signalée ; aucun autre rôle ; signalement en panne : toujours 404")
+    void administratorAttemptsAreReported() throws IOException {
+        List<String> attempts = new ArrayList<>();
+        for (boolean broken : new boolean[] {false, true}) {
+            dispatcher = MockDispatcherFactory.createDispatcher();
+            dispatcher.getProviderFactory().register(new FakeAuthentication());
+            dispatcher.getProviderFactory().register(new AccessMatrixFilter(() -> Optional.of(sink), (who, operation) -> {
+                attempts.add(who.sub() + " " + operation);
+                if (broken) {
+                    throw new IllegalStateException("base arrêtée");
+                }
+            }, Clock.systemUTC()));
+            for (Object resource : List.of(images(), new AlertResource(journal()), new JournalResource(journal()), keys())) {
+                dispatcher.getRegistry().addSingletonResource(resource);
+            }
+            Set<String> wanted = Set.of("listerImages", "importerImage", "apercuImage", "listerCles", "creerCle", "revoquerCle",
+                    "lireJournal", "verifierChaine", "qualifierAlerte");
+            int played = 0;
+            for (Operation o : operations()) {
+                if (wanted.contains(o.id())) {
+                    attempts.clear();
+                    assertEquals(404, call(o.method(), o.uri(), Roles.ADMINISTRATEUR).status(), o.id());
+                    assertEquals(List.of(SUB + " " + o.id()), attempts);
+                    attempts.clear();
+                    assertEquals(404, call(o.method(), o.uri(), Roles.SERVICE).status(), o.id());
+                    assertEquals(List.of(), attempts, o.id());
+                    played++;
+                }
+            }
+            assertEquals(wanted.size(), played);
+        }
+    }
+
     @Test
     @DisplayName("Sans jeton : 401 partout, sauf opération publique ; rien n'est écrit dans le journal")
     void withoutToken() throws IOException {

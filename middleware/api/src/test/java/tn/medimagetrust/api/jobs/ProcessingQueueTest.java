@@ -5,6 +5,17 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.io.StringReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayDeque;
+import java.util.Properties;
+import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -13,6 +24,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -82,6 +94,80 @@ class ProcessingQueueTest {
         assertBusy(assertThrows(ServiceUnavailableException.class, queue::beginDownload));
         queue.endDownload();
         queue.beginDownload();
+    }
+
+    @Tag("SEC08")
+    @Test
+    @DisplayName("SEC08 : calcul de plus de 30 s arrêté à l'étape suivante, attente non comptée ; place rendue ; sans effet ailleurs")
+    void computationTimeLimit() {
+        AtomicLong nanos = new AtomicLong(Duration.ofHours(5).toNanos());
+        ProcessingQueue queue = new ProcessingQueue(Runnable::run, Clock.systemUTC(), nanos::get);
+        for (int i = 0; i <= ProcessingQueue.COMPUTATIONS; i++) {
+            AtomicInteger steps = new AtomicInteger();
+            Runnable work = () -> {
+                nanos.addAndGet(ProcessingQueue.TIME_LIMIT.toNanos());
+                ProcessingQueue.checkpoint();
+                steps.incrementAndGet();
+                nanos.incrementAndGet();
+                ProcessingQueue.checkpoint();
+                steps.incrementAndGet();
+            };
+            assertThrows(ProcessingTimeoutException.class, () -> queue.compute(work));
+            assertEquals(1, steps.get(), "30 s exactement : permis");
+            assertBusy(assertThrows(ProcessingTimeoutException.class, () -> queue.check(() -> {
+                work.run();
+                return "fini";
+            })));
+        }
+        ProcessingQueue.checkpoint();
+        assertEquals("fait", queue.check(() -> "fait"));
+    }
+
+    @Tag("SEC-R04")
+    @Test
+    @DisplayName("SEC-R04 : file pleine ou refus : saturée, jusqu'à la moitié ; même taille que la file de WildFly")
+    void saturation() throws Exception {
+        Instant[] now = {Instant.parse("2026-12-01T10:00:00Z")};
+        Clock clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now[0];
+            }
+        };
+        Queue<Runnable> waiting = new ArrayDeque<>();
+        ProcessingQueue queue = new ProcessingQueue(waiting::add, clock, System::nanoTime);
+        for (int i = 1; i < ProcessingQueue.QUEUED; i++) {
+            queue.submit(() -> { });
+        }
+        now[0] = now[0].plusSeconds(60);
+        assertEquals(Duration.ZERO, queue.saturatedFor(), "une place libre");
+        queue.submit(() -> { });
+        now[0] = now[0].plusSeconds(60);
+        waiting.remove().run();
+        queue.submit(() -> { });
+        now[0] = now[0].plusSeconds(61);
+        assertEquals(Duration.ofSeconds(121), queue.saturatedFor(), "une tâche qui part ne suffit pas");
+        while (waiting.size() > ProcessingQueue.QUEUED / 2) {
+            assertTrue(queue.saturatedFor().isPositive());
+            waiting.remove().run();
+        }
+        assertEquals(Duration.ZERO, queue.saturatedFor());
+
+        for (String target : new String[] {"dev", "prod"}) {
+            Properties wildfly = new Properties();
+            wildfly.load(new StringReader(Files.readString(Path.of("..", "..", "scripts", "wildfly", target + ".properties"))));
+            assertEquals(Integer.toString(ProcessingQueue.QUEUED), wildfly.getProperty("limits.imaging.queue"), target);
+        }
     }
 
     @Test

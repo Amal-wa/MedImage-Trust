@@ -175,8 +175,9 @@ class ApiAdminPostgresTest {
                 .map(e -> e.type() + " " + e.resource()).toList();
     }
 
+    @Tag("SEC-K05")
     @Test
-    @DisplayName("Rotation : nouveau kid actif, ancien kid toujours lisible, clés publiques au registre, audit")
+    @DisplayName("SEC-K05 rotation : une alerte par changement du registre ; nouveau kid actif, ancien kid toujours lisible, clés publiques au registre, audit")
     void keyRotation() throws Exception {
         KekStore store = store("a.p12");
         UUID tenant = tenant("compte-a");
@@ -204,9 +205,9 @@ class ApiAdminPostgresTest {
         assertEquals(0, registry.findByKid(first).orElseThrow().validFrom().getNano());
         assertEquals(0, registry.findByKid(second).orElseThrow().validFrom().getNano());
         assertTrue(ok(store, "keys", "--tenant", tenant.toString()).text().contains("kid " + second + " : actif"));
-        assertEquals(List.of(EventType.KEY_REGISTRY_CHANGE + " issuer_new",
-                EventType.KEY_REGISTRY_CHANGE + " kek_new:" + first,
-                EventType.KEY_REGISTRY_CHANGE + " kek_new:" + second), trail(tenant));
+        assertEquals(List.of(EventType.KEY_REGISTRY_CHANGE + " issuer_new", "ALERT_RAISED A5:issuer_new",
+                EventType.KEY_REGISTRY_CHANGE + " kek_new:" + first, "ALERT_RAISED A5:kek_new." + first,
+                EventType.KEY_REGISTRY_CHANGE + " kek_new:" + second, "ALERT_RAISED A5:kek_new." + second), trail(tenant));
     }
 
     @Test
@@ -270,6 +271,15 @@ class ApiAdminPostgresTest {
         List<String> platform = trail(TenantIds.PLATFORM);
         assertTrue(platform.contains(EventType.KEY_REGISTRY_CHANGE + " kek_export"));
         assertTrue(platform.contains(EventType.KEY_REGISTRY_CHANGE + " kek_restore"));
+        assertTrue(platform.containsAll(List.of("ALERT_RAISED A5:kek_export", "ALERT_RAISED A5:kek_restore")));
+    }
+
+    @Tag("SEC-R04")
+    @Test
+    @DisplayName("SEC-R04 : essai de restauration déclaré par l'outil, inscrit dans la chaîne de la plateforme, sans alerte")
+    void restoreTested() throws Exception {
+        ok(store("r.p12"), "restore-tested");
+        assertEquals(EventType.RESTORE_TESTED + " restore", trail(TenantIds.PLATFORM).getLast());
     }
 
     @Test

@@ -30,7 +30,8 @@ ancrage     = "MIT-LOG-v1" ‖ 0x00 ‖ 0x01 ‖ kid(2) ‖ jour(4) ‖ lastSeq(
 | Deux volumes | `api.journal.AnchorVolumes` | `<données>/anchors/<tenant>` ; copie : `medimage.anchors.copy.path`, sinon `<données>/anchors-copy/<tenant>` ; 700 et 600 |
 | Vérification, ancrage | `api.journal.JournalService` | à la demande (`POST /journal/verification`, une à la fois, sinon 503) et chaque jour |
 | Tâches quotidiennes | `api.journal.DailyChecks` | passage toutes les heures ; chaque contrôle une fois par jour (UTC), d'après le journal lui-même |
-| Alertes sur les comptes et les limites | base : V16, V17 | compteurs partagés par toutes les instances |
+| Alertes sur les comptes et les limites | base : V16, V17, V19 | compteurs partagés par toutes les instances |
+| Alertes d'exploitation | `api.journal.OperationsWatch`, `iam.ServerErrorWatch` | passage chaque minute ; chaîne de la plateforme |
 | Outil | `ApiAdmin`, `journal-verify` | toutes les chaînes, code 3 en cas d'anomalie |
 
 Ordre de chaque jour : vérifier, puis ancrer. **Une chaîne en anomalie n'est jamais ancrée** : l'ancrage ne doit pas valider une chaîne
@@ -45,20 +46,38 @@ ligne de la clé active et les fichiers orphelins ([`stockage.md`](stockage.md))
 | A6 | original altéré ou illisible |
 | `KEY_NOT_EXPORTED` | clé active sans export hors ligne ; chaîne de l'établissement, ou de la plateforme pour sa clé |
 | `ORPHAN_FILES` | fichiers chiffrés sans ligne en base ; chaîne de la plateforme |
+| `RESTORE_TEST_STALE` | plus de 30 jours sans essai de restauration déclaré par `api-admin.sh restore-tested` ; chaîne de la plateforme |
 
 Chacune de ces alertes de contrôle est levée une fois par jour au plus et par règle. L'inscription `CHAIN_ANCHORED` au journal rend visible un ancrage effacé des
 deux volumes.
 
+**Auteur de chaque tâche** (SEC01) : `svc-originaux` pour la relecture des originaux, `svc-orphelins` pour les fichiers orphelins,
+`system` pour la vérification, l'ancrage et les alertes, `cli:<utilisateur>` pour un outil lancé par une personne. Les entrées
+d'avant restent sous `system`. Test : `AttributionPostgresTest`.
+
+## Alertes d'exploitation (SEC-R04)
+
+Dans la chaîne de la plateforme, une par cas et par heure, avec son compteur. Seuils : `AlertPolicy` de core.
+
+| Alerte | Cause | Gravité |
+|---|---|---|
+| `SERVER_ERRORS` | plus de 2 % de réponses 5xx sur 5 minutes, et 5 au moins ; api et iam séparément, `/health` non compté | haute |
+| `QUEUE_SATURATED` | file de traitement pleine depuis plus de 2 minutes ; elle ne l'est plus une fois redescendue à la moitié | haute |
+| `REJECTIONS_SURGE` | fichiers rejetés en 15 minutes : plus de 3 fois la médiane des quarts d'heure des dernières 24 heures, et 10 au moins | moyenne |
+
+Les réponses 5xx et l'état de la file sont comptés en mémoire, par instance ; un redémarrage les remet à zéro. Les rejets sont
+comptés dans le journal. Tests : `OperationsWatchPostgresTest`, `ServerErrorRateTest`, `ProcessingQueueTest`.
+
 ## Alertes sur les comptes et les limites
 
-Levées et comptées par la base (V16, V17). Seuils : `AlertPolicy` et `UsagePolicy` de core, et nulle part ailleurs.
+Levées et comptées par la base (V16, V17, V19). Seuils : `AlertPolicy` et `UsagePolicy` de core, et nulle part ailleurs.
 
 | Alerte | Cause | Gravité |
 |---|---|---|
 | `SUCCESS_AFTER_FAILURES` | connexion réussie juste après une série de refus : **à traiter en premier** | haute |
 | `ORIGIN_FAILURES` | refus sur plusieurs comptes depuis une même origine | haute |
 | A1B, A1 | refus répétés sur un compte : 20 en une heure, 5 en 5 minutes | haute, moyenne |
-| A5 | rôle changé, second facteur retiré, administrateur créé ou réactivé, réglage ou quota changé | moyenne |
+| A5 | rôle changé, second facteur retiré, administrateur créé ou réactivé, réglage ou quota changé ; clé créée, activée, révoquée, exportée ou restaurée (SEC-K05) ; images, clés ou journal demandés par un administrateur (SEC10) | moyenne |
 | `EMISSION_LIMITED`, `LIMIT_EXCEEDED` | limite d'usage ([limites](limites.md)) | haute, moyenne |
 | A2 | 3 fichiers refusés en une heure, par compte | moyenne |
 | A3 | 3 extractions du lien patient refusées en une heure, par compte | haute |

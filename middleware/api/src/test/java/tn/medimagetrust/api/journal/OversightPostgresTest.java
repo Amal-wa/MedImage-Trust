@@ -384,6 +384,25 @@ class OversightPostgresTest {
         assertEquals(2, entries(TenantIds.PLATFORM, EventType.ALERT_RAISED).stream().filter(alert::equals).count());
     }
 
+    @Tag("SEC-R04")
+    @Test
+    @DisplayName("SEC-R04 : aucun essai de restauration depuis plus de 30 jours : alerte ; essai déclaré : plus d'alerte")
+    void restoreTestAge() throws Exception {
+        platform.platformKey();
+        java.util.function.LongSupplier raised = () -> entries(TenantIds.PLATFORM, EventType.ALERT_RAISED).stream()
+                .filter("RESTORE_TEST_STALE SUCCESS"::equals).count();
+        daily(Duration.ofDays(29));
+        assertEquals(0, raised.getAsLong());
+        daily(Duration.ofDays(31));
+        daily(Duration.ofDays(31));
+        assertEquals(1, raised.getAsLong(), "une par jour");
+        at(Duration.ofDays(31)).write(TenantIds.PLATFORM, EventType.RESTORE_TESTED, "cli:test", "restore", Result.SUCCESS);
+        daily(Duration.ofDays(60));
+        assertEquals(1, raised.getAsLong());
+        daily(Duration.ofDays(62));
+        assertEquals(2, raised.getAsLong());
+    }
+
     // ------------------------------------------------------------------------------------------- fichiers orphelins
 
     @Test
@@ -527,7 +546,7 @@ class OversightPostgresTest {
 
     @Tag("SEC-K05")
     @Test
-    @DisplayName("Révocation : import refusé jusqu'à une nouvelle clé ; kid d'un autre établissement inconnu ; limite par jour")
+    @DisplayName("SEC-K05 révocation : changements notifiés par l'alerte A5 ; import refusé jusqu'à une nouvelle clé ; kid d'un autre établissement inconnu ; limite par jour")
     void revocation() throws Exception {
         KeyRegistryService keys = new KeyRegistryService(platform.api, platform.keks);
         ImageService images = new ImageService(platform.api, platform.keks, platform.files(),
@@ -545,6 +564,10 @@ class OversightPostgresTest {
 
         int active = keys.create(officer, Optional.empty());
         images.requireConfigured(officer);
+        List<JournalService.RaisedAlert> raised = journal.alerts(officer.tid(), search(JournalSearch.START, 2,
+                EventType.ALERT_RAISED, AlertRule.A5, null)).rows();
+        assertEquals(List.of("A5:kek_active." + active, "A5:key_revoked." + kid), raised.stream().map(a -> a.row().resource).toList());
+        assertTrue(raised.stream().allMatch(a -> a.actor().equals(Optional.of(officer.sub()))), "compte qui a fait le changement");
         for (int i = 0; i < 4; i++) {
             active = keys.create(officer, Optional.of(active));
         }

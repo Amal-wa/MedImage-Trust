@@ -91,8 +91,11 @@ class EmissionPostgresTest {
 
     /** L'import garde sa propre file : seule l'émission passe par {@code pool}. */
     private static ImageCalls calls(Executor pool, AuditSink audit, Clock clock) {
+        return calls(new ProcessingQueue(pool), audit, clock);
+    }
+
+    private static ImageCalls calls(ProcessingQueue queue, AuditSink audit, Clock clock) {
         ProcessingQueue direct = new ProcessingQueue(Runnable::run);
-        ProcessingQueue queue = new ProcessingQueue(pool);
         return new ImageCalls(new ImageService(platform.api, platform.keks, platform.files(), direct, audit,
                 Clock.systemUTC()), direct, audit)
                 .with(new EmissionService(platform.api, platform.keks, platform.files(), queue, audit, clock),
@@ -556,6 +559,24 @@ class EmissionPostgresTest {
         http = calls(Runnable::run, chain, clock);
         cancelled(accepted(demand(image, recipient, false)), "delai_depasse");
         assertEquals(1, platform.storedFiles().size());
+        assertTrue(platform.trail(specialist.tid()).isEmpty());
+    }
+
+    @Tag("SEC08")
+    @Test
+    @DisplayName("SEC08 : calcul de plus de 30 s arrêté, quelle que soit l'étape : émission annulée, aucun fichier gardé, rien en réception")
+    void computationTooLong() throws Exception {
+        String image = markable(DicomPipelineSupport.fichier(PipelineSupport.normalImage()));
+        // Quatre étapes d'une copie marquée : original lu, marquage, relecture, avant l'enregistrement.
+        for (int step = 1; step <= 4; step++) {
+            java.util.concurrent.atomic.AtomicInteger left = new java.util.concurrent.atomic.AtomicInteger(step);
+            http = calls(new ProcessingQueue(Runnable::run, Clock.systemUTC(),
+                    () -> left.getAndDecrement() > 0 ? 0 : Duration.ofSeconds(31).toNanos()), chain, Clock.systemUTC());
+            cancelled(accepted(demand(image, recipient, false)), "delai_depasse");
+            assertEquals(1, platform.storedFiles().size(), "étape " + step);
+            assertTrue(platform.trail(clinician.tid()).getLast().endsWith(" FAILURE"));
+        }
+        assertEquals("0", platform.value("SELECT count(*) FROM emission WHERE tenant_id = ?", clinician.tid()));
         assertTrue(platform.trail(specialist.tid()).isEmpty());
     }
 

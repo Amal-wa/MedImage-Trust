@@ -19,6 +19,7 @@ import tn.medimagetrust.api.keys.KekStore;
 import tn.medimagetrust.api.keys.NewKek;
 import tn.medimagetrust.api.storage.EncryptedFileStore;
 import tn.medimagetrust.audit.AlertEngine;
+import tn.medimagetrust.audit.AlertRule;
 import tn.medimagetrust.audit.AuditEvent;
 import tn.medimagetrust.audit.AuditException;
 import tn.medimagetrust.audit.AuditLog;
@@ -143,6 +144,10 @@ final class ApiAdminService {
             }
             case CAPABILITY -> capability(o);
             case JOURNAL_VERIFY -> verifyJournals();
+            case RESTORE_TESTED -> {
+                audit(TenantIds.PLATFORM, EventType.RESTORE_TESTED, "restore");
+                out.println("Essai de restauration inscrit au journal de la plateforme.");
+            }
         }
     }
 
@@ -498,12 +503,19 @@ final class ApiAdminService {
         return SAFE_USER.matcher(user).matches() ? "cli:" + user : "cli";
     }
 
-    /** Écrit d'abord : un refus de la chaîne arrête tout. Les alertes (A5) sont inscrites dans la même chaîne. */
+    /**
+     * Écrit d'abord : un refus de la chaîne arrête tout. Les alertes (A5) sont inscrites dans la même chaîne ; celle d'un changement
+     * du registre des clés dit lequel (SEC-K05).
+     */
     private void audit(UUID tenant, EventType type, String resource) {
         try {
-            new AuditLog(new PostgresAuditStore(sessions, tenant), new AlertEngine(new PostgresAlertCounters(sessions, tenant)),
-                    alert -> { })
-                    .append(new AuditEvent(clock.instant(), type, actor(), resource, Result.SUCCESS, "none"));
+            AuditLog log = new AuditLog(new PostgresAuditStore(sessions, tenant),
+                    new AlertEngine(new PostgresAlertCounters(sessions, tenant)), alert -> { });
+            log.append(new AuditEvent(clock.instant(), type, actor(), resource, Result.SUCCESS, "none"));
+            if (type == EventType.KEY_REGISTRY_CHANGE) {
+                log.append(new AuditEvent(clock.instant(), EventType.ALERT_RAISED, JournalService.SYSTEM,
+                        AlertRule.A5 + ":" + resource.replace(':', '.'), Result.SUCCESS, "none"));
+            }
         } catch (AuditException e) {
             throw new Refusal("Audit impossible");
         }

@@ -9,6 +9,7 @@ import tn.medimagetrust.common.limit.UsageLimits;
 import tn.medimagetrust.common.security.RepositoryTokenRevocationList;
 import tn.medimagetrust.common.security.TokenRevocationList;
 import tn.medimagetrust.common.security.UsedTokenList;
+import tn.medimagetrust.common.watch.ServerErrorRate;
 import tn.medimagetrust.iam.audit.data.RepositoryAuditSink;
 import tn.medimagetrust.iam.account.AccountService;
 import tn.medimagetrust.iam.account.ActivationService;
@@ -188,6 +189,11 @@ public class IamComponents {
     /** Refus non écrits au journal résumés, compteurs d'alerte inactifs retirés ; même minuterie. */
     public long sweepWatch() {
         return store.sweepWatch(Clock.systemUTC().instant());
+    }
+
+    /** Alerte si trop de réponses 5xx (SEC-R04) ; minuterie {@link ServerErrorWatch}. */
+    void watchErrors(ServerErrorRate errors) {
+        errors.watch(new DataSessions(this::unit), "iam");
     }
 
     /** Limites par compte, dans l'unité d'iam. */
